@@ -1,0 +1,987 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  FileSignature,
+  Handshake,
+  ShieldAlert,
+  UserCheck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  CareerSave,
+  Club,
+  Player,
+  SquadRolePromise,
+  TransferPaymentMode,
+} from '../../types';
+import {
+  ClubAgreementTerms,
+  ClubNegotiationResponse,
+  CompletedTransferPayload,
+  PlayerContractTerms,
+  PlayerNegotiationResponse,
+  SQUAD_ROLE_LABELS,
+  evaluateClubOffer,
+  evaluatePlayerOffer,
+  getClubValuation,
+  getPlayerExpectation,
+  getPlayerMarketValueEUR,
+  getUpfrontTransferCost,
+  isFreeAgentPlayer,
+} from '../../engine/transferNegotiation';
+import {
+  EUR_TO_BRL_RATE,
+  formatCurrencyBRL,
+  formatCurrencyEUR,
+  getOverallTextColor,
+  getPositionTextColor,
+} from '../../engine/formatters';
+import { ClubBadge } from '../ClubBadge';
+import { PlayerAvatar } from '../PlayerAvatar';
+
+interface TransferNegotiationModalProps {
+  career: CareerSave;
+  userClub: Club;
+  player: Player;
+  onClose: () => void;
+  onCompleteTransfer: (payload: CompletedTransferPayload) => void;
+}
+
+const GOAL_CLAUSES = [
+  '25 jogos ou 10 participações em gol',
+  '15 jogos como titular na temporada',
+  'Classificação para a Copa Libertadores',
+  'Conquista de título nacional ou continental',
+];
+
+const SQUAD_ROLES: SquadRolePromise[] = ['ESTRELA', 'TITULAR', 'ROTACAO', 'PROMESSA'];
+
+export function TransferNegotiationModal({
+  career,
+  userClub,
+  player,
+  onClose,
+  onCompleteTransfer,
+}: TransferNegotiationModalProps) {
+  const isFreeAgent = isFreeAgentPlayer(player);
+  const sellerClub = useMemo(
+    () => (isFreeAgent ? null : career.clubes.find((c) => c.id === player.clubId) ?? null),
+    [career.clubes, isFreeAgent, player.clubId]
+  );
+
+  const sellerSquad = useMemo(
+    () => (sellerClub ? career.jogadores.filter((p) => p.clubId === sellerClub.id) : []),
+    [career.jogadores, sellerClub]
+  );
+
+  const buyerSquad = useMemo(
+    () => career.jogadores.filter((p) => p.clubId === userClub.id),
+    [career.jogadores, userClub.id]
+  );
+
+  const marketValueEUR = useMemo(() => getPlayerMarketValueEUR(player), [player]);
+
+  const initialValuation = useMemo(() => {
+    if (!sellerClub) return null;
+    return getClubValuation(player, sellerClub, sellerSquad, userClub, career.temporada.ano);
+  }, [player, sellerClub, sellerSquad, userClub, career.temporada.ano]);
+
+  const playerExpectation = useMemo(
+    () =>
+      getPlayerExpectation(player, sellerClub, userClub, buyerSquad, career.temporada.ano),
+    [player, sellerClub, userClub, buyerSquad, career.temporada.ano]
+  );
+
+  // Fase atual: 1 = Clube Vendedor | 2 = Jogador (Salário/Contrato)
+  const [phase, setPhase] = useState<1 | 2>(isFreeAgent ? 2 : 1);
+
+  // ==================== ESTADO FASE 1 (CLUBE) ====================
+  const [offerValueEUR, setOfferValueEUR] = useState<number>(marketValueEUR);
+  const [paymentMode, setPaymentMode] = useState<TransferPaymentMode>('A_VISTA');
+  const [bonusMetasBRL, setBonusMetasBRL] = useState<number>(0);
+  const [metaDescricao, setMetaDescricao] = useState<string>(GOAL_CLAUSES[0]);
+  const [sellOnPercent, setSellOnPercent] = useState<number>(0);
+  const [deadlineDays, setDeadlineDays] = useState<2 | 5 | 7>(5);
+  const [clubRound, setClubRound] = useState<number>(0);
+  const [clubResponse, setClubResponse] = useState<ClubNegotiationResponse | null>(null);
+  const [clubAgreement, setClubAgreement] = useState<ClubAgreementTerms | undefined>(undefined);
+
+  // ==================== ESTADO FASE 2 (JOGADOR) ====================
+  const [salaryOffer, setSalaryOffer] = useState<number>(
+    Math.max(20_000, Math.round((playerExpectation.salarioEsperado * 0.95) / 5_000) * 5_000)
+  );
+  const [contractYears, setContractYears] = useState<number>(playerExpectation.anosIdeais);
+  const [luvasBRL, setLuvasBRL] = useState<number>(
+    Math.round((playerExpectation.luvasEsperadas * 0.85) / 50_000) * 50_000
+  );
+  const [squadRole, setSquadRole] = useState<SquadRolePromise>(playerExpectation.papelEsperado);
+  const [playerRound, setPlayerRound] = useState<number>(0);
+  const [playerResponse, setPlayerResponse] = useState<PlayerNegotiationResponse | null>(null);
+  const [finalContract, setFinalContract] = useState<PlayerContractTerms | null>(null);
+
+  const offerBaseBRL = Math.round(offerValueEUR * EUR_TO_BRL_RATE);
+  const estimatedUpfrontPhase1 =
+    paymentMode === 'A_VISTA' ? offerBaseBRL : Math.round(offerBaseBRL * 0.5);
+  const canAffordPhase1 = userClub.orcamentoAtual >= estimatedUpfrontPhase1;
+
+  const immediateTotalCost = getUpfrontTransferCost(clubAgreement, {
+    salarioMensal: salaryOffer,
+    anosContrato: contractYears,
+    luvasBRL,
+    papelElenco: squadRole,
+  });
+  const canAffordFinal = userClub.orcamentoAtual >= immediateTotalCost;
+
+  const handleSendClubOffer = () => {
+    if (!sellerClub) return;
+    const nextRound = clubRound + 1;
+    const res = evaluateClubOffer(
+      player,
+      sellerClub,
+      sellerSquad,
+      userClub,
+      career.temporada.ano,
+      {
+        valorBaseBRL: offerBaseBRL,
+        formaPagamento: paymentMode,
+        bonusMetasBRL,
+        metaDescricao,
+        percentualVendaFutura: sellOnPercent,
+        prazoRespostaDias: deadlineDays,
+        rodada: nextRound,
+      }
+    );
+    setClubRound(nextRound);
+    setClubResponse(res);
+    if (res.status === 'ACEITA' && res.acordoFinal) {
+      setClubAgreement(res.acordoFinal);
+    }
+  };
+
+  const handleAcceptClubCounter = () => {
+    if (!clubResponse?.contraproposta) return;
+    const cp = clubResponse.contraproposta;
+    const valorEntradaBRL =
+      cp.formaPagamento === 'A_VISTA'
+        ? cp.valorBaseBRL
+        : Math.round((cp.valorBaseBRL * 0.5) / 50_000) * 50_000;
+
+    if (userClub.orcamentoAtual < valorEntradaBRL) return;
+
+    const agreement: ClubAgreementTerms = {
+      valorBaseBRL: cp.valorBaseBRL,
+      valorEntradaBRL,
+      valorParceladoBRL: Math.max(0, cp.valorBaseBRL - valorEntradaBRL),
+      formaPagamento: cp.formaPagamento,
+      bonusMetasBRL: cp.bonusMetasBRL,
+      percentualVendaFutura: cp.percentualVendaFutura,
+      metaDescricao: cp.metaDescricao,
+    };
+    setClubAgreement(agreement);
+    setPhase(2);
+  };
+
+  const handleLoadCounterIntoClubForm = () => {
+    if (!clubResponse?.contraproposta) return;
+    const cp = clubResponse.contraproposta;
+    setOfferValueEUR(Math.round(cp.valorBaseBRL / EUR_TO_BRL_RATE / 25_000) * 25_000);
+    setPaymentMode(cp.formaPagamento);
+    setBonusMetasBRL(cp.bonusMetasBRL);
+    setSellOnPercent(cp.percentualVendaFutura);
+    setMetaDescricao(cp.metaDescricao);
+  };
+
+  const handleSendPlayerOffer = () => {
+    const nextRound = playerRound + 1;
+    const res = evaluatePlayerOffer(
+      player,
+      sellerClub,
+      userClub,
+      buyerSquad,
+      career.temporada.ano,
+      {
+        salarioMensal: salaryOffer,
+        anosContrato: contractYears,
+        luvasBRL,
+        papelElenco: squadRole,
+        rodada: nextRound,
+      }
+    );
+    setPlayerRound(nextRound);
+    setPlayerResponse(res);
+    if (res.status === 'ACEITA' && res.contratoFinal) {
+      setFinalContract(res.contratoFinal);
+    }
+  };
+
+  const handleAcceptPlayerCounter = () => {
+    if (!playerResponse?.contraproposta) return;
+    const cp = playerResponse.contraproposta;
+    setSalaryOffer(cp.salarioMensal);
+    setContractYears(cp.anosContrato);
+    setLuvasBRL(cp.luvasBRL);
+    setSquadRole(cp.papelElenco);
+    setFinalContract(cp);
+    setPlayerResponse({
+      ...playerResponse,
+      status: 'ACEITA',
+      mensagem: `Você aceitou a contraproposta do estafe de ${player.nome}. Tudo pronto para assinar o contrato!`,
+      contratoFinal: cp,
+    });
+  };
+
+  const handleFinalizeDeal = () => {
+    if (!finalContract) return;
+    const totalUpfront = getUpfrontTransferCost(clubAgreement, finalContract);
+    if (userClub.orcamentoAtual < totalUpfront) return;
+
+    onCompleteTransfer({
+      playerId: player.id,
+      isFreeAgent,
+      sellerClubId: sellerClub?.id,
+      clubAgreement,
+      playerContract: finalContract,
+    });
+  };
+
+  const clubCounterUpfront = clubResponse?.contraproposta
+    ? clubResponse.contraproposta.formaPagamento === 'A_VISTA'
+      ? clubResponse.contraproposta.valorBaseBRL
+      : Math.round(clubResponse.contraproposta.valorBaseBRL * 0.5)
+    : 0;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+        {/* Top Header: Player Identity + Stepper */}
+        <div className="p-5 border-b border-slate-800 bg-[#151D2C] space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <PlayerAvatar player={player} club={sellerClub} size="lg" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className={`font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                    {player.posicao}
+                  </span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-slate-300">{player.idade} anos</span>
+                  <span className="text-slate-500">·</span>
+                  <span className={`font-mono font-bold ${getOverallTextColor(player.overall)}`}>
+                    OVR {player.overall}
+                  </span>
+                  <span className="font-mono text-slate-400">(POT {player.potencial})</span>
+                </div>
+                <h2 className="text-lg font-bold text-slate-100 truncate mt-0.5">{player.nome}</h2>
+                <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-400">
+                  {sellerClub ? (
+                    <span className="inline-flex items-center gap-1.5 text-slate-300">
+                      <ClubBadge club={sellerClub} size="xs" />
+                      {sellerClub.nome} (Contrato até {player.contratoAteAno})
+                    </span>
+                  ) : (
+                    <span className="text-emerald-400 font-semibold">
+                      Jogador Livre (Sem Clube · Passe Gratuito)
+                    </span>
+                  )}
+                  <span className="text-slate-600">·</span>
+                  <span className="font-mono text-slate-300">
+                    Mercado: {formatCurrencyEUR(marketValueEUR, true)} (
+                    {formatCurrencyBRL(player.valorMercado, true)})
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar negociação"
+              className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* 2-Phase Stepper */}
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div
+              className={`px-3.5 py-2 rounded-lg border flex items-center justify-between ${
+                isFreeAgent
+                  ? 'bg-emerald-950/25 border-emerald-800/50 text-emerald-300'
+                  : phase === 1
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200 font-semibold'
+                    : 'bg-[#0B0F17] border-emerald-700/50 text-emerald-400'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Building2 className="w-3.5 h-3.5 shrink-0" />
+                Fase 1: Negociação com o Clube
+              </span>
+              {(isFreeAgent || clubAgreement) && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+            </div>
+
+            <div
+              className={`px-3.5 py-2 rounded-lg border flex items-center justify-between ${
+                phase === 2
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200 font-semibold'
+                  : 'bg-[#0B0F17] border-slate-800 text-slate-500'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <FileSignature className="w-3.5 h-3.5 shrink-0" />
+                Fase 2: Acerto Salarial com Jogador
+              </span>
+              {finalContract && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+            </div>
+          </div>
+        </div>
+
+        {/* Scrollable Negotiation Body */}
+        <div className="p-5 overflow-y-auto flex-1 space-y-5">
+          {/* Caixa disponível bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs">
+            <div className="flex items-center gap-2">
+              <ClubBadge club={userClub} size="xs" />
+              <span className="text-slate-300 font-medium">{userClub.nome}</span>
+            </div>
+            <div className="font-mono tabular-nums">
+              <span className="text-slate-400">Caixa Disponível: </span>
+              <strong className="text-emerald-400">
+                {formatCurrencyBRL(userClub.orcamentoAtual, true)}
+              </strong>
+              <span className="text-slate-500 ml-1.5">
+                ({formatCurrencyEUR(Math.round(userClub.orcamentoAtual / EUR_TO_BRL_RATE), true)})
+              </span>
+            </div>
+          </div>
+
+          {/* ==================== FASE 1: NEGOCIAÇÃO COM O CLUBE ==================== */}
+          {phase === 1 && sellerClub && initialValuation && (
+            <div className="space-y-4">
+              {/* Relatório de Olheiro / Postura do Clube Vendedor */}
+              <div className="bg-[#0E131E] border border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-200">
+                    Análise do Clube Vendedor ({sellerClub.nome})
+                  </span>
+                  <span
+                    className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded ${
+                      initialValuation.importancia === 'INEGOCIAVEL'
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : initialValuation.importancia === 'ESTRELA' ||
+                            initialValuation.importancia === 'TITULAR'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    {initialValuation.importanciaLabel}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                  {initialValuation.fatores.map((f, idx) => (
+                    <span key={idx}>• {f}</span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Resposta da Diretoria Vendedora */}
+              {clubResponse && (
+                <div
+                  className={`rounded-xl border p-4 space-y-3 text-xs ${
+                    clubResponse.status === 'ACEITA'
+                      ? 'bg-emerald-950/35 border-emerald-700/70 text-emerald-100'
+                      : clubResponse.status === 'CONTRAPROPOSTA'
+                        ? 'bg-amber-950/30 border-amber-700/70 text-amber-100'
+                        : 'bg-rose-950/35 border-rose-800/70 text-rose-100'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    {clubResponse.status === 'ACEITA' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : clubResponse.status === 'CONTRAPROPOSTA' ? (
+                      <Handshake className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="space-y-1">
+                      <div className="font-bold uppercase tracking-wider text-[11px]">
+                        {clubResponse.status === 'ACEITA'
+                          ? 'Proposta Aceita pelo Clube!'
+                          : clubResponse.status === 'CONTRAPROPOSTA'
+                            ? `Contraproposta do ${sellerClub.nome} (Rodada ${clubRound}/3)`
+                            : 'Negociação Encerrada pelo Clube'}
+                      </div>
+                      <p className="leading-relaxed opacity-95">{clubResponse.mensagem}</p>
+                    </div>
+                  </div>
+
+                  {clubResponse.status === 'CONTRAPROPOSTA' && clubResponse.contraproposta && (
+                    <div className="pt-2 border-t border-amber-800/50 space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] bg-[#0B0F17]/70 p-3 rounded-lg">
+                        <div>
+                          <div className="text-slate-400 font-sans">Valor Pedido</div>
+                          <div className="font-bold text-amber-300">
+                            {formatCurrencyBRL(clubResponse.contraproposta.valorBaseBRL, true)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400 font-sans">Pagamento</div>
+                          <div className="text-slate-100">
+                            {clubResponse.contraproposta.formaPagamento === 'A_VISTA'
+                              ? 'À Vista'
+                              : 'Parcelado'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400 font-sans">Bônus Metas</div>
+                          <div className="text-slate-100">
+                            {formatCurrencyBRL(clubResponse.contraproposta.bonusMetasBRL, true)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400 font-sans">Mais-valia</div>
+                          <div className="text-slate-100">
+                            {clubResponse.contraproposta.percentualVendaFutura}%
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={userClub.orcamentoAtual < clubCounterUpfront}
+                          onClick={handleAcceptClubCounter}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          Aceitar Contraproposta e Ir para Fase 2
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleLoadCounterIntoClubForm}
+                          className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs cursor-pointer"
+                        >
+                          Copiar Valores para Ajustar
+                        </button>
+                        {userClub.orcamentoAtual < clubCounterUpfront && (
+                          <span className="text-rose-300 text-[11px]">
+                            Caixa insuficiente para entrada ({formatCurrencyBRL(clubCounterUpfront, true)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {clubResponse.status === 'ACEITA' && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setPhase(2)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                      >
+                        Avançar para Fase 2: Negociar com {player.nome}
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Formulário de Proposta ao Clube */}
+              {clubResponse?.status !== 'ACEITA' && clubResponse?.status !== 'RECUSADA_DEFINITIVA' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Valor de compra baseado em marketValueEUR */}
+                  <div className="space-y-2 md:col-span-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-slate-300 font-medium">
+                        Valor da Proposta (baseado em marketValueEUR)
+                      </label>
+                      <span className="font-mono text-emerald-400 font-bold tabular-nums">
+                        {formatCurrencyEUR(offerValueEUR)} ≈ {formatCurrencyBRL(offerBaseBRL, true)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="number"
+                        min={25_000}
+                        step={50_000}
+                        value={offerValueEUR}
+                        onChange={(e) => setOfferValueEUR(Math.max(25_000, Number(e.target.value) || 0))}
+                        className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+                      />
+                      {[
+                        { label: '-15%', mult: 0.85 },
+                        { label: 'Mercado', mult: 1.0 },
+                        { label: '+15%', mult: 1.15 },
+                        { label: '+30%', mult: 1.3 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            setOfferValueEUR(
+                              Math.max(25_000, Math.round((marketValueEUR * preset.mult) / 25_000) * 25_000)
+                            )
+                          }
+                          className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-slate-200 cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Forma de Pagamento */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs text-slate-300 font-medium">
+                      Forma de Pagamento
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMode('A_VISTA')}
+                        className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          paymentMode === 'A_VISTA'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        À Vista (100%)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMode('PARCELADO')}
+                        className={`py-2 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          paymentMode === 'PARCELADO'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        Parcelado (50% ent.)
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      Entrada imediata: {formatCurrencyBRL(estimatedUpfrontPhase1, true)}
+                    </div>
+                  </div>
+
+                  {/* Prazo de resposta */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs text-slate-300 font-medium">
+                      Prazo de Resposta
+                    </label>
+                    <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800">
+                      {([2, 5, 7] as const).map((days) => (
+                        <button
+                          key={days}
+                          type="button"
+                          onClick={() => setDeadlineDays(days)}
+                          className={`py-2 rounded-md text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                            deadlineDays === days
+                              ? 'bg-slate-800 text-emerald-400'
+                              : 'text-slate-400 hover:text-slate-100'
+                          }`}
+                        >
+                          {days} dias
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Bônus por metas */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-slate-300 font-medium">Bônus por Metas (R$)</label>
+                      <span className="font-mono text-slate-300">
+                        {formatCurrencyBRL(bonusMetasBRL, true)}
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      step={250_000}
+                      value={bonusMetasBRL}
+                      onChange={(e) => setBonusMetasBRL(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                    <select
+                      value={metaDescricao}
+                      onChange={(e) => setMetaDescricao(e.target.value)}
+                      className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-300 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      {GOAL_CLAUSES.map((clause) => (
+                        <option key={clause} value={clause}>
+                          Cláusula: {clause}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Percentual em venda futura */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-slate-300 font-medium">
+                        % em Venda Futura (Mais-valia)
+                      </label>
+                      <span className="font-mono font-bold text-sky-400">{sellOnPercent}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={25}
+                      step={5}
+                      value={sellOnPercent}
+                      onChange={(e) => setSellOnPercent(Number(e.target.value))}
+                      className="w-full accent-emerald-500 cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                      <span>0%</span>
+                      <span>5%</span>
+                      <span>10%</span>
+                      <span>15%</span>
+                      <span>20%</span>
+                      <span>25%</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!canAffordPhase1 && clubResponse?.status !== 'ACEITA' && (
+                <div className="flex items-center gap-2 text-xs text-rose-300 bg-rose-950/35 border border-rose-800/60 rounded-lg px-3.5 py-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>
+                    Entrada imediata ({formatCurrencyBRL(estimatedUpfrontPhase1, true)}) excede seu caixa atual. Experimente parcelar ou reduzir o valor base.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== FASE 2: ACERTO SALARIAL COM O JOGADOR ==================== */}
+          {phase === 2 && (
+            <div className="space-y-4">
+              {/* Resumo do Acordo da Fase 1 ou Passe Livre */}
+              {clubAgreement && sellerClub ? (
+                <div className="px-4 py-3 rounded-xl bg-emerald-950/25 border border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-emerald-200 inline-flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    Acordo fechado com <strong>{sellerClub.nome}</strong>:{' '}
+                    <span className="font-mono font-bold">
+                      {formatCurrencyBRL(clubAgreement.valorBaseBRL, true)}
+                    </span>{' '}
+                    ({clubAgreement.formaPagamento === 'A_VISTA' ? 'à vista' : `entrada ${formatCurrencyBRL(clubAgreement.valorEntradaBRL, true)}`})
+                  </span>
+                  {clubAgreement.percentualVendaFutura > 0 && (
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      +{clubAgreement.percentualVendaFutura}% revenda
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="px-4 py-3 rounded-xl bg-emerald-950/25 border border-emerald-800/50 text-xs text-emerald-200 flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    <strong>Jogador Livre no Mercado:</strong> sem taxa de transferência! Negocie diretamente salário, tempo de contrato, luvas e papel no elenco.
+                  </span>
+                </div>
+              )}
+
+              {/* Perfil & Interesse do Jogador */}
+              <div className="bg-[#0E131E] border border-slate-800 rounded-xl p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-200">
+                    Expectativa do Estafe de {player.nome}
+                  </span>
+                  <span
+                    className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded ${
+                      playerExpectation.interesseClube === 'MUITO_ALTO' ||
+                      playerExpectation.interesseClube === 'ALTO'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : playerExpectation.interesseClube === 'MODERADO'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-rose-500/15 text-rose-300'
+                    }`}
+                  >
+                    Interesse: {playerExpectation.interesseClube.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                  <span>• Salário atual: {formatCurrencyBRL(player.salarioMensal, true)}/mês</span>
+                  <span>• Papel ideal: {SQUAD_ROLE_LABELS[playerExpectation.papelEsperado]}</span>
+                  {playerExpectation.fatores.map((f, idx) => (
+                    <span key={idx}>• {f}</span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Resposta do Jogador / Empresário */}
+              {playerResponse && (
+                <div
+                  className={`rounded-xl border p-4 space-y-3 text-xs ${
+                    playerResponse.status === 'ACEITA'
+                      ? 'bg-emerald-950/35 border-emerald-700/70 text-emerald-100'
+                      : playerResponse.status === 'CONTRAPROPOSTA'
+                        ? 'bg-amber-950/30 border-amber-700/70 text-amber-100'
+                        : 'bg-rose-950/35 border-rose-800/70 text-rose-100'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    {playerResponse.status === 'ACEITA' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : playerResponse.status === 'CONTRAPROPOSTA' ? (
+                      <Handshake className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="space-y-1">
+                      <div className="font-bold uppercase tracking-wider text-[11px]">
+                        {playerResponse.status === 'ACEITA'
+                          ? 'Acordo Salarial Fechado!'
+                          : playerResponse.status === 'CONTRAPROPOSTA'
+                            ? `Contraproposta do Empresário (Rodada ${playerRound}/3)`
+                            : 'Jogador Recusou o Contrato'}
+                      </div>
+                      <p className="leading-relaxed opacity-95">{playerResponse.mensagem}</p>
+                    </div>
+                  </div>
+
+                  {playerResponse.status === 'CONTRAPROPOSTA' && playerResponse.contraproposta && (
+                    <div className="pt-2 border-t border-amber-800/50 space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] bg-[#0B0F17]/70 p-3 rounded-lg">
+                        <div>
+                          <div className="text-slate-400 font-sans">Salário/mês</div>
+                          <div className="font-bold text-amber-300">
+                            {formatCurrencyBRL(playerResponse.contraproposta.salarioMensal, true)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400 font-sans">Duração</div>
+                          <div className="text-slate-100">
+                            {playerResponse.contraproposta.anosContrato} ano(s)
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400 font-sans">Luvas</div>
+                          <div className="text-slate-100">
+                            {formatCurrencyBRL(playerResponse.contraproposta.luvasBRL, true)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-400 font-sans">Papel</div>
+                          <div className="text-slate-100 font-sans">
+                            {SQUAD_ROLE_LABELS[playerResponse.contraproposta.papelElenco]}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleAcceptPlayerCounter}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                        >
+                          Aceitar Contraproposta Salarial
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Formulário de Contrato com Jogador */}
+              {playerResponse?.status !== 'ACEITA' && playerResponse?.status !== 'RECUSADA_DEFINITIVA' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Salário Mensal */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-slate-300 font-medium">Salário Mensal (R$)</label>
+                      <span className="font-mono font-bold text-emerald-400">
+                        {formatCurrencyBRL(salaryOffer)}/mês
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={15_000}
+                      step={5_000}
+                      value={salaryOffer}
+                      onChange={(e) => setSalaryOffer(Math.max(15_000, Number(e.target.value) || 0))}
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {[0.9, 1.0, 1.15, 1.3].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            setSalaryOffer(
+                              Math.max(15_000, Math.round((playerExpectation.salarioEsperado * m) / 5_000) * 5_000)
+                            )
+                          }
+                          className="flex-1 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-300 cursor-pointer"
+                        >
+                          {m === 1 ? 'Base' : `${m > 1 ? '+' : ''}${Math.round((m - 1) * 100)}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Luvas / Bônus de Assinatura */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-slate-300 font-medium">
+                        Luvas / Bônus de Assinatura (R$)
+                      </label>
+                      <span className="font-mono text-slate-200">
+                        {formatCurrencyBRL(luvasBRL, true)}
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50_000}
+                      value={luvasBRL}
+                      onChange={(e) => setLuvasBRL(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+                    />
+                    <div className="text-[11px] text-slate-500">
+                      Pago na assinatura (descontado do caixa imediato).
+                    </div>
+                  </div>
+
+                  {/* Duração do Contrato (1 a 5 anos) */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs text-slate-300 font-medium">
+                      Tempo de Contrato (até {career.temporada.ano + contractYears})
+                    </label>
+                    <div className="grid grid-cols-5 gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800">
+                      {[1, 2, 3, 4, 5].map((yr) => (
+                        <button
+                          key={yr}
+                          type="button"
+                          onClick={() => setContractYears(yr)}
+                          className={`py-2 rounded-md text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                            contractYears === yr
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'text-slate-400 hover:text-slate-100'
+                          }`}
+                        >
+                          {yr}a
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Papel no Elenco */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs text-slate-300 font-medium">
+                      Papel Prometido no Elenco
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {SQUAD_ROLES.map((role) => (
+                        <button
+                          key={role}
+                          type="button"
+                          onClick={() => setSquadRole(role)}
+                          className={`py-2 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                            squadRole === role
+                              ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 font-semibold'
+                              : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {SQUAD_ROLE_LABELS[role]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Resumo de Impacto no Caixa */}
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="text-slate-400">Desembolso Imediato Total (Entrada + Luvas)</div>
+                  <div
+                    className={`font-mono text-base font-bold tabular-nums ${
+                      canAffordFinal ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {formatCurrencyBRL(immediateTotalCost)}
+                  </div>
+                </div>
+                <div className="text-right font-mono tabular-nums">
+                  <div className="text-slate-400 font-sans">Saldo Restante Após Assinatura</div>
+                  <div
+                    className={`font-bold ${
+                      canAffordFinal ? 'text-slate-200' : 'text-rose-400'
+                    }`}
+                  >
+                    {formatCurrencyBRL(userClub.orcamentoAtual - immediateTotalCost, true)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Modal Footer */}
+        <div className="px-5 py-4 border-t border-slate-800 bg-[#151D2C] flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+          >
+            {clubResponse?.status === 'RECUSADA_DEFINITIVA' ||
+            playerResponse?.status === 'RECUSADA_DEFINITIVA'
+              ? 'Fechar'
+              : 'Cancelar Negociação'}
+          </button>
+
+          <div className="flex items-center gap-2.5">
+            {phase === 1 &&
+              clubResponse?.status !== 'ACEITA' &&
+              clubResponse?.status !== 'RECUSADA_DEFINITIVA' && (
+                <button
+                  type="button"
+                  disabled={!canAffordPhase1}
+                  onClick={handleSendClubOffer}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Handshake className="w-4 h-4" />
+                  {clubRound === 0 ? 'Enviar Proposta ao Clube' : `Enviar Nova Oferta (${clubRound + 1}/3)`}
+                </button>
+              )}
+
+            {phase === 2 &&
+              !finalContract &&
+              playerResponse?.status !== 'RECUSADA_DEFINITIVA' && (
+                <button
+                  type="button"
+                  disabled={!canAffordFinal}
+                  onClick={handleSendPlayerOffer}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <FileSignature className="w-4 h-4" />
+                  {playerRound === 0 ? 'Enviar Proposta Salarial' : `Enviar Nova Proposta (${playerRound + 1}/3)`}
+                </button>
+              )}
+
+            {phase === 2 && finalContract && (
+              <button
+                type="button"
+                disabled={!canAffordFinal}
+                onClick={handleFinalizeDeal}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Oficializar Contratação ({formatCurrencyBRL(immediateTotalCost, true)})
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

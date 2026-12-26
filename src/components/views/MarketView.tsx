@@ -1,0 +1,676 @@
+import { useMemo, useState } from 'react';
+import {
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Handshake,
+  Loader2,
+  Search,
+  Tag,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { CareerSave, Club, Division, Player, PlayerPosition } from '../../types';
+import {
+  formatCurrencyBRL,
+  formatCurrencyEUR,
+  getAttributeTextColor,
+  getOverallTextColor,
+  getPositionFullName,
+  getPositionTextColor,
+} from '../../engine/formatters';
+import { prepareImageUrlForSave } from '../../engine/imageResolver';
+import {
+  CompletedTransferPayload,
+  getPlayerMarketValueEUR,
+  isFreeAgentPlayer,
+} from '../../engine/transferNegotiation';
+import { ClubBadge } from '../ClubBadge';
+import { PlayerAvatar } from '../PlayerAvatar';
+import { TransferNegotiationModal } from './TransferNegotiationModal';
+
+interface MarketViewProps {
+  career: CareerSave;
+  userClub: Club;
+  isAdmin?: boolean;
+  onCompleteTransfer: (payload: CompletedTransferPayload) => void;
+  onSellPlayer: (playerId: string) => void;
+  onToggleTransferList: (playerId: string) => void;
+  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
+}
+
+const PAGE_SIZE = 25;
+
+export function MarketView({
+  career,
+  userClub,
+  isAdmin = false,
+  onCompleteTransfer,
+  onSellPlayer,
+  onToggleTransferList,
+  onUpdatePlayerPhotoUrl,
+}: MarketViewProps) {
+  const [tab, setTab] = useState<'scout' | 'free' | 'own'>('scout');
+  const [search, setSearch] = useState('');
+  const [posFilter, setPosFilter] = useState<'ALL' | PlayerPosition>('ALL');
+  const [divFilter, setDivFilter] = useState<'ALL' | Division>('ALL');
+  const [maxAge, setMaxAge] = useState<number>(40);
+  const [minOvr, setMinOvr] = useState<number>(50);
+  const [affordableOnly, setAffordableOnly] = useState<boolean>(false);
+  const [page, setPage] = useState<number>(1);
+  const [negotiatingPlayer, setNegotiatingPlayer] = useState<Player | null>(null);
+  const [confirmSellPlayer, setConfirmSellPlayer] = useState<Player | null>(null);
+  const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
+  const [photoDraft, setPhotoDraft] = useState<string>('');
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [savingPhoto, setSavingPhoto] = useState(false);
+
+  const clubMap = useMemo(
+    () => new Map(career.clubes.map((c) => [c.id, c])),
+    [career.clubes]
+  );
+
+  const freeAgentsCount = useMemo(
+    () => career.jogadores.filter((p) => isFreeAgentPlayer(p)).length,
+    [career.jogadores]
+  );
+
+  const userSquadCount = useMemo(
+    () => career.jogadores.filter((p) => p.clubId === userClub.id).length,
+    [career.jogadores, userClub.id]
+  );
+
+  const otherClubsPlayersCount = career.jogadores.length - userSquadCount - freeAgentsCount;
+
+  const filteredPlayers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return career.jogadores
+      .filter((p) => {
+        const isFree = isFreeAgentPlayer(p);
+        if (tab === 'scout' && (p.clubId === userClub.id || isFree)) return false;
+        if (tab === 'free' && !isFree) return false;
+        if (tab === 'own' && p.clubId !== userClub.id) return false;
+        if (posFilter !== 'ALL' && p.posicao !== posFilter) return false;
+        if (p.idade > maxAge) return false;
+        if (p.overall < minOvr) return false;
+        if (affordableOnly && tab === 'scout' && p.valorMercado * 0.5 > userClub.orcamentoAtual) {
+          return false;
+        }
+        const club = clubMap.get(p.clubId);
+        if (tab === 'scout' && divFilter !== 'ALL' && club?.divisao !== divFilter) return false;
+        if (q) {
+          return (
+            p.nome.toLowerCase().includes(q) ||
+            (club?.nome.toLowerCase().includes(q) ?? false) ||
+            (club?.sigla.toLowerCase().includes(q) ?? false)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => b.overall - a.overall || a.idade - b.idade);
+  }, [
+    career.jogadores,
+    tab,
+    userClub.id,
+    userClub.orcamentoAtual,
+    posFilter,
+    maxAge,
+    minOvr,
+    affordableOnly,
+    divFilter,
+    clubMap,
+    search,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredPlayers.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = filteredPlayers.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const inspectedPlayer = useMemo(
+    () => (inspectedPlayerId ? career.jogadores.find((p) => p.id === inspectedPlayerId) ?? null : null),
+    [career.jogadores, inspectedPlayerId]
+  );
+
+  const openPlayerInspector = (player: Player) => {
+    setInspectedPlayerId(player.id);
+    setPhotoDraft(player.photoUrl ?? '');
+    setPhotoError(null);
+  };
+
+  const handleSaveInspectedPhoto = async () => {
+    if (!inspectedPlayer) return;
+    setSavingPhoto(true);
+    setPhotoError(null);
+    try {
+      const res = await prepareImageUrlForSave(photoDraft);
+      if (!res.ok) {
+        setPhotoError(
+          res.error ?? 'Use uma URL válida iniciada por http:// ou https:// (sem base64).'
+        );
+        return;
+      }
+      setPhotoDraft(res.url);
+      onUpdatePlayerPhotoUrl(inspectedPlayer.id, res.url);
+    } finally {
+      setSavingPhoto(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Tabs */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('scout');
+              setPage(1);
+            }}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              tab === 'scout' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Clubes Séries A/B ({otherClubsPlayersCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('free');
+              setPage(1);
+            }}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              tab === 'free'
+                ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Jogadores Livres ({freeAgentsCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('own');
+              setPage(1);
+            }}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Vendas &amp; Lista ({userSquadCount})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+          <div>
+            <span className="text-slate-400">Caixa Disponível: </span>
+            <span className="font-mono font-bold text-emerald-400">
+              {formatCurrencyBRL(userClub.orcamentoAtual, true)}
+            </span>
+          </div>
+          <span className="text-slate-700" aria-hidden="true">·</span>
+          <div>
+            <span className="text-slate-400">Janela: </span>
+            <span className="text-emerald-400 font-medium">
+              {career.temporada.janelaTransferenciasAberta ? 'Aberta' : 'Fechada'}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Filter Bar */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+        <div className="sm:col-span-2">
+          <label className="block text-[11px] text-slate-400 mb-1">Buscar jogador ou clube</label>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Nome, clube ou sigla..."
+              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Posição</label>
+          <select
+            value={posFilter}
+            onChange={(e) => {
+              setPosFilter(e.target.value as 'ALL' | PlayerPosition);
+              setPage(1);
+            }}
+            className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+          >
+            <option value="ALL">Todas</option>
+            <option value="GOL">GOL</option>
+            <option value="ZAG">ZAG</option>
+            <option value="LAT">LAT</option>
+            <option value="MEI">MEI</option>
+            <option value="ATA">ATA</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Divisão</label>
+          <select
+            value={divFilter}
+            onChange={(e) => {
+              setDivFilter(e.target.value as 'ALL' | Division);
+              setPage(1);
+            }}
+            disabled={tab !== 'scout'}
+            className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 disabled:opacity-40 focus:outline-none focus:border-emerald-500 cursor-pointer"
+          >
+            <option value="ALL">Séries A e B</option>
+            <option value="A">Série A</option>
+            <option value="B">Série B</option>
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">OVR Mín.</label>
+            <input
+              type="number"
+              min={45}
+              max={95}
+              value={minOvr}
+              onChange={(e) => {
+                setMinOvr(Number(e.target.value) || 45);
+                setPage(1);
+              }}
+              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Idade Máx.</label>
+            <input
+              type="number"
+              min={17}
+              max={42}
+              value={maxAge}
+              onChange={(e) => {
+                setMaxAge(Number(e.target.value) || 40);
+                setPage(1);
+              }}
+              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end h-9">
+          {tab === 'scout' && (
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={affordableOnly}
+                onChange={(e) => {
+                  setAffordableOnly(e.target.checked);
+                  setPage(1);
+                }}
+                className="rounded border-slate-700 bg-[#0B0F17] accent-emerald-500"
+              />
+              Viável no caixa
+            </label>
+          )}
+        </div>
+      </section>
+
+      {/* Results Table */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3 border-b border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+          <span className="tabular-nums">
+            {filteredPlayers.length} jogadores encontrados · Clique no nome para ver ficha e editar foto
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              aria-label="Página anterior"
+              className="p-1 text-slate-400 hover:text-white disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="font-mono tabular-nums">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              aria-label="Próxima página"
+              className="p-1 text-slate-400 hover:text-white disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-800/80 text-slate-400">
+                <th className="py-3 pl-5 pr-2 font-medium">Pos</th>
+                <th className="py-3 px-2 font-medium">Jogador</th>
+                <th className="py-3 px-2 font-medium">Clube</th>
+                <th className="py-3 px-2 font-medium text-right">Idade</th>
+                <th className="py-3 px-2 font-medium text-right">OVR</th>
+                <th className="py-3 px-2 font-medium text-right">POT</th>
+                <th className="py-3 px-2 font-medium text-right">Salário/mês</th>
+                <th className="py-3 px-2 font-medium text-right">Valor (€ / R$)</th>
+                <th className="py-3 pl-2 pr-5 font-medium text-right">Ação</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {pageItems.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-slate-400">
+                    Nenhum jogador corresponde aos filtros atuais.
+                  </td>
+                </tr>
+              ) : (
+                pageItems.map((player) => {
+                  const isFree = isFreeAgentPlayer(player);
+                  const club = isFree ? undefined : clubMap.get(player.clubId);
+                  const valEur = getPlayerMarketValueEUR(player);
+                  return (
+                    <tr key={player.id} className="hover:bg-slate-800/30 transition-colors">
+                      <td className={`py-2.5 pl-5 pr-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                        {player.posicao}
+                      </td>
+                      <td className="py-2.5 px-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openPlayerInspector(player)}
+                          className="flex items-center gap-2.5 text-left group cursor-pointer"
+                        >
+                          <PlayerAvatar player={player} club={club} size="sm" />
+                          <div>
+                            <div className="font-medium text-slate-100 group-hover:text-emerald-300 transition-colors">
+                              {player.nome}
+                              {player.ehBaseOuCoringa && (
+                                <span className="ml-1.5 text-[10px] text-emerald-400">· Base</span>
+                              )}
+                              {player.listadoTransferencia && (
+                                <span className="ml-1.5 text-[10px] text-amber-400">· Listado</span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {player.posicaoDetalhada ?? getPositionFullName(player.posicao)}
+                              {!isFree && ` · Contrato ${player.contratoAteAno}`}
+                            </div>
+                          </div>
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        {isFree ? (
+                          <span className="text-emerald-400 font-medium whitespace-nowrap">
+                            Livre no Mercado
+                          </span>
+                        ) : (
+                          club && (
+                            <div className="flex items-center gap-2 whitespace-nowrap">
+                              <ClubBadge club={club} size="xs" />
+                              <span className="text-slate-300">{club.nome}</span>
+                              <span className="text-slate-600 text-[10px]">Série {club.divisao}</span>
+                            </div>
+                          )
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                        {player.idade}
+                      </td>
+                      <td className={`py-2.5 px-2 text-right font-mono font-bold text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
+                        {player.overall}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                        {player.potencial}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatCurrencyBRL(player.salarioMensal, true)}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                        {isFree ? (
+                          <span className="text-emerald-400 font-semibold">Passe Livre</span>
+                        ) : (
+                          <div>
+                            <div className="text-slate-200 font-medium">
+                              {formatCurrencyEUR(valEur, true)}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {formatCurrencyBRL(player.valorMercado, true)}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 pl-2 pr-5 text-right whitespace-nowrap">
+                        {tab === 'scout' ? (
+                          <button
+                            type="button"
+                            onClick={() => setNegotiatingPlayer(player)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                          >
+                            <Handshake className="w-3.5 h-3.5" />
+                            Fazer Proposta
+                          </button>
+                        ) : tab === 'free' ? (
+                          <button
+                            type="button"
+                            onClick={() => setNegotiatingPlayer(player)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            Negociar Contrato
+                          </button>
+                        ) : (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onToggleTransferList(player.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+                            >
+                              <Tag className="w-3 h-3" />
+                              {player.listadoTransferencia ? 'Retirar' : 'Listar'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={userSquadCount <= 16}
+                              onClick={() => setConfirmSellPlayer(player)}
+                              className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-35 transition-colors cursor-pointer"
+                            >
+                              Vender
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Two-Phase Transfer Negotiation Modal */}
+      {negotiatingPlayer && (
+        <TransferNegotiationModal
+          career={career}
+          userClub={userClub}
+          player={negotiatingPlayer}
+          onClose={() => setNegotiatingPlayer(null)}
+          onCompleteTransfer={(payload) => {
+            onCompleteTransfer(payload);
+            setNegotiatingPlayer(null);
+          }}
+        />
+      )}
+
+      {/* Player Details & Photo URL Modal */}
+      {inspectedPlayer && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="p-5 border-b border-slate-800 bg-[#151D2C] flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <PlayerAvatar
+                  player={inspectedPlayer}
+                  club={clubMap.get(inspectedPlayer.clubId)}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className={`font-mono font-bold ${getPositionTextColor(inspectedPlayer.posicao)}`}>
+                      {inspectedPlayer.posicao}
+                    </span>
+                    <span className="text-slate-400">
+                      {inspectedPlayer.posicaoDetalhada ?? getPositionFullName(inspectedPlayer.posicao)}
+                    </span>
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-100 truncate">{inspectedPlayer.nome}</h3>
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    {inspectedPlayer.idade} anos · {inspectedPlayer.nacionalidade} · Pé{' '}
+                    {inspectedPlayer.pePreferido}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedPlayerId(null)}
+                aria-label="Fechar detalhes"
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-5 gap-2 text-center">
+                {(
+                  [
+                    { label: 'OVR', val: inspectedPlayer.overall, isOvr: true },
+                    { label: 'ATA', val: inspectedPlayer.atributos.ataque },
+                    { label: 'DEF', val: inspectedPlayer.atributos.defesa },
+                    { label: 'PAS', val: inspectedPlayer.atributos.passe },
+                    { label: 'FIS', val: inspectedPlayer.atributos.fisico },
+                  ] as const
+                ).map((item) => (
+                  <div key={item.label} className="bg-[#0B0F17] border border-slate-800 rounded-lg py-2">
+                    <div className="text-[10px] text-slate-500 font-mono">{item.label}</div>
+                    <div
+                      className={`font-mono text-sm font-bold ${
+                        'isOvr' in item
+                          ? getOverallTextColor(item.val)
+                          : getAttributeTextColor(item.val)
+                      }`}
+                    >
+                      {item.val}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Photo URL Editor (Admin only) */}
+              {isAdmin && (
+                <div className="pt-3 border-t border-slate-800 space-y-2">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                    Foto do Jogador (URL direta ou share.google)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      value={photoDraft}
+                      onChange={(e) => {
+                        setPhotoDraft(e.target.value);
+                        setPhotoError(null);
+                      }}
+                      placeholder="https://... ou https://share.google/..."
+                      className="flex-1 bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingPhoto}
+                      onClick={handleSaveInspectedPhoto}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
+                    >
+                      {savingPhoto ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      {savingPhoto ? 'Resolvendo...' : 'Salvar URL'}
+                    </button>
+                  </div>
+                  {photoError && <p className="text-[11px] text-rose-400">{photoError}</p>}
+                  <p className="text-[11px] text-slate-500">
+                    Aceita links diretos (JPG, PNG, WebP) e links compartilhados do Google (share.google / Drive). Deixe vazio para restaurar o avatar padrão.
+                  </p>
+                </div>
+              )}
+
+              {inspectedPlayer.clubId !== userClub.id && (
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectedPlayer;
+                      setInspectedPlayerId(null);
+                      setNegotiatingPlayer(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                  >
+                    <Handshake className="w-3.5 h-3.5" />
+                    {isFreeAgentPlayer(inspectedPlayer) ? 'Negociar Contrato' : 'Fazer Proposta'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Sale Modal */}
+      {confirmSellPlayer && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-100">Confirmar Venda de Atleta</h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Deseja negociar <strong>{confirmSellPlayer.nome}</strong> imediatamente por{' '}
+              <strong className="font-mono text-emerald-400">
+                {formatCurrencyBRL(Math.round(confirmSellPlayer.valorMercado * 0.85))}
+              </strong>{' '}
+              (85% do valor de mercado)?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSellPlayer(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSellPlayer(confirmSellPlayer.id);
+                  setConfirmSellPlayer(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
+              >
+                Confirmar Venda
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

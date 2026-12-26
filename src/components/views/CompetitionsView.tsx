@@ -1,0 +1,1715 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Eye,
+  History,
+  Loader2,
+  MapPin,
+  Trophy,
+  Upload,
+  X,
+} from 'lucide-react';
+import { CareerSave, Club, Fixture, Player } from '../../types';
+import { buildAllClubsMap, resolveClubWithSquad } from '../../engine/clubResolver';
+import {
+  computeCompetitionGroupStandings,
+  resolveKnockoutTieWinner,
+} from '../../engine/tournamentEngine';
+import {
+  computeClubSquadSummary,
+  formatCurrencyBRL,
+  formatDateBR,
+  formatDateShortBR,
+  formatNumberBR,
+  getOverallTextColor,
+  getPositionTextColor,
+  POSITION_ORDER,
+} from '../../engine/formatters';
+import { prepareImageUrlForSave } from '../../engine/imageResolver';
+import { ClubBadge } from '../ClubBadge';
+import { CompetitionBadge, CompetitionTrophyIcon } from '../CompetitionBadge';
+import { PlayerAvatar } from '../PlayerAvatar';
+
+interface CompetitionsViewProps {
+  career: CareerSave;
+  userClub: Club;
+  isAdmin?: boolean;
+  onUpdateClubLogoUrl: (clubId: string, logoUrl: string) => void;
+  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
+  onJumpToImportClubSquad: (clubId: string) => void;
+}
+
+type CompetitionTab = 'standings' | 'knockout' | 'scorers' | 'matches' | 'history';
+
+export function CompetitionsView({
+  career,
+  userClub,
+  isAdmin = false,
+  onUpdateClubLogoUrl,
+  onUpdatePlayerPhotoUrl,
+  onJumpToImportClubSquad,
+}: CompetitionsViewProps) {
+  const defaultComp =
+    career.temporada.competicoes.find(
+      (c) => c.tipo === 'LEAGUE' && c.divisao === userClub.divisao
+    ) ?? career.temporada.competicoes[0];
+
+  const [activeCompId, setActiveCompId] = useState<string>(defaultComp.id);
+  const [activeTab, setActiveTab] = useState<CompetitionTab>('standings');
+  const [selectedRound, setSelectedRound] = useState<number>(defaultComp.rodadaAtual || 1);
+  const [selectedPhase, setSelectedPhase] = useState<string>('ALL');
+  const [expandedFixtureId, setExpandedFixtureId] = useState<string | null>(null);
+  const [inspectedClubId, setInspectedClubId] = useState<string | null>(null);
+  const [editingLogo, setEditingLogo] = useState(false);
+  const [logoDraft, setLogoDraft] = useState('');
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [savingLogo, setSavingLogo] = useState(false);
+  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
+  const [playerPhotoDraft, setPlayerPhotoDraft] = useState('');
+  const [playerPhotoError, setPlayerPhotoError] = useState<string | null>(null);
+  const [savingPlayerPhoto, setSavingPlayerPhoto] = useState(false);
+
+  const clubMap = useMemo(() => buildAllClubsMap(career.clubes), [career.clubes]);
+  const playableClubIds = useMemo(
+    () => new Set(career.clubes.map((c) => c.id)),
+    [career.clubes]
+  );
+
+  const primaryComps = useMemo(
+    () => career.temporada.competicoes.filter((c) => c.categoria !== 'ESTADUAL'),
+    [career.temporada.competicoes]
+  );
+
+  const estadualComps = useMemo(
+    () => career.temporada.competicoes.filter((c) => c.categoria === 'ESTADUAL'),
+    [career.temporada.competicoes]
+  );
+
+  const userEstadualComp = useMemo(
+    () => estadualComps.find((c) => c.clubIds.includes(userClub.id)) ?? estadualComps[0],
+    [estadualComps, userClub.id]
+  );
+
+  const activeComp = useMemo(
+    () =>
+      career.temporada.competicoes.find((c) => c.id === activeCompId) ??
+      career.temporada.competicoes.find(
+        (c) => c.tipo === 'LEAGUE' && c.divisao === userClub.divisao
+      ) ??
+      career.temporada.competicoes[0],
+    [career.temporada.competicoes, activeCompId, userClub.divisao]
+  );
+
+  const isGroupStageComp = Boolean(
+    activeComp.grupos && Object.keys(activeComp.grupos).length > 0
+  );
+  const isSingleTableEstadual = activeComp.categoria === 'ESTADUAL' && !isGroupStageComp;
+  const isPureKnockout =
+    activeComp.categoria === 'COPA_BRASIL' ||
+    activeComp.categoria === 'MUNDIAL' ||
+    (activeComp.tipo === 'CUP' && !isGroupStageComp && !isSingleTableEstadual);
+  const hasKnockoutPhase = activeComp.tipo === 'CUP';
+
+  useEffect(() => {
+    setSelectedRound(Math.max(1, Math.min(activeComp.totalRodadas, activeComp.rodadaAtual || 1)));
+    setExpandedFixtureId(null);
+    setSelectedPhase('ALL');
+    if (isPureKnockout && activeTab === 'standings') {
+      setActiveTab('knockout');
+    } else if (!isPureKnockout && activeTab === 'knockout' && !hasKnockoutPhase) {
+      setActiveTab('standings');
+    } else if (activeComp.tipo === 'CUP' && activeTab === 'matches' && !isGroupStageComp && !isSingleTableEstadual) {
+      setActiveTab('knockout');
+    }
+  }, [activeComp.id, activeComp.temporada]);
+
+  const standings = useMemo(
+    () => career.temporada.classificacoes[activeComp.id] ?? [],
+    [career.temporada.classificacoes, activeComp.id]
+  );
+
+  const groupStandings = useMemo(() => {
+    if (!isGroupStageComp) return {};
+    return computeCompetitionGroupStandings(activeComp, career.temporada.partidas, clubMap);
+  }, [isGroupStageComp, activeComp, career.temporada.partidas, clubMap]);
+
+  const compFixtures = useMemo(
+    () => career.temporada.partidas.filter((f) => f.competitionId === activeComp.id),
+    [career.temporada.partidas, activeComp.id]
+  );
+
+  const knockoutFixtures = useMemo(
+    () => compFixtures.filter((f) => f.isMataMata || (f.fase && f.fase !== 'Fase de Grupos')),
+    [compFixtures]
+  );
+
+  const availablePhases = useMemo(() => {
+    const phases: string[] = [];
+    for (const f of knockoutFixtures) {
+      const ph = f.fase ?? `Fase ${f.rodada}`;
+      if (!phases.includes(ph)) phases.push(ph);
+    }
+    return phases;
+  }, [knockoutFixtures]);
+
+  const groupedTies = useMemo(() => {
+    const targetFixtures =
+      selectedPhase === 'ALL'
+        ? knockoutFixtures
+        : knockoutFixtures.filter((f) => (f.fase ?? `Fase ${f.rodada}`) === selectedPhase);
+
+    const byTie = new Map<string, Fixture[]>();
+    for (const f of targetFixtures) {
+      const key = f.tieId ?? f.id;
+      const arr = byTie.get(key) ?? [];
+      arr.push(f);
+      byTie.set(key, arr);
+    }
+
+    return Array.from(byTie.entries()).map(([tieId, legs]) => {
+      const ordered = [...legs].sort((a, b) => (a.perna ?? 1) - (b.perna ?? 1));
+      const fase = ordered[0]?.fase ?? 'Mata-Mata';
+      const result = resolveKnockoutTieWinner(ordered, clubMap);
+      return { tieId, fase, legs: ordered, result };
+    });
+  }, [knockoutFixtures, selectedPhase, clubMap]);
+
+  const roundFixtures = useMemo(
+    () =>
+      compFixtures
+        .filter((f) => f.rodada === selectedRound)
+        .sort((a, b) => a.data.localeCompare(b.data) || a.horario.localeCompare(b.horario)),
+    [compFixtures, selectedRound]
+  );
+
+  const lastCompletedRound = useMemo(() => {
+    let maxFinished = 0;
+    for (const f of compFixtures) {
+      if (f.status === 'FINALIZADO' && f.rodada > maxFinished) {
+        maxFinished = f.rodada;
+      }
+    }
+    return maxFinished;
+  }, [compFixtures]);
+
+  const finishedInRound = useMemo(
+    () => roundFixtures.filter((f) => f.status === 'FINALIZADO'),
+    [roundFixtures]
+  );
+
+  const upcomingInRound = useMemo(
+    () => roundFixtures.filter((f) => f.status !== 'FINALIZADO'),
+    [roundFixtures]
+  );
+
+  const inspectedResolved = useMemo(() => {
+    if (!inspectedClubId) return null;
+    return resolveClubWithSquad(inspectedClubId, career);
+  }, [inspectedClubId, career]);
+
+  const inspectedClub = inspectedResolved?.club ?? null;
+  const inspectedPlayers: Player[] = useMemo(() => {
+    if (!inspectedResolved) return [];
+    return [...inspectedResolved.players].sort(
+      (a, b) => POSITION_ORDER[a.posicao] - POSITION_ORDER[b.posicao] || b.overall - a.overall
+    );
+  }, [inspectedResolved]);
+
+  const inspectedSummary = useMemo(() => {
+    if (!inspectedClub) return null;
+    return computeClubSquadSummary(inspectedClub, inspectedPlayers);
+  }, [inspectedClub, inspectedPlayers]);
+
+  const compPlayers = useMemo(() => {
+    const clubIdSet = new Set(activeComp.clubIds);
+    return career.jogadores.filter((p) => clubIdSet.has(p.clubId));
+  }, [career.jogadores, activeComp.clubIds]);
+
+  const topScorers = useMemo(() => {
+    return [...compPlayers]
+      .filter((p) => p.estatisticas.gols > 0)
+      .sort(
+        (a, b) =>
+          b.estatisticas.gols - a.estatisticas.gols ||
+          b.estatisticas.assistencias - a.estatisticas.assistencias ||
+          a.estatisticas.jogos - b.estatisticas.jogos
+      )
+      .slice(0, 15);
+  }, [compPlayers]);
+
+  const topAssisters = useMemo(() => {
+    return [...compPlayers]
+      .filter((p) => p.estatisticas.assistencias > 0)
+      .sort(
+        (a, b) =>
+          b.estatisticas.assistencias - a.estatisticas.assistencias ||
+          b.estatisticas.gols - a.estatisticas.gols
+      )
+      .slice(0, 10);
+  }, [compPlayers]);
+
+  const topCards = useMemo(() => {
+    return [...compPlayers]
+      .filter((p) => p.estatisticas.cartoesAmarelos > 0 || p.estatisticas.cartoesVermelhos > 0)
+      .sort(
+        (a, b) =>
+          b.estatisticas.cartoesVermelhos * 3 +
+          b.estatisticas.cartoesAmarelos -
+          (a.estatisticas.cartoesVermelhos * 3 + a.estatisticas.cartoesAmarelos)
+      )
+      .slice(0, 10);
+  }, [compPlayers]);
+
+  const historyList = career.historicoTemporadas ?? [];
+  const championClub = activeComp.campeaoClubId
+    ? clubMap.get(activeComp.campeaoClubId) ?? null
+    : null;
+
+  const getZoneMarker = (
+    pos: number
+  ): { label: string; colorClass: string; dotClass: string } | null => {
+    if (activeComp.divisao === 'A') {
+      if (pos <= 4) {
+        return { label: 'Libertadores', colorClass: 'text-emerald-400', dotClass: 'bg-emerald-400' };
+      }
+      if (pos <= 6) {
+        return { label: 'Pré-Lib.', colorClass: 'text-sky-400', dotClass: 'bg-sky-400' };
+      }
+      if (pos <= 12) {
+        return { label: 'Sul-Americana', colorClass: 'text-indigo-400', dotClass: 'bg-indigo-400' };
+      }
+      if (pos >= 17) {
+        return { label: 'Rebaixamento', colorClass: 'text-rose-400', dotClass: 'bg-rose-400' };
+      }
+    }
+    if (activeComp.divisao === 'B') {
+      if (pos <= 4) {
+        return { label: 'Acesso Série A', colorClass: 'text-emerald-400', dotClass: 'bg-emerald-400' };
+      }
+      if (pos >= 17) {
+        return { label: 'Rebaixamento', colorClass: 'text-rose-400', dotClass: 'bg-rose-400' };
+      }
+    }
+    if (isSingleTableEstadual && pos <= 4) {
+      return { label: 'Semifinal', colorClass: 'text-emerald-400', dotClass: 'bg-emerald-400' };
+    }
+    return null;
+  };
+
+  const renderFixtureRow = (fixture: Fixture) => {
+    const home = clubMap.get(fixture.homeClubId);
+    const away = clubMap.get(fixture.awayClubId);
+    if (!home || !away) return null;
+
+    const involvesUser = home.id === userClub.id || away.id === userClub.id;
+    const isFinished = fixture.status === 'FINALIZADO';
+    const isExpanded = expandedFixtureId === fixture.id;
+    const goalEvents = (fixture.eventos ?? []).filter(
+      (e) => e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI' || e.tipo === 'GOL_CONTRA'
+    );
+    const cardEvents = (fixture.eventos ?? []).filter(
+      (e) => e.tipo === 'CARTAO_VERMELHO' || e.tipo === 'CARTAO_AMARELO'
+    );
+    const hasPenalties =
+      fixture.penaltisHome !== null &&
+      fixture.penaltisHome !== undefined &&
+      fixture.penaltisAway !== null &&
+      fixture.penaltisAway !== undefined;
+
+    return (
+      <div
+        key={fixture.id}
+        className={`transition-colors ${
+          involvesUser ? 'bg-emerald-500/8' : 'bg-[#121824] hover:bg-slate-800/30'
+        }`}
+      >
+        <div
+          onClick={() => isFinished && setExpandedFixtureId(isExpanded ? null : fixture.id)}
+          className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            isFinished ? 'cursor-pointer' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono tabular-nums sm:w-40 shrink-0">
+            <span>{formatDateShortBR(fixture.data)}</span>
+            <span className="text-slate-600">·</span>
+            <span>{fixture.horario}</span>
+            {fixture.grupo && (
+              <span className="text-slate-500 font-sans truncate">({fixture.grupo})</span>
+            )}
+          </div>
+
+          <div className="flex-1 grid grid-cols-11 items-center gap-2 min-w-0">
+            <div className="col-span-5 flex items-center justify-end gap-2 min-w-0">
+              <span
+                className={`text-xs sm:text-sm truncate text-right ${
+                  home.id === userClub.id ? 'font-bold text-emerald-300' : 'font-medium text-slate-100'
+                }`}
+              >
+                {home.nome}
+              </span>
+              <ClubBadge club={home} size="xs" />
+            </div>
+
+            <div className="col-span-1 flex flex-col items-center justify-center">
+              {isFinished ? (
+                <>
+                  <span className="font-mono text-sm font-bold text-slate-100 tabular-nums whitespace-nowrap px-2 py-0.5 rounded bg-[#0B0F17] border border-slate-800">
+                    {fixture.homeGols} - {fixture.awayGols}
+                  </span>
+                  {hasPenalties && (
+                    <span className="font-mono text-[10px] text-amber-400 font-semibold whitespace-nowrap mt-0.5">
+                      ({fixture.penaltisHome}x{fixture.penaltisAway} pên.)
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="font-mono text-xs text-slate-500">vs</span>
+              )}
+            </div>
+
+            <div className="col-span-5 flex items-center gap-2 min-w-0">
+              <ClubBadge club={away} size="xs" />
+              <span
+                className={`text-xs sm:text-sm truncate ${
+                  away.id === userClub.id ? 'font-bold text-emerald-300' : 'font-medium text-slate-100'
+                }`}
+              >
+                {away.nome}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between sm:justify-end gap-2 sm:w-44 shrink-0 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1 truncate max-w-[150px]">
+              <MapPin className="w-3 h-3 shrink-0" />
+              <span className="truncate">{fixture.estadio}</span>
+            </span>
+            {isFinished && (
+              <span className="text-slate-400">
+                {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {isFinished && isExpanded && (
+          <div className="px-5 pb-4 pt-2 border-t border-slate-800/60 bg-[#0E131E] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                Gols da Partida
+              </div>
+              {goalEvents.length === 0 ? (
+                <div className="text-slate-500">Empate sem gols (0 x 0).</div>
+              ) : (
+                <div className="space-y-1">
+                  {goalEvents.map((ev) => {
+                    const c = clubMap.get(ev.clubId);
+                    return (
+                      <div key={ev.id} className="flex items-center gap-2 text-slate-200">
+                        <span className="font-mono text-emerald-400 w-7 tabular-nums">
+                          {ev.minuto}&apos;
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400 w-9">
+                          {c?.sigla}
+                        </span>
+                        <span className="font-medium">{ev.playerNome}</span>
+                        {ev.assistPlayerNome && (
+                          <span className="text-slate-500 text-[11px]">
+                            (assist. {ev.assistPlayerNome})
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                Estatísticas &amp; Público
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300 font-mono tabular-nums">
+                {fixture.stats && (
+                  <>
+                    <div>
+                      Posse: {fixture.stats.posseHome}% / {fixture.stats.posseAway}%
+                    </div>
+                    <div>
+                      Finaliz.: {fixture.stats.finalizacoesHome} / {fixture.stats.finalizacoesAway}
+                    </div>
+                    <div>
+                      No alvo: {fixture.stats.chutesNoAlvoHome} / {fixture.stats.chutesNoAlvoAway}
+                    </div>
+                    <div>Cartões: {cardEvents.length}</div>
+                  </>
+                )}
+                {fixture.publico && (
+                  <div className="col-span-2 text-slate-400">
+                    Público: {formatNumberBR(fixture.publico)} · Renda:{' '}
+                    {formatCurrencyBRL(fixture.renda ?? 0, true)}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Competition Selector & Sub-Tab Header */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-3.5">
+        {/* Visual Trophy Competition Selector Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {primaryComps.map((comp) => {
+            const isActive = activeComp.id === comp.id;
+            return (
+              <button
+                key={comp.id}
+                type="button"
+                onClick={() => setActiveCompId(comp.id)}
+                className={`group flex flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl border text-center transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-emerald-500/15 border-emerald-400/70 ring-1 ring-emerald-500/30 shadow-sm'
+                    : 'bg-[#0B0F17] border-slate-800/90 hover:border-slate-700 hover:bg-[#101623]'
+                }`}
+              >
+                <CompetitionTrophyIcon competition={comp} size="md" />
+                <span
+                  className={`text-xs leading-tight line-clamp-1 ${
+                    isActive ? 'font-bold text-emerald-300' : 'font-medium text-slate-300 group-hover:text-white'
+                  }`}
+                >
+                  {comp.nomeCurto}
+                </span>
+              </button>
+            );
+          })}
+
+          {userEstadualComp && (
+            <button
+              type="button"
+              onClick={() => setActiveCompId(userEstadualComp.id)}
+              className={`group flex flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl border text-center transition-all cursor-pointer ${
+                activeComp.id === userEstadualComp.id
+                  ? 'bg-emerald-500/15 border-emerald-400/70 ring-1 ring-emerald-500/30 shadow-sm'
+                  : 'bg-[#0B0F17] border-slate-800/90 hover:border-slate-700 hover:bg-[#101623]'
+              }`}
+            >
+              <CompetitionTrophyIcon competition={userEstadualComp} size="md" />
+              <div className="min-w-0 max-w-full">
+                <div
+                  className={`text-xs leading-tight truncate ${
+                    activeComp.id === userEstadualComp.id
+                      ? 'font-bold text-emerald-300'
+                      : 'font-medium text-slate-300 group-hover:text-white'
+                  }`}
+                >
+                  {userEstadualComp.nomeCurto}
+                </div>
+                <div className="text-[10px] text-slate-500 leading-none mt-0.5">Seu Estadual</div>
+              </div>
+            </button>
+          )}
+        </div>
+
+        {/* Active Competition Banner + Other Estaduais Selector */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2.5 border-t border-slate-800/80">
+          <div className="flex items-center gap-3 min-w-0">
+            <CompetitionTrophyIcon competition={activeComp} size="lg" />
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-100 leading-snug">
+                {activeComp.nome}
+              </h2>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 mt-0.5 tabular-nums">
+                <CompetitionBadge competition={activeComp} size="xs" />
+                <span aria-hidden="true">·</span>
+                <span>{activeComp.faseAtual ?? `Rodada ${activeComp.rodadaAtual}/${activeComp.totalRodadas}`}</span>
+                {activeComp.clubIds.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeComp.clubIds.length} clubes</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {estadualComps.length > 0 && (
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] text-slate-500 hidden sm:inline">Estaduais:</span>
+              <select
+                value={activeComp.categoria === 'ESTADUAL' ? activeComp.id : ''}
+                onChange={(e) => {
+                  if (e.target.value) setActiveCompId(e.target.value);
+                }}
+                aria-label="Selecionar campeonato estadual"
+                className="w-full sm:w-auto bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              >
+                <option value="">Outros Estaduais ({estadualComps.length})</option>
+                {estadualComps.map((est) => (
+                  <option key={est.id} value={est.id}>
+                    {est.nomeCurto} {est.clubIds.includes(userClub.id) ? '(Seu Clube)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* Sub-Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto border-t border-slate-800/80 pt-3">
+          {!isPureKnockout && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('standings')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'standings'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              {isGroupStageComp ? 'Fase de Grupos' : 'Classificação'}
+            </button>
+          )}
+
+          {hasKnockoutPhase && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('knockout')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'knockout'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              Chaveamento &amp; Mata-Mata
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('scorers')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'scorers'
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+            }`}
+          >
+            Artilharia &amp; Líderes
+          </button>
+
+          {(activeComp.tipo === 'LEAGUE' || isGroupStageComp || isSingleTableEstadual) && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('matches')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'matches'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              Jogos da Rodada
+            </button>
+          )}
+
+          {historyList.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'history'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 text-emerald-400" />
+              Histórico ({historyList.length})
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Champion Banner if competition is concluded */}
+      {championClub && (
+        <section className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <CompetitionTrophyIcon competition={activeComp} size="md" />
+            <ClubBadge club={championClub} size="sm" />
+            <div>
+              <div className="text-[11px] text-amber-400 font-semibold uppercase tracking-wider">
+                Campeão — {activeComp.nome}
+              </div>
+              <div className="text-sm font-bold text-slate-100">{championClub.nome}</div>
+            </div>
+          </div>
+          <span className="text-xs text-slate-300 font-mono">Temporada {activeComp.temporada}</span>
+        </section>
+      )}
+
+      {/* ==================== TAB 1: CLASSIFICAÇÃO / FASE DE GRUPOS ==================== */}
+      {activeTab === 'standings' &&
+        (isGroupStageComp ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {Object.entries(groupStandings)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([groupName, rows]) => (
+                <section
+                  key={groupName}
+                  className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden"
+                >
+                  <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between bg-[#151D2C]">
+                    <h3 className="text-xs font-bold text-slate-100 uppercase tracking-wider">
+                      {groupName}
+                    </h3>
+                    <span className="text-[11px] text-emerald-400">
+                      Top 2 avançam ao Mata-Mata
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800/80 text-slate-400">
+                          <th className="py-2.5 pl-4 pr-2 font-medium w-8">#</th>
+                          <th className="py-2.5 px-2 font-medium">Clube</th>
+                          <th className="py-2.5 px-2 font-medium text-right">P</th>
+                          <th className="py-2.5 px-2 font-medium text-right">J</th>
+                          <th className="py-2.5 px-2 font-medium text-right">V</th>
+                          <th className="py-2.5 px-2 font-medium text-right">SG</th>
+                          <th className="py-2.5 pl-2 pr-4 font-medium text-right">%</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {rows.map((row) => {
+                          const club = clubMap.get(row.clubId);
+                          if (!club) return null;
+                          const isUser = club.id === userClub.id;
+                          const qualifies = row.posicao <= 2;
+                          return (
+                            <tr
+                              key={row.clubId}
+                              onClick={() => setInspectedClubId(club.id)}
+                              className={`cursor-pointer transition-colors ${
+                                isUser ? 'bg-emerald-500/12' : 'hover:bg-slate-800/35'
+                              }`}
+                            >
+                              <td className="py-2.5 pl-4 pr-2 font-mono font-bold tabular-nums">
+                                <span className={qualifies ? 'text-emerald-400' : 'text-slate-500'}>
+                                  {row.posicao}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <ClubBadge club={club} size="xs" />
+                                  <span
+                                    className={`truncate ${
+                                      isUser ? 'font-bold text-emerald-300' : 'font-medium text-slate-100'
+                                    }`}
+                                  >
+                                    {club.nome}
+                                  </span>
+                                  <span className="text-[10px] text-slate-500 shrink-0">
+                                    {club.estado}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-100 tabular-nums">
+                                {row.pontos}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                                {row.jogos}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
+                                {row.vitorias}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
+                                {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
+                              </td>
+                              <td className="py-2.5 pl-2 pr-4 text-right font-mono text-slate-400 tabular-nums">
+                                {Math.round(row.aproveitamento)}%
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ))}
+          </div>
+        ) : (
+          <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-100">{activeComp.nome}</h2>
+              <span className="text-xs text-slate-500">
+                Clique em qualquer clube para inspecionar seu elenco
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-800/80 text-xs text-slate-400">
+                    <th className="py-3 pl-5 pr-2 font-medium w-12">#</th>
+                    <th className="py-3 px-2 font-medium">Clube</th>
+                    <th className="py-3 px-2 font-medium text-right">P</th>
+                    <th className="py-3 px-2 font-medium text-right">J</th>
+                    <th className="py-3 px-2 font-medium text-right">V</th>
+                    <th className="py-3 px-2 font-medium text-right">E</th>
+                    <th className="py-3 px-2 font-medium text-right">D</th>
+                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">GP</th>
+                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">GC</th>
+                    <th className="py-3 px-2 font-medium text-right">SG</th>
+                    <th className="py-3 px-2 font-medium text-right hidden md:table-cell">%</th>
+                    <th className="py-3 px-2 font-medium text-center hidden lg:table-cell">Últ. 5</th>
+                    <th className="py-3 px-2 font-medium hidden xl:table-cell">Zona</th>
+                    <th className="py-3 pl-2 pr-5 font-medium text-right">Elenco</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {standings.map((row) => {
+                    const club = clubMap.get(row.clubId);
+                    if (!club) return null;
+                    const isUser = club.id === userClub.id;
+                    const zone = getZoneMarker(row.posicao);
+                    return (
+                      <tr
+                        key={row.clubId}
+                        onClick={() => setInspectedClubId(club.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isUser ? 'bg-emerald-500/12' : 'hover:bg-slate-800/35'
+                        }`}
+                      >
+                        <td className="py-2.5 pl-5 pr-2 font-mono text-xs font-bold tabular-nums">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-1 h-4 rounded-full shrink-0 ${
+                                zone?.dotClass ?? 'bg-slate-700/60'
+                              }`}
+                            />
+                            <span className={zone?.colorClass ?? 'text-slate-400'}>
+                              {row.posicao}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2">
+                          <div className="flex items-center gap-2.5">
+                            <ClubBadge club={club} size="xs" />
+                            <span
+                              className={`whitespace-nowrap ${
+                                isUser ? 'font-bold text-emerald-300' : 'font-medium text-slate-100'
+                              }`}
+                            >
+                              {club.nome}
+                            </span>
+                            <span className="text-[11px] text-slate-500 hidden sm:inline">
+                              {club.estado}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-100 tabular-nums">
+                          {row.pontos}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                          {row.jogos}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
+                          {row.vitorias}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                          {row.empates}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                          {row.derrotas}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
+                          {row.golsPro}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
+                          {row.golsContra}
+                        </td>
+                        <td
+                          className={`py-2.5 px-2 text-right font-mono tabular-nums ${
+                            row.saldoGols > 0
+                              ? 'text-emerald-400'
+                              : row.saldoGols < 0
+                                ? 'text-rose-400'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums hidden md:table-cell">
+                          {Math.round(row.aproveitamento)}%
+                        </td>
+                        <td className="py-2.5 px-2 hidden lg:table-cell">
+                          <div className="flex items-center justify-center gap-1 font-mono text-[10px] font-bold">
+                            {row.ultimosJogos.length === 0 ? (
+                              <span className="text-slate-600">—</span>
+                            ) : (
+                              row.ultimosJogos.map((res, i) => (
+                                <span
+                                  key={i}
+                                  className={`w-4 h-4 rounded flex items-center justify-center ${
+                                    res === 'V'
+                                      ? 'bg-emerald-500/20 text-emerald-400'
+                                      : res === 'D'
+                                        ? 'bg-rose-500/20 text-rose-400'
+                                        : 'bg-slate-700/60 text-slate-300'
+                                  }`}
+                                >
+                                  {res}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </td>
+                        <td
+                          className={`py-2.5 px-2 text-xs hidden xl:table-cell whitespace-nowrap ${
+                            zone?.colorClass ?? 'text-slate-600'
+                          }`}
+                        >
+                          {zone?.label ?? '—'}
+                        </td>
+                        <td className="py-2.5 pl-2 pr-5 text-right">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setInspectedClubId(club.id);
+                            }}
+                            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-emerald-400 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Ver
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-800/80 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-400">
+              {activeComp.divisao === 'A' ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    1º–4º Libertadores Direta
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-sky-400">
+                    <span className="w-2 h-2 rounded-full bg-sky-400" />
+                    5º–6º Pré-Libertadores
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-indigo-400">
+                    <span className="w-2 h-2 rounded-full bg-indigo-400" />
+                    7º–12º Copa Sul-Americana
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-rose-400">
+                    <span className="w-2 h-2 rounded-full bg-rose-400" />
+                    17º–20º Rebaixamento (Série B)
+                  </span>
+                </>
+              ) : activeComp.divisao === 'B' ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    1º–4º Acesso à Série A
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-rose-400">
+                    <span className="w-2 h-2 rounded-full bg-rose-400" />
+                    17º–20º Rebaixamento
+                  </span>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  1º–4º Classificados para a Semifinal do Estadual
+                </span>
+              )}
+            </div>
+          </section>
+        ))}
+
+      {/* ==================== TAB 1B: CHAVEAMENTO & MATA-MATA ==================== */}
+      {activeTab === 'knockout' && (
+        <div className="space-y-4">
+          {availablePhases.length > 0 && (
+            <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPhase('ALL')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    selectedPhase === 'ALL'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                  }`}
+                >
+                  Todas as Fases ({knockoutFixtures.length} jogos)
+                </button>
+                {availablePhases.map((ph) => (
+                  <button
+                    key={ph}
+                    type="button"
+                    onClick={() => setSelectedPhase(ph)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      selectedPhase === ph
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    }`}
+                  >
+                    {ph}
+                  </button>
+                ))}
+              </div>
+              {activeComp.categoria === 'COPA_BRASIL' && (
+                <span className="text-[11px] text-emerald-400">
+                  Premiação crescente por fase até R$ 45M ao campeão
+                </span>
+              )}
+            </section>
+          )}
+
+          {groupedTies.length === 0 ? (
+            <section className="bg-[#121824] border border-slate-800 rounded-xl p-10 text-center space-y-2">
+              <h3 className="text-sm font-semibold text-slate-100">
+                {activeComp.categoria === 'MUNDIAL'
+                  ? 'Aguardando definição do Campeão da Libertadores'
+                  : 'Mata-Mata ainda não iniciado'}
+              </h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                {activeComp.categoria === 'MUNDIAL'
+                  ? 'Assim que a Final da Copa Libertadores for encerrada em Novembro, o campeão sul-americano entrará automaticamente nas Quartas do Mundial de Clubes em Dezembro contra clubes da UEFA, CONCACAF, AFC, CAF e OFC.'
+                  : 'Os confrontos eliminatórios serão gerados automaticamente assim que a fase de grupos terminar.'}
+              </p>
+            </section>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {groupedTies.map(({ tieId, fase, legs, result }) => {
+                const decider = legs[legs.length - 1];
+                const leg1 = legs[0];
+                const teamA = clubMap.get(decider.homeClubId);
+                const teamB = clubMap.get(decider.awayClubId);
+                if (!teamA || !teamB) return null;
+
+                const involvesUser = teamA.id === userClub.id || teamB.id === userClub.id;
+                const isTwoLeg = legs.length === 2;
+                const deciderHasPenalties =
+                  decider.penaltisHome !== null &&
+                  decider.penaltisHome !== undefined &&
+                  decider.penaltisAway !== null &&
+                  decider.penaltisAway !== undefined;
+
+                return (
+                  <section
+                    key={tieId}
+                    className={`rounded-xl border overflow-hidden ${
+                      involvesUser
+                        ? 'bg-[#132024] border-emerald-500/40'
+                        : 'bg-[#121824] border-slate-800'
+                    }`}
+                  >
+                    <div className="px-4 py-2.5 border-b border-slate-800/80 flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-300">
+                        {fase} {isTwoLeg ? '· Ida e Volta' : '· Jogo Único'}
+                      </span>
+                      {result ? (
+                        <span className="text-emerald-400 font-semibold">
+                          Avança: {clubMap.get(result.winnerId)?.sigla}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500 font-mono">
+                          {formatDateShortBR(leg1.data)}
+                          {isTwoLeg ? ` / ${formatDateShortBR(decider.data)}` : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="p-4 space-y-2.5">
+                      {/* Team A (decider home) */}
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setInspectedClubId(teamA.id)}
+                          className="flex items-center gap-2 min-w-0 hover:text-emerald-400 cursor-pointer"
+                        >
+                          <ClubBadge club={teamA} size="xs" />
+                          <span
+                            className={`truncate ${
+                              result?.winnerId === teamA.id
+                                ? 'font-bold text-emerald-300'
+                                : teamA.id === userClub.id
+                                  ? 'font-semibold text-slate-100'
+                                  : 'text-slate-200'
+                            }`}
+                          >
+                            {teamA.nome}
+                          </span>
+                          <span className="text-[10px] text-slate-500 shrink-0">
+                            ({teamA.estado})
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                          {isTwoLeg && (
+                            <span className="text-[11px] text-slate-500">
+                              {leg1.status === 'FINALIZADO' ? leg1.awayGols : '-'} /{' '}
+                              {decider.status === 'FINALIZADO' ? decider.homeGols : '-'}
+                            </span>
+                          )}
+                          <span className="text-sm font-bold text-slate-100 w-5 text-right">
+                            {result
+                              ? result.aggHome
+                              : decider.status === 'FINALIZADO'
+                                ? decider.homeGols
+                                : isTwoLeg && leg1.status === 'FINALIZADO'
+                                  ? leg1.awayGols
+                                  : '-'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Team B */}
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setInspectedClubId(teamB.id)}
+                          className="flex items-center gap-2 min-w-0 hover:text-emerald-400 cursor-pointer"
+                        >
+                          <ClubBadge club={teamB} size="xs" />
+                          <span
+                            className={`truncate ${
+                              result?.winnerId === teamB.id
+                                ? 'font-bold text-emerald-300'
+                                : teamB.id === userClub.id
+                                  ? 'font-semibold text-slate-100'
+                                  : 'text-slate-200'
+                            }`}
+                          >
+                            {teamB.nome}
+                          </span>
+                          <span className="text-[10px] text-slate-500 shrink-0">
+                            ({teamB.estado})
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                          {isTwoLeg && (
+                            <span className="text-[11px] text-slate-500">
+                              {leg1.status === 'FINALIZADO' ? leg1.homeGols : '-'} /{' '}
+                              {decider.status === 'FINALIZADO' ? decider.awayGols : '-'}
+                            </span>
+                          )}
+                          <span className="text-sm font-bold text-slate-100 w-5 text-right">
+                            {result
+                              ? result.aggAway
+                              : decider.status === 'FINALIZADO'
+                                ? decider.awayGols
+                                : isTwoLeg && leg1.status === 'FINALIZADO'
+                                  ? leg1.homeGols
+                                  : '-'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {deciderHasPenalties && (
+                        <div className="pt-2 border-t border-slate-800/70 text-[11px] font-mono text-amber-400">
+                          Pênaltis: {teamA.sigla} {decider.penaltisHome} x {decider.penaltisAway}{' '}
+                          {teamB.sigla}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 2: ARTILHARIA & LÍDERES ==================== */}
+      {activeTab === 'scorers' && (
+        <div className="space-y-6">
+          <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-100">
+                Artilharia — {activeComp.nome}
+              </h2>
+              <span className="text-xs text-slate-500">Clubes Brasileiros (Top 15)</span>
+            </div>
+
+            {topScorers.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                Nenhum gol registrado ainda para os clubes desta competição.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-800/80 text-xs text-slate-400">
+                      <th className="py-3 pl-5 pr-2 font-medium w-10">#</th>
+                      <th className="py-3 px-2 font-medium">Jogador</th>
+                      <th className="py-3 px-2 font-medium">Clube</th>
+                      <th className="py-3 px-2 font-medium">Pos</th>
+                      <th className="py-3 px-2 font-medium text-right">Jogos</th>
+                      <th className="py-3 px-2 font-medium text-right">Assist.</th>
+                      <th className="py-3 px-2 font-medium text-right">Média</th>
+                      <th className="py-3 pl-2 pr-5 font-medium text-right">Gols</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {topScorers.map((p, idx) => {
+                      const c = clubMap.get(p.clubId);
+                      const isUserPlayer = p.clubId === userClub.id;
+                      const avg =
+                        p.estatisticas.jogos > 0
+                          ? (p.estatisticas.gols / p.estatisticas.jogos).toFixed(2)
+                          : '0.00';
+                      return (
+                        <tr
+                          key={p.id}
+                          className={isUserPlayer ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'}
+                        >
+                          <td className="py-2.5 pl-5 pr-2 font-mono text-xs text-slate-400 tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2.5 px-2 font-medium text-slate-100 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <PlayerAvatar player={p} club={c} size="xs" />
+                              <span>{p.nome}</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2">
+                            {c && (
+                              <div className="flex items-center gap-2">
+                                <ClubBadge club={c} size="xs" />
+                                <span
+                                  className={`text-xs whitespace-nowrap ${
+                                    isUserPlayer ? 'text-emerald-300 font-semibold' : 'text-slate-300'
+                                  }`}
+                                >
+                                  {c.nome}
+                                </span>
+                              </div>
+                            )}
+                          </td>
+                          <td className={`py-2.5 px-2 font-mono text-xs font-bold ${getPositionTextColor(p.posicao)}`}>
+                            {p.posicao}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                            {p.estatisticas.jogos}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-sky-400 tabular-nums">
+                            {p.estatisticas.assistencias}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                            {avg}
+                          </td>
+                          <td className="py-2.5 pl-2 pr-5 text-right font-mono text-base font-bold text-emerald-400 tabular-nums">
+                            {p.estatisticas.gols}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Líderes em Assistências</h3>
+                <span className="text-xs text-slate-500">Top 10</span>
+              </div>
+              {topAssisters.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Nenhuma assistência registrada ainda.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800/60">
+                  {topAssisters.map((p, idx) => {
+                    const c = clubMap.get(p.clubId);
+                    return (
+                      <div key={p.id} className="px-5 py-2.5 flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono text-slate-500 w-4 tabular-nums">{idx + 1}</span>
+                          <PlayerAvatar player={p} club={c} size="xs" />
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-100 truncate">{p.nome}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {c?.nome} · {p.posicao}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <span className="text-sm font-bold text-sky-400">
+                            {p.estatisticas.assistencias}
+                          </span>
+                          <span className="text-slate-500 text-[11px] ml-1">
+                            ({p.estatisticas.jogos}j)
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Disciplina &amp; Cartões</h3>
+                <span className="text-xs text-slate-500">CA / CV</span>
+              </div>
+              {topCards.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Nenhum cartão aplicado ainda nesta competição.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800/60">
+                  {topCards.map((p, idx) => {
+                    const c = clubMap.get(p.clubId);
+                    return (
+                      <div key={p.id} className="px-5 py-2.5 flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono text-slate-500 w-4 tabular-nums">{idx + 1}</span>
+                          <PlayerAvatar player={p} club={c} size="xs" />
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-100 truncate">{p.nome}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {c?.nome} · {p.posicao}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+                          <span className="text-amber-400 font-semibold">
+                            {p.estatisticas.cartoesAmarelos} CA
+                          </span>
+                          <span className="text-rose-400 font-semibold">
+                            {p.estatisticas.cartoesVermelhos} CV
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: JOGOS DA RODADA ==================== */}
+      {activeTab === 'matches' && (
+        <div className="space-y-4">
+          <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedRound <= 1}
+                onClick={() => setSelectedRound((r) => Math.max(1, r - 1))}
+                aria-label="Rodada anterior"
+                className="p-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <select
+                value={selectedRound}
+                onChange={(e) => setSelectedRound(Number(e.target.value))}
+                className="bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-semibold text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              >
+                {Array.from({ length: activeComp.totalRodadas }, (_, i) => i + 1).map((r) => (
+                  <option key={r} value={r}>
+                    Rodada {r}
+                    {activeComp.tipo === 'LEAGUE' ? (r <= 19 ? ' (1º Turno)' : ' (2º Turno)') : ''}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={selectedRound >= activeComp.totalRodadas}
+                onClick={() =>
+                  setSelectedRound((r) => Math.min(activeComp.totalRodadas, r + 1))
+                }
+                aria-label="Próxima rodada"
+                className="p-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {lastCompletedRound > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedRound(lastCompletedRound)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
+                >
+                  Última Concluída (R{lastCompletedRound})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedRound(activeComp.rodadaAtual)}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 cursor-pointer whitespace-nowrap"
+              >
+                Rodada Atual (R{activeComp.rodadaAtual})
+              </button>
+            </div>
+          </section>
+
+          {finishedInRound.length > 0 && (
+            <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-800/80 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Resultados — Rodada {selectedRound} ({activeComp.nomeCurto})
+                </h3>
+                <span className="text-xs text-slate-500">
+                  Clique em uma partida para ver gols e estatísticas
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/60">
+                {finishedInRound.map(renderFixtureRow)}
+              </div>
+            </section>
+          )}
+
+          {upcomingInRound.length > 0 && (
+            <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-800/80 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Próximos Jogos — Rodada {selectedRound} ({activeComp.nomeCurto})
+                </h3>
+                <span className="text-xs text-slate-400 font-mono tabular-nums">
+                  {upcomingInRound[0] ? formatDateBR(upcomingInRound[0].data) : ''}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/60">
+                {upcomingInRound.map(renderFixtureRow)}
+              </div>
+            </section>
+          )}
+
+          {finishedInRound.length === 0 && upcomingInRound.length === 0 && (
+            <div className="bg-[#121824] border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">
+              Esta rodada pertence ao mata-mata e será definida conforme o avanço da fase anterior.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 4: HISTÓRICO DE TEMPORADAS ==================== */}
+      {activeTab === 'history' && historyList.length > 0 && (
+        <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-amber-400" />
+              Galeria de Campeões &amp; Histórico da Carreira
+            </h2>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {historyList.length} temporada(s) encerrada(s)
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/60">
+            {[...historyList].reverse().map((h) => (
+              <div key={h.ano} className="p-5 grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
+                <div>
+                  <div className="font-mono text-lg font-bold text-slate-100 tabular-nums">
+                    {h.ano}
+                  </div>
+                  <div className="text-slate-400 mt-0.5">
+                    Sua campanha: <strong className="text-emerald-400">{h.posicaoUsuario}º</strong>{' '}
+                    (Série {h.divisaoUsuario}, {h.pontosUsuario} pts)
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div>
+                    <span className="text-slate-500">Série A: </span>
+                    <strong className="text-slate-100">{h.campeaoSerieANome}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Série B: </span>
+                    <strong className="text-slate-200">{h.campeaoSerieBNome}</strong>
+                  </div>
+                  {h.campeaoCopaBrasilNome && (
+                    <div>
+                      <span className="text-slate-500">Copa do Brasil: </span>
+                      <strong className="text-emerald-400">{h.campeaoCopaBrasilNome}</strong>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  {h.campeaoLibertadoresNome && (
+                    <div>
+                      <span className="text-slate-500">Libertadores: </span>
+                      <strong className="text-amber-400">{h.campeaoLibertadoresNome}</strong>
+                    </div>
+                  )}
+                  {h.campeaoSulAmericanaNome && (
+                    <div>
+                      <span className="text-slate-500">Sul-Americana: </span>
+                      <strong className="text-indigo-400">{h.campeaoSulAmericanaNome}</strong>
+                    </div>
+                  )}
+                  {h.campeaoMundialNome && (
+                    <div>
+                      <span className="text-slate-500">Mundial: </span>
+                      <strong className="text-pink-400">{h.campeaoMundialNome}</strong>
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-slate-500">Acesso / Rebaixamento</div>
+                  <div className="text-emerald-400 mt-0.5 truncate">
+                    Subiram: {h.promovidosIds.map((id) => clubMap.get(id)?.sigla ?? id).join(', ')}
+                  </div>
+                  <div className="text-rose-400 mt-0.5 truncate">
+                    Caíram: {h.rebaixadosIds.map((id) => clubMap.get(id)?.sigla ?? id).join(', ')}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Club Squad Inspector Modal */}
+      {inspectedClub && inspectedSummary && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="p-5 border-b border-slate-800 space-y-3 bg-[#151D2B]">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                  <ClubBadge club={inspectedClub} size="lg" />
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-400">
+                      {inspectedClub.pais && inspectedClub.pais !== 'Brasil'
+                        ? `${inspectedClub.pais} (${inspectedClub.confederacao ?? 'INT'})`
+                        : `Série ${inspectedClub.divisao}`}{' '}
+                      · {inspectedClub.cidade}/{inspectedClub.estado} · REP {inspectedClub.reputacao}
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-100 truncate">
+                      {inspectedClub.nomeCompleto}
+                    </h3>
+                    <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                      {inspectedClub.estadio} ({formatNumberBR(inspectedClub.capacidade)}) · OVR Médio{' '}
+                      {inspectedSummary.mediaOverall.toFixed(1)}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                  {isAdmin && playableClubIds.has(inspectedClub.id) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLogoDraft(inspectedClub.logoUrl ?? '');
+                          setEditingLogo((v) => !v);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-emerald-400" />
+                        Escudo (URL)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetId = inspectedClub.id;
+                          setInspectedClubId(null);
+                          setEditingLogo(false);
+                          setEditingPlayerId(null);
+                          onJumpToImportClubSquad(targetId);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                        Substituir Elenco JSON
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedClubId(null);
+                      setEditingLogo(false);
+                      setEditingPlayerId(null);
+                    }}
+                    aria-label="Fechar inspeção"
+                    className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {editingLogo && playableClubIds.has(inspectedClub.id) && (
+                <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="url"
+                      value={logoDraft}
+                      onChange={(e) => {
+                        setLogoDraft(e.target.value);
+                        setLogoError(null);
+                      }}
+                      placeholder="https://... ou https://share.google/... (vazio restaura padrão)"
+                      className="flex-1 min-w-[220px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingLogo}
+                      onClick={async () => {
+                        setSavingLogo(true);
+                        setLogoError(null);
+                        try {
+                          const res = await prepareImageUrlForSave(logoDraft);
+                          if (!res.ok) {
+                            setLogoError(res.error ?? 'Link de imagem inválido.');
+                            return;
+                          }
+                          onUpdateClubLogoUrl(inspectedClub.id, res.url);
+                          setEditingLogo(false);
+                        } finally {
+                          setSavingLogo(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer"
+                    >
+                      {savingLogo ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      {savingLogo ? 'Resolvendo...' : 'Salvar Escudo'}
+                    </button>
+                  </div>
+                  {logoError && <p className="text-[11px] text-rose-400">{logoError}</p>}
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-y-auto flex-1">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-[#121824] border-b border-slate-800 text-slate-400">
+                  <tr>
+                    <th className="py-2.5 pl-5 pr-2 font-medium">#</th>
+                    <th className="py-2.5 px-2 font-medium">Pos</th>
+                    <th className="py-2.5 px-2 font-medium">Jogador</th>
+                    <th className="py-2.5 px-2 font-medium text-right">Idade</th>
+                    <th className="py-2.5 px-2 font-medium text-right">OVR</th>
+                    <th className="py-2.5 px-2 font-medium text-right">POT</th>
+                    <th className="py-2.5 px-2 font-medium text-right">Valor</th>
+                    <th className="py-2.5 pl-2 pr-5 font-medium text-right">Salário/mês</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/50">
+                  {inspectedPlayers.map((p) => {
+                    const isEditingThis = editingPlayerId === p.id;
+                    const canEditPlayerPhoto = isAdmin && playableClubIds.has(inspectedClub.id);
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-800/30">
+                        <td className="py-2 pl-5 pr-2 font-mono text-slate-500 tabular-nums">{p.numeroCamisa}</td>
+                        <td className={`py-2 px-2 font-mono font-bold ${getPositionTextColor(p.posicao)}`}>{p.posicao}</td>
+                        <td className="py-2 px-2 font-medium text-slate-100">
+                          <div className="flex items-center gap-2">
+                            <PlayerAvatar player={p} club={inspectedClub} size="xs" />
+                            <span>{p.nome}</span>
+                            {p.ehBaseOuCoringa && <span className="text-[10px] text-emerald-400">· Base</span>}
+                            {canEditPlayerPhoto && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingThis) {
+                                    setEditingPlayerId(null);
+                                  } else {
+                                    setEditingPlayerId(p.id);
+                                    setPlayerPhotoDraft(p.photoUrl ?? '');
+                                  }
+                                }}
+                                title="Editar URL da foto"
+                                className="p-1 text-slate-500 hover:text-emerald-400 cursor-pointer"
+                              >
+                                <Camera className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                          {isEditingThis && canEditPlayerPhoto && (
+                            <div className="mt-2 space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="url"
+                                  value={playerPhotoDraft}
+                                  onChange={(e) => {
+                                    setPlayerPhotoDraft(e.target.value);
+                                    setPlayerPhotoError(null);
+                                  }}
+                                  placeholder="https://... ou https://share.google/..."
+                                  className="flex-1 bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-emerald-500"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingPlayerPhoto}
+                                  onClick={async () => {
+                                    setSavingPlayerPhoto(true);
+                                    setPlayerPhotoError(null);
+                                    try {
+                                      const res = await prepareImageUrlForSave(playerPhotoDraft);
+                                      if (!res.ok) {
+                                        setPlayerPhotoError(res.error ?? 'Link inválido.');
+                                        return;
+                                      }
+                                      onUpdatePlayerPhotoUrl(p.id, res.url);
+                                      setEditingPlayerId(null);
+                                    } finally {
+                                      setSavingPlayerPhoto(false);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-500 disabled:opacity-60 text-slate-950 font-semibold text-[11px] cursor-pointer shrink-0"
+                                >
+                                  {savingPlayerPhoto ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : null}
+                                  {savingPlayerPhoto ? 'Resolvendo...' : 'Salvar'}
+                                </button>
+                              </div>
+                              {playerPhotoError && (
+                                <p className="text-[10px] text-rose-400">{playerPhotoError}</p>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono text-slate-400 tabular-nums">{p.idade}</td>
+                        <td className={`py-2 px-2 text-right font-mono font-bold tabular-nums ${getOverallTextColor(p.overall)}`}>
+                          {p.overall}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono text-slate-400 tabular-nums">{p.potencial}</td>
+                        <td className="py-2 px-2 text-right font-mono text-slate-300 tabular-nums">
+                          {formatCurrencyBRL(p.valorMercado, true)}
+                        </td>
+                        <td className="py-2 pl-2 pr-5 text-right font-mono text-slate-400 tabular-nums">
+                          {formatCurrencyBRL(p.salarioMensal, true)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

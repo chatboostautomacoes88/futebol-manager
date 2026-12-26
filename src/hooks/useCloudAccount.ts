@@ -1,0 +1,269 @@
+import { useCallback, useRef, useState } from 'react';
+import { CareerSave } from '../types';
+import { CustomDatabasePack } from '../engine/customDatabase';
+import {
+  CloudCareerSummary,
+  CloudSession,
+  CloudUser,
+  apiClearGlobalDb,
+  apiDeleteCloudCareer,
+  apiListCloudCareers,
+  apiLoadCloudCareer,
+  apiLoadGlobalDb,
+  apiRefreshSession,
+  apiSaveCloudCareer,
+  apiSaveGlobalDb,
+  apiSignIn,
+  apiSignUp,
+} from '../services/cloudSync';
+
+export interface CloudAccountState {
+  user: CloudUser | null;
+  isAdmin: boolean;
+  cloudCareers: CloudCareerSummary[];
+  busy: boolean;
+  lastSyncedAt: string | null;
+  signIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string; code?: string }>;
+  signUp: (
+    email: string,
+    password: string,
+    displayName: string
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    code?: string;
+    requiresEmailConfirmation?: boolean;
+    message?: string;
+  }>;
+  signOut: () => void;
+  refreshCloudCareers: () => Promise<CloudCareerSummary[]>;
+  saveCareerToCloud: (career: CareerSave) => Promise<{ ok: boolean; error?: string }>;
+  loadCareerFromCloud: (careerId: string) => Promise<{ ok: boolean; career?: CareerSave; error?: string }>;
+  deleteCareerFromCloud: (careerId: string) => Promise<{ ok: boolean; error?: string }>;
+  loadGlobalDbFromCloud: () => Promise<{ ok: boolean; pack?: CustomDatabasePack | null; error?: string }>;
+  publishGlobalDbToCloud: (
+    pack: CustomDatabasePack
+  ) => Promise<{ ok: boolean; clubsCount?: number; trophiesCount?: number; error?: string }>;
+  clearGlobalDbInCloud: () => Promise<{ ok: boolean; error?: string }>;
+}
+
+export function useCloudAccount(): CloudAccountState {
+  // Tokens de sessão mantidos exclusivamente em memória (nunca em localStorage)
+  const sessionRef = useRef<CloudSession | null>(null);
+  const [user, setUser] = useState<CloudUser | null>(null);
+  const [cloudCareers, setCloudCareers] = useState<CloudCareerSummary[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  const getValidAccessToken = useCallback(async (): Promise<string | null> => {
+    const current = sessionRef.current;
+    if (!current) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (current.expiresAt && current.expiresAt - nowSec < 90 && current.refreshToken) {
+      const refreshed = await apiRefreshSession(current.refreshToken);
+      if (refreshed.ok && refreshed.data) {
+        sessionRef.current = refreshed.data.session;
+        setUser(refreshed.data.user);
+        return refreshed.data.session.accessToken;
+      }
+      sessionRef.current = null;
+      setUser(null);
+      setCloudCareers([]);
+      return null;
+    }
+
+    return current.accessToken;
+  }, []);
+
+  const refreshCloudCareers = useCallback(async (): Promise<CloudCareerSummary[]> => {
+    const token = await getValidAccessToken();
+    if (!token) return [];
+    const res = await apiListCloudCareers(token);
+    if (res.ok && res.data) {
+      setCloudCareers(res.data);
+      return res.data;
+    }
+    return [];
+  }, [getValidAccessToken]);
+
+  const signIn = useCallback(async (email: string, password: string) => {
+    setBusy(true);
+    try {
+      const res = await apiSignIn(email, password);
+      if (!res.ok || !res.data) {
+        return { ok: false, error: res.error, code: res.code };
+      }
+      sessionRef.current = res.data.session;
+      setUser(res.data.user);
+      const listRes = await apiListCloudCareers(res.data.session.accessToken);
+      if (listRes.ok && listRes.data) {
+        setCloudCareers(listRes.data);
+      }
+      return { ok: true };
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const signUp = useCallback(async (email: string, password: string, displayName: string) => {
+    setBusy(true);
+    try {
+      const res = await apiSignUp(email, password, displayName);
+      if (!res.ok) {
+        return { ok: false, error: res.error, code: res.code };
+      }
+      if (res.requiresEmailConfirmation) {
+        return {
+          ok: true,
+          requiresEmailConfirmation: true,
+          message: res.message,
+        };
+      }
+      if (res.data) {
+        sessionRef.current = res.data.session;
+        setUser(res.data.user);
+        setCloudCareers([]);
+      }
+      return { ok: true };
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const signOut = useCallback(() => {
+    sessionRef.current = null;
+    setUser(null);
+    setCloudCareers([]);
+    setLastSyncedAt(null);
+  }, []);
+
+  const saveCareerToCloud = useCallback(
+    async (career: CareerSave): Promise<{ ok: boolean; error?: string }> => {
+      const token = await getValidAccessToken();
+      if (!token) {
+        return { ok: false, error: 'Entre na sua conta para salvar sua evolução na nuvem.' };
+      }
+      setBusy(true);
+      try {
+        const res = await apiSaveCloudCareer(token, career);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setLastSyncedAt(res.data?.updatedAt ?? new Date().toISOString());
+        await refreshCloudCareers();
+        return { ok: true };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [getValidAccessToken, refreshCloudCareers]
+  );
+
+  const loadCareerFromCloud = useCallback(
+    async (careerId: string): Promise<{ ok: boolean; career?: CareerSave; error?: string }> => {
+      const token = await getValidAccessToken();
+      if (!token) {
+        return { ok: false, error: 'Entre na sua conta para carregar da nuvem.' };
+      }
+      setBusy(true);
+      try {
+        const res = await apiLoadCloudCareer(token, careerId);
+        if (!res.ok || !res.data) {
+          return { ok: false, error: res.error };
+        }
+        return { ok: true, career: res.data };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [getValidAccessToken]
+  );
+
+  const deleteCareerFromCloud = useCallback(
+    async (careerId: string): Promise<{ ok: boolean; error?: string }> => {
+      const token = await getValidAccessToken();
+      if (!token) {
+        return { ok: false, error: 'Sessão não autenticada.' };
+      }
+      setBusy(true);
+      try {
+        const res = await apiDeleteCloudCareer(token, careerId);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setCloudCareers((prev) => prev.filter((item) => item.careerId !== careerId));
+        return { ok: true };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [getValidAccessToken]
+  );
+
+  const loadGlobalDbFromCloud = useCallback(async (): Promise<{
+    ok: boolean;
+    pack?: CustomDatabasePack | null;
+    error?: string;
+  }> => {
+    const res = await apiLoadGlobalDb();
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    return { ok: true, pack: res.data ?? null };
+  }, []);
+
+  const publishGlobalDbToCloud = useCallback(
+    async (
+      pack: CustomDatabasePack
+    ): Promise<{ ok: boolean; clubsCount?: number; trophiesCount?: number; error?: string }> => {
+      const token = await getValidAccessToken();
+      if (!token || !user?.isAdmin) {
+        return { ok: false, error: 'Apenas o administrador pode publicar a Base Oficial do jogo.' };
+      }
+      setBusy(true);
+      try {
+        const res = await apiSaveGlobalDb(token, pack);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        setLastSyncedAt(res.data?.updatedAt ?? new Date().toISOString());
+        return {
+          ok: true,
+          clubsCount: res.data?.clubsCount,
+          trophiesCount: res.data?.trophiesCount,
+        };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [getValidAccessToken, user?.isAdmin]
+  );
+
+  const clearGlobalDbInCloud = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getValidAccessToken();
+    if (!token || !user?.isAdmin) {
+      return { ok: false, error: 'Apenas o administrador pode restaurar a Base Oficial.' };
+    }
+    const res = await apiClearGlobalDb(token);
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
+  }, [getValidAccessToken, user?.isAdmin]);
+
+  return {
+    user,
+    isAdmin: Boolean(user?.isAdmin),
+    cloudCareers,
+    busy,
+    lastSyncedAt,
+    signIn,
+    signUp,
+    signOut,
+    refreshCloudCareers,
+    saveCareerToCloud,
+    loadCareerFromCloud,
+    deleteCareerFromCloud,
+    loadGlobalDbFromCloud,
+    publishGlobalDbToCloud,
+    clearGlobalDbInCloud,
+  };
+}

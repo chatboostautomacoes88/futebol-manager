@@ -1,0 +1,6 @@
+{
+  "name": "Brasileiro Manager",
+  "description": "Jogo completo de gerenciamento de futebol brasileiro com os 40 clubes das Séries A e B, geração realista de elencos, tática, calendário, mercado e finanças.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

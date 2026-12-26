@@ -1,0 +1,1281 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Calendar,
+  CheckCircle2,
+  FastForward,
+  MapPin,
+  Pause,
+  Play,
+  ShieldAlert,
+  SlidersHorizontal,
+  Users,
+  Zap,
+} from 'lucide-react';
+import {
+  CareerSave,
+  Club,
+  FormationId,
+  MatchEvent,
+  Mentality,
+  NavSection,
+  PassingStyle,
+  Player,
+  PressingStyle,
+} from '../../types';
+import {
+  LiveMatchState,
+  MAX_SUBSTITUTIONS,
+  computeTeamMatchPower,
+  createLiveMatchState,
+  makeLiveSubstitution,
+  simulateFullMatch,
+  simulateNextMinute,
+  updateLiveTactics,
+} from '../../engine/matchEngine';
+import {
+  formatCurrencyBRL,
+  formatDateBR,
+  formatNumberBR,
+  getOverallTextColor,
+  getPositionTextColor,
+} from '../../engine/formatters';
+import { resolveClubWithSquad } from '../../engine/clubResolver';
+import { ClubBadge } from '../ClubBadge';
+import { CompetitionBadge } from '../CompetitionBadge';
+import { PlayerAvatar } from '../PlayerAvatar';
+
+interface MatchdayViewProps {
+  career: CareerSave;
+  userClub: Club;
+  seasonComplete?: boolean;
+  onCommitMatchResult: (result: LiveMatchState) => void;
+  onNavigate: (section: NavSection) => void;
+  onOpenSeasonSummary?: () => void;
+}
+
+type SpeedOption = 1 | 2 | 4;
+
+const SPEED_MS: Record<SpeedOption, number> = {
+  1: 620,
+  2: 290,
+  4: 115,
+};
+
+const FORMATIONS: FormationId[] = ['4-4-2', '4-3-3', '3-5-2', '4-2-3-1', '5-3-2'];
+const MENTALITIES: Mentality[] = ['Retranca', 'Equilibrado', 'Ofensivo'];
+const PASSING_STYLES: PassingStyle[] = ['Curto', 'Misto', 'Longo'];
+const PRESSING_STYLES: PressingStyle[] = ['Leve', 'Normal', 'Pressão Alta'];
+
+export function MatchdayView({
+  career,
+  userClub,
+  seasonComplete,
+  onCommitMatchResult,
+  onNavigate,
+  onOpenSeasonSummary,
+}: MatchdayViewProps) {
+  const [liveMatch, setLiveMatch] = useState<LiveMatchState | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [speed, setSpeed] = useState<SpeedOption>(2);
+  const [halfTimePaused, setHalfTimePaused] = useState(false);
+  const [selectedOutId, setSelectedOutId] = useState<string | null>(null);
+
+  const nextFixture = useMemo(() => {
+    return career.temporada.partidas
+      .filter(
+        (f) =>
+          f.status === 'AGENDADO' &&
+          (f.homeClubId === userClub.id || f.awayClubId === userClub.id)
+      )
+      .sort((a, b) => a.data.localeCompare(b.data))[0];
+  }, [career.temporada.partidas, userClub.id]);
+
+  const homeResolved = useMemo(
+    () => (nextFixture ? resolveClubWithSquad(nextFixture.homeClubId, career) : null),
+    [nextFixture, career]
+  );
+  const awayResolved = useMemo(
+    () => (nextFixture ? resolveClubWithSquad(nextFixture.awayClubId, career) : null),
+    [nextFixture, career]
+  );
+
+  const homeClub = homeResolved?.club;
+  const awayClub = awayResolved?.club;
+  const homePlayers = homeResolved?.players ?? [];
+  const awayPlayers = awayResolved?.players ?? [];
+
+  const nextComp = nextFixture
+    ? career.temporada.competicoes.find((c) => c.id === nextFixture.competitionId)
+    : undefined;
+
+  const userSide: 'home' | 'away' =
+    nextFixture && nextFixture.homeClubId === userClub.id ? 'home' : 'away';
+
+  // Pré-jogo: alertas de titulares do usuário indisponíveis ou cansados
+  const preMatchWarnings = useMemo(() => {
+    const userPlayersMap = new Map(
+      career.jogadores
+        .filter((p) => p.clubId === userClub.id)
+        .map((p) => [p.id, p])
+    );
+    const unavailable: Player[] = [];
+    const tired: Player[] = [];
+    for (const id of userClub.tatica.titularesIds) {
+      const p = userPlayersMap.get(id);
+      if (!p) continue;
+      if (p.lesionadoRodadas > 0 || p.suspensoRodadas > 0) unavailable.push(p);
+      else if (p.atributos.energia < 65) tired.push(p);
+    }
+    return { unavailable, tired };
+  }, [career.jogadores, userClub]);
+
+  // Loop de simulação ao vivo minuto a minuto
+  useEffect(() => {
+    if (!liveMatch || !isPlaying || liveMatch.finalizado || !homeClub || !awayClub) return;
+
+    const timer = window.setInterval(() => {
+      setLiveMatch((prev) => {
+        if (!prev || prev.finalizado) return prev;
+        const next = simulateNextMinute(
+          prev,
+          homeClub.reputacao,
+          awayClub.reputacao,
+          userClub.id
+        );
+
+        // Pausa automática no intervalo (45') para o técnico ajustar tática/substituições
+        if (next.minuto === 45 && prev.minuto === 44) {
+          setIsPlaying(false);
+          setHalfTimePaused(true);
+        }
+
+        // Pausa automática se jogador do usuário sofrer lesão
+        if (next.requiresUserAttention) {
+          setIsPlaying(false);
+        }
+
+        if (next.finalizado) {
+          setIsPlaying(false);
+        }
+
+        return next;
+      });
+    }, SPEED_MS[speed]);
+
+    return () => window.clearInterval(timer);
+  }, [liveMatch?.fixtureId, liveMatch?.finalizado, isPlaying, speed, homeClub, awayClub, userClub.id]);
+
+  const handleStartLive = () => {
+    if (!nextFixture || !homeClub || !awayClub) return;
+    const initial = createLiveMatchState(
+      nextFixture,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      userClub.id,
+      career.temporada.partidas
+    );
+    setLiveMatch(initial);
+    setHalfTimePaused(false);
+    setSelectedOutId(null);
+    setIsPlaying(true);
+  };
+
+  const handleQuickSim = () => {
+    if (!nextFixture || !homeClub || !awayClub) return;
+    const finalState = simulateFullMatch(
+      nextFixture,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      career.temporada.partidas
+    );
+    setLiveMatch(finalState);
+    setIsPlaying(false);
+    setHalfTimePaused(false);
+    setSelectedOutId(null);
+  };
+
+  const handleFinishRemainingInstant = () => {
+    if (!liveMatch || !homeClub || !awayClub) return;
+    setIsPlaying(false);
+    setHalfTimePaused(false);
+    let current = liveMatch;
+    while (!current.finalizado && current.minuto < 90) {
+      current = simulateNextMinute(current, homeClub.reputacao, awayClub.reputacao);
+    }
+    setLiveMatch(current);
+  };
+
+  const findBestLiveBenchReplacement = (
+    match: LiveMatchState,
+    outPlayer: Player
+  ): Player | null => {
+    const team = match[userSide];
+    const bench = team.benchIds
+      .map((id) => match.playersById[id])
+      .filter((p): p is Player => Boolean(p));
+    if (bench.length === 0) return null;
+
+    const rankScore = (p: Player) => {
+      const fit =
+        p.posicao === outPlayer.posicao
+          ? 60
+          : p.posicoesSecundarias.includes(outPlayer.posicao)
+            ? 38
+            : outPlayer.posicao === 'GOL' || p.posicao === 'GOL'
+              ? -100
+              : 0;
+      const en = match.liveEnergy[p.id] ?? p.atributos.energia;
+      return fit + p.overall * 0.7 + en * 0.3;
+    };
+
+    return [...bench].sort((a, b) => rankScore(b) - rankScore(a))[0] ?? null;
+  };
+
+  const handleApplySubstitution = (inPlayerId: string) => {
+    if (!liveMatch || !selectedOutId) return;
+    const updated = makeLiveSubstitution(liveMatch, userSide, selectedOutId, inPlayerId);
+    setLiveMatch(updated);
+    setSelectedOutId(null);
+  };
+
+  const handleInstantAutoSub = (outPlayerId: string) => {
+    if (!liveMatch) return;
+    const team = liveMatch[userSide];
+    if (team.substitutionsUsed >= MAX_SUBSTITUTIONS) return;
+    const outPlayer = liveMatch.playersById[outPlayerId];
+    if (!outPlayer) return;
+    const bestIn = findBestLiveBenchReplacement(liveMatch, outPlayer);
+    if (!bestIn) return;
+    const updated = makeLiveSubstitution(liveMatch, userSide, outPlayerId, bestIn.id);
+    setLiveMatch(updated);
+    setSelectedOutId(null);
+  };
+
+  const handleLiveTacticsPatch = (
+    patch: Partial<{
+      formacao: FormationId;
+      mentalidade: Mentality;
+      estiloPasse: PassingStyle;
+      marcacao: PressingStyle;
+    }>
+  ) => {
+    if (!liveMatch) return;
+    setLiveMatch(updateLiveTactics(liveMatch, userSide, patch));
+  };
+
+  const handleConfirmAndAdvance = () => {
+    if (!liveMatch || !liveMatch.finalizado) return;
+    const finished = liveMatch;
+    setLiveMatch(null);
+    setIsPlaying(false);
+    setHalfTimePaused(false);
+    setSelectedOutId(null);
+    onCommitMatchResult(finished);
+  };
+
+  // Sem mais jogos agendados na temporada
+  if (!nextFixture || !homeClub || !awayClub) {
+    return (
+      <section className="bg-[#121824] border border-slate-800 rounded-xl p-10 text-center space-y-3">
+        <h2 className="text-xl font-bold text-slate-100">
+          Temporada {career.temporada.ano} Concluída
+        </h2>
+        <p className="text-sm text-slate-400 max-w-md mx-auto">
+          Todas as partidas agendadas do {userClub.nome} nesta temporada já foram disputadas. Confira o resumo completo e faça a virada para {career.temporada.ano + 1}.
+        </p>
+        <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
+          {seasonComplete && onOpenSeasonSummary && (
+            <button
+              type="button"
+              onClick={onOpenSeasonSummary}
+              className="px-4 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer"
+            >
+              Ver Resumo &amp; Iniciar {career.temporada.ano + 1}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('competitions')}
+            className="px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+          >
+            Ver Classificação Final
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  // ==================== TELA PRÉ-JOGO ====================
+  if (!liveMatch) {
+    const previewState = createLiveMatchState(
+      nextFixture,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      userClub.id,
+      career.temporada.partidas
+    );
+    const homePower = computeTeamMatchPower(
+      previewState.home,
+      previewState.playersById,
+      previewState.liveEnergy,
+      true,
+      homeClub.reputacao
+    );
+    const awayPower = computeTeamMatchPower(
+      previewState.away,
+      previewState.playersById,
+      previewState.liveEnergy,
+      false,
+      awayClub.reputacao
+    );
+
+    const homeXI = previewState.home.onPitchIds
+      .map((id) => previewState.playersById[id])
+      .filter((p): p is Player => Boolean(p));
+    const awayXI = previewState.away.onPitchIds
+      .map((id) => previewState.playersById[id])
+      .filter((p): p is Player => Boolean(p));
+
+    const stageLabel = nextFixture.fase
+      ? `${nextFixture.fase}${nextFixture.grupo ? ` · ${nextFixture.grupo}` : ''}${
+          nextFixture.perna === 1 ? ' · Ida' : nextFixture.perna === 2 ? ' · Volta' : ''
+        }`
+      : `Rodada ${nextFixture.rodada}`;
+
+    return (
+      <div className="space-y-6">
+        {/* Hero Matchup Banner */}
+        <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-6 py-3.5 border-b border-slate-800/80 bg-[#151D2C] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <span className="font-medium text-slate-200 inline-flex items-center gap-2">
+              <CompetitionBadge competition={nextComp} size="xs" />
+              <span>
+                {nextComp?.nome} · {stageLabel}
+              </span>
+            </span>
+            <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                {formatDateBR(nextFixture.data)} · {nextFixture.horario}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                {nextFixture.estadio}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-6">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2 sm:gap-6">
+              {/* Home Team */}
+              <div className="min-w-0 flex flex-col items-center text-center gap-2">
+                <ClubBadge club={homeClub} size="md" className="sm:hidden" />
+                <ClubBadge club={homeClub} size="lg" className="hidden sm:block" />
+                <div className="min-w-0 w-full">
+                  <h2 className="text-sm sm:text-lg font-bold text-slate-100 leading-tight truncate">
+                    {homeClub.nome}
+                  </h2>
+                  <div className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
+                    {homeClub.tatica.formacao} · {homeClub.tatica.mentalidade}
+                  </div>
+                  <div className="font-mono text-[11px] sm:text-xs text-emerald-400 mt-0.5 tabular-nums">
+                    Força {homePower.overall.toFixed(1)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Center VS */}
+              <div className="shrink-0 flex flex-col items-center justify-center text-center pt-1 sm:pt-3 px-1">
+                <div className="font-mono text-xl sm:text-3xl font-bold text-slate-500 tracking-widest">
+                  VS
+                </div>
+                <div className="text-[10px] sm:text-xs text-slate-400 tabular-nums mt-1 whitespace-nowrap">
+                  ~{formatNumberBR(previewState.publico)}
+                </div>
+              </div>
+
+              {/* Away Team */}
+              <div className="min-w-0 flex flex-col items-center text-center gap-2">
+                <ClubBadge club={awayClub} size="md" className="sm:hidden" />
+                <ClubBadge club={awayClub} size="lg" className="hidden sm:block" />
+                <div className="min-w-0 w-full">
+                  <h2 className="text-sm sm:text-lg font-bold text-slate-100 leading-tight truncate">
+                    {awayClub.nome}
+                  </h2>
+                  <div className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
+                    {awayClub.tatica.formacao} · {awayClub.tatica.mentalidade}
+                  </div>
+                  <div className="font-mono text-[11px] sm:text-xs text-sky-400 mt-0.5 tabular-nums">
+                    Força {awayPower.overall.toFixed(1)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-800/70 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleStartLive}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Jogar ao Vivo
+              </button>
+              <button
+                type="button"
+                onClick={handleQuickSim}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Zap className="w-4 h-4 text-amber-400" />
+                Simular Rápido
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Pre-Match Lineup Warnings */}
+        {(preMatchWarnings.unavailable.length > 0 || preMatchWarnings.tired.length > 0) && (
+          <div className="bg-amber-950/35 border border-amber-800/60 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Aviso pré-jogo no {userClub.nome}:{' '}
+                {preMatchWarnings.unavailable.length > 0 && (
+                  <strong>
+                    {preMatchWarnings.unavailable.length} titular(es) lesionado(s)/suspenso(s){' '}
+                  </strong>
+                )}
+                {preMatchWarnings.tired.length > 0 && (
+                  <strong>{preMatchWarnings.tired.length} titular(es) cansado(s) (&lt;65%)</strong>
+                )}
+                . Recomenda-se ajustar a escalação antes do apito inicial.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('squad')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium whitespace-nowrap cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-emerald-400" />
+              Ajustar Elenco & Tática
+            </button>
+          </div>
+        )}
+
+        {/* Probable Lineups Side-by-Side */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {[
+            { club: homeClub, xi: homeXI, label: 'Escalação Mandante' },
+            { club: awayClub, xi: awayXI, label: 'Escalação Visitante' },
+          ].map((side) => (
+            <section
+              key={side.club.id}
+              className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden"
+            >
+              <div className="px-5 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ClubBadge club={side.club} size="xs" />
+                  <h3 className="text-sm font-semibold text-slate-100 truncate">
+                    {side.club.nome} ({side.club.tatica.formacao})
+                  </h3>
+                </div>
+                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
+                  {side.club.tatica.estiloPasse ?? 'Misto'} · {side.club.tatica.marcacao ?? 'Normal'}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/50">
+                {side.xi.map((p) => (
+                  <div
+                    key={p.id}
+                    className="px-5 py-2 flex items-center justify-between text-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className={`font-mono font-bold w-7 ${getPositionTextColor(p.posicao)}`}>
+                        {p.posicao}
+                      </span>
+                      <PlayerAvatar player={p} club={side.club} size="xs" />
+                      <span className="text-slate-100 font-medium truncate">{p.nome}</span>
+                      {p.lesionadoRodadas > 0 && (
+                        <span className="text-[10px] text-rose-400 font-semibold">Lesionado</span>
+                      )}
+                      {p.suspensoRodadas > 0 && (
+                        <span className="text-[10px] text-amber-400 font-semibold">Suspenso</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+                      <span className={p.atributos.energia < 65 ? 'text-amber-400' : 'text-sky-400'}>
+                        {p.atributos.energia}%
+                      </span>
+                      <span className={`font-bold ${getOverallTextColor(p.overall)}`}>
+                        {p.overall}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== TELA AO VIVO / PÓS-JOGO ====================
+  const userLiveTeam = liveMatch[userSide];
+  const userOnPitchPlayers = userLiveTeam.onPitchIds
+    .map((id) => liveMatch.playersById[id])
+    .filter((p): p is Player => Boolean(p));
+  const selectedOutPlayer = selectedOutId ? liveMatch.playersById[selectedOutId] ?? null : null;
+  const userBenchPlayers = userLiveTeam.benchIds
+    .map((id) => liveMatch.playersById[id])
+    .filter((p): p is Player => Boolean(p))
+    .sort((a, b) => {
+      if (selectedOutPlayer) {
+        const fitA =
+          a.posicao === selectedOutPlayer.posicao
+            ? 2
+            : a.posicoesSecundarias.includes(selectedOutPlayer.posicao)
+              ? 1
+              : 0;
+        const fitB =
+          b.posicao === selectedOutPlayer.posicao
+            ? 2
+            : b.posicoesSecundarias.includes(selectedOutPlayer.posicao)
+              ? 1
+              : 0;
+        if (fitB !== fitA) return fitB - fitA;
+      }
+      const enA = liveMatch.liveEnergy[a.id] ?? a.atributos.energia;
+      const enB = liveMatch.liveEnergy[b.id] ?? b.atributos.energia;
+      return b.overall * 0.7 + enB * 0.3 - (a.overall * 0.7 + enA * 0.3);
+    });
+  const injuredUserOnPitchId = userLiveTeam.onPitchIds.find(
+    (id) => Boolean(userLiveTeam.injuredIds[id])
+  );
+
+  const subsRemaining = MAX_SUBSTITUTIONS - userLiveTeam.substitutionsUsed;
+  const reversedEvents = [...liveMatch.eventos].reverse();
+
+  const homeGoalEvents = liveMatch.eventos.filter(
+    (e) =>
+      e.clubId === liveMatch.home.clubId &&
+      (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI' || e.tipo === 'GOL_CONTRA')
+  );
+  const awayGoalEvents = liveMatch.eventos.filter(
+    (e) =>
+      e.clubId === liveMatch.away.clubId &&
+      (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI' || e.tipo === 'GOL_CONTRA')
+  );
+
+  // Notas finais do time do usuário
+  const userMatchParticipants = Array.from(
+    new Set([
+      ...userLiveTeam.onPitchIds,
+      ...userLiveTeam.subbedOutIds,
+      ...userLiveTeam.sentOffIds,
+    ])
+  )
+    .map((id) => ({
+      player: liveMatch.playersById[id],
+      rating: liveMatch.ratings[id] ?? 6.3,
+      minutes: liveMatch.minutesPlayed[id] ?? 0,
+      energy: Math.round(liveMatch.liveEnergy[id] ?? 75),
+      injured: userLiveTeam.injuredIds[id],
+      sentOff: userLiveTeam.sentOffIds.includes(id),
+    }))
+    .filter((item): item is typeof item & { player: Player } => Boolean(item.player))
+    .sort((a, b) => b.rating - a.rating);
+
+  const renderEventLabel = (ev: MatchEvent) => {
+    switch (ev.tipo) {
+      case 'GOL':
+        return { tag: 'GOL', cls: 'text-emerald-400 font-bold' };
+      case 'GOL_PENALTI':
+        return { tag: 'GOL (P)', cls: 'text-emerald-400 font-bold' };
+      case 'GOL_CONTRA':
+        return { tag: 'GOL CONTRA', cls: 'text-emerald-300 font-bold' };
+      case 'CARTAO_AMARELO':
+        return { tag: 'AMARELO', cls: 'text-amber-400 font-semibold' };
+      case 'CARTAO_VERMELHO':
+        return { tag: 'VERMELHO', cls: 'text-rose-400 font-bold' };
+      case 'LESAO':
+        return {
+          tag: ev.gravidadeLesao === 'GRAVE' ? 'LESÃO GRAVE' : 'LESÃO LEVE',
+          cls: 'text-rose-400 font-semibold',
+        };
+      case 'SUBSTITUICAO':
+        return { tag: 'TROCA', cls: 'text-sky-400 font-semibold' };
+      case 'DEFESA_DIFICIL':
+        return { tag: 'DEFESA', cls: 'text-cyan-400 font-semibold' };
+      case 'PENALTI_DISPUTA':
+        return { tag: 'PÊNALTIS', cls: 'text-amber-400 font-bold' };
+      default:
+        return { tag: 'LANCE', cls: 'text-slate-400' };
+    }
+  };
+
+  const hasPenaltyShootout =
+    liveMatch.penaltisHome !== null &&
+    liveMatch.penaltisHome !== undefined &&
+    liveMatch.penaltisAway !== null &&
+    liveMatch.penaltisAway !== undefined;
+
+  return (
+    <div className="space-y-5">
+      {/* Live Scoreboard */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3 border-b border-slate-800/80 bg-[#151D2C] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <span className="inline-flex items-center gap-2 text-slate-200 font-medium">
+            <CompetitionBadge competition={nextComp} size="xs" />
+            <span>
+              {nextComp?.nome} · {nextFixture.fase ?? `Rodada ${liveMatch.rodada}`}
+              {nextFixture.perna === 1 ? ' (Ida)' : nextFixture.perna === 2 ? ' (Volta)' : ''} ·{' '}
+              {liveMatch.estadio}
+            </span>
+          </span>
+          <span className="font-mono tabular-nums">
+            Público: {formatNumberBR(liveMatch.publico)} · Renda:{' '}
+            {formatCurrencyBRL(liveMatch.renda, true)}
+          </span>
+        </div>
+
+        <div className="p-4 sm:p-6">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start sm:items-center gap-2 sm:gap-5">
+            {/* Home */}
+            <div className="min-w-0 flex flex-col sm:flex-row items-center sm:justify-end gap-1.5 sm:gap-3 text-center sm:text-right">
+              <div className="order-2 sm:order-1 min-w-0 w-full sm:w-auto">
+                <div className="text-xs sm:text-lg lg:text-xl font-bold text-slate-100 leading-tight truncate">
+                  {homeClub.nome}
+                </div>
+                <div className="text-[10px] sm:text-xs text-slate-400 font-mono truncate">
+                  {liveMatch.home.tatica.formacao} · {liveMatch.home.tatica.mentalidade}
+                </div>
+              </div>
+              <div className="order-1 sm:order-2 shrink-0">
+                <ClubBadge club={homeClub} size="md" />
+              </div>
+            </div>
+
+            {/* Score & Clock */}
+            <div className="shrink-0 min-w-[76px] sm:min-w-[116px] px-1 sm:px-2 flex flex-col items-center justify-center text-center">
+              <div className="font-mono text-2xl sm:text-4xl font-extrabold text-slate-100 tabular-nums tracking-tight whitespace-nowrap leading-none">
+                {liveMatch.homeGols} <span className="text-slate-600">-</span> {liveMatch.awayGols}
+              </div>
+              {nextFixture.perna === 2 && (
+                <div className="font-mono text-[9px] sm:text-[10px] text-slate-400 tabular-nums mt-1 whitespace-nowrap">
+                  Agr: {liveMatch.homeGols + (liveMatch.firstLegHomeAgg ?? 0)} -{' '}
+                  {liveMatch.awayGols + (liveMatch.firstLegAwayAgg ?? 0)}
+                </div>
+              )}
+              {hasPenaltyShootout && (
+                <div className="font-mono text-[10px] sm:text-xs font-bold text-amber-400 tabular-nums mt-0.5 whitespace-nowrap">
+                  Pên: {liveMatch.penaltisHome} - {liveMatch.penaltisAway}
+                </div>
+              )}
+              <div className="mt-1 font-mono text-[10px] sm:text-xs font-bold tabular-nums text-emerald-400 whitespace-nowrap">
+                {liveMatch.finalizado
+                  ? 'ENCERRADO'
+                  : halfTimePaused
+                    ? "INT (45')"
+                    : `${String(liveMatch.minuto).padStart(2, '0')}'`}
+              </div>
+            </div>
+
+            {/* Away */}
+            <div className="min-w-0 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3 text-center sm:text-left">
+              <div className="shrink-0">
+                <ClubBadge club={awayClub} size="md" />
+              </div>
+              <div className="min-w-0 w-full sm:w-auto">
+                <div className="text-xs sm:text-lg lg:text-xl font-bold text-slate-100 leading-tight truncate">
+                  {awayClub.nome}
+                </div>
+                <div className="text-[10px] sm:text-xs text-slate-400 font-mono truncate">
+                  {liveMatch.away.tatica.formacao} · {liveMatch.away.tatica.mentalidade}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Goalscorers Row (aligned left/right so badges stay level) */}
+          {(homeGoalEvents.length > 0 || awayGoalEvents.length > 0) && (
+            <div className="mt-3 pt-2.5 border-t border-slate-800/60 grid grid-cols-2 gap-3 text-[11px] text-emerald-400/90">
+              <div className="space-y-0.5 text-left sm:text-right min-w-0">
+                {homeGoalEvents.map((g) => (
+                  <div key={g.id} className="truncate">
+                    {g.playerNome} {g.minuto}&apos;
+                    {g.tipo === 'GOL_PENALTI' ? ' (P)' : g.tipo === 'GOL_CONTRA' ? ' (GC)' : ''}
+                  </div>
+                ))}
+              </div>
+              <div className="space-y-0.5 text-right sm:text-left min-w-0">
+                {awayGoalEvents.map((g) => (
+                  <div key={g.id} className="truncate">
+                    {g.playerNome} {g.minuto}&apos;
+                    {g.tipo === 'GOL_PENALTI' ? ' (P)' : g.tipo === 'GOL_CONTRA' ? ' (GC)' : ''}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 90-minute Progress Bar */}
+          <div className="mt-5 h-1.5 bg-[#0B0F17] rounded-full overflow-hidden border border-slate-800/80">
+            <div
+              className="h-full bg-emerald-500 transition-all duration-150"
+              style={{ width: `${(liveMatch.minuto / 90) * 100}%` }}
+            />
+          </div>
+
+          {/* Match Playback Bar */}
+          <div className="mt-4 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            {!liveMatch.finalizado ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHalfTimePaused(false);
+                      setIsPlaying((p) => !p);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {isPlaying ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5 fill-current" />
+                        Pausar (Tática / Trocas)
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        {halfTimePaused
+                          ? 'Iniciar 2º Tempo'
+                          : liveMatch.minuto === 0
+                            ? 'Iniciar Partida'
+                            : 'Continuar'}
+                      </>
+                    )}
+                  </button>
+
+                  {/* Speed 1x / 2x / 4x */}
+                  <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800">
+                    {([1, 2, 4] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setSpeed(s)}
+                        className={`px-2.5 py-1 rounded text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                          speed === s
+                            ? 'bg-slate-800 text-emerald-400'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {s}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleFinishRemainingInstant}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 whitespace-nowrap cursor-pointer"
+                >
+                  <FastForward className="w-3.5 h-3.5 text-amber-400" />
+                  Simular Restante
+                </button>
+              </>
+            ) : (
+              <div className="w-full flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Fim de jogo! Clique abaixo para registrar estatísticas, atualizar energia, moral, artilharia e simular o restante da rodada.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConfirmAndAdvance}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Confirmar Resultado &amp; Avançar Rodada
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Live Injury Attention Alert */}
+      {liveMatch.requiresUserAttention && !liveMatch.finalizado && (
+        <div className="bg-rose-950/40 border border-rose-800/70 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-200">
+          <div className="flex items-center gap-2.5">
+            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{liveMatch.requiresUserAttention}</span>
+          </div>
+          {injuredUserOnPitchId && subsRemaining > 0 && userBenchPlayers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleInstantAutoSub(injuredUserOnPitchId)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-xs whitespace-nowrap cursor-pointer shrink-0"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              Trocar Lesionado Agora
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main Matchday 12-Col Body */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Left (7 cols): Live Stats + Play-by-Play Narration */}
+        <div className="xl:col-span-7 space-y-5">
+          {/* Match Statistics Panel */}
+          <section className="bg-[#121824] border border-slate-800 rounded-xl p-5 space-y-3.5">
+            <h3 className="text-sm font-semibold text-slate-100">Estatísticas da Partida</h3>
+            {(
+              [
+                {
+                  label: 'Posse de Bola',
+                  home: liveMatch.stats.posseHome,
+                  away: liveMatch.stats.posseAway,
+                  suffix: '%',
+                },
+                {
+                  label: 'Finalizações',
+                  home: liveMatch.stats.finalizacoesHome,
+                  away: liveMatch.stats.finalizacoesAway,
+                },
+                {
+                  label: 'Chutes no Alvo',
+                  home: liveMatch.stats.chutesNoAlvoHome,
+                  away: liveMatch.stats.chutesNoAlvoAway,
+                },
+                {
+                  label: 'Escanteios',
+                  home: liveMatch.stats.escanteiosHome,
+                  away: liveMatch.stats.escanteiosAway,
+                },
+                {
+                  label: 'Faltas Cometidas',
+                  home: liveMatch.stats.faltasHome,
+                  away: liveMatch.stats.faltasAway,
+                },
+                {
+                  label: 'Cartões Amarelos',
+                  home: liveMatch.stats.cartoesAmarelosHome,
+                  away: liveMatch.stats.cartoesAmarelosAway,
+                },
+                {
+                  label: 'Cartões Vermelhos',
+                  home: liveMatch.stats.cartoesVermelhosHome,
+                  away: liveMatch.stats.cartoesVermelhosAway,
+                },
+              ] as const
+            ).map((row) => {
+              const total = row.home + row.away;
+              const homePct = total > 0 ? Math.round((row.home / total) * 100) : 50;
+              return (
+                <div key={row.label} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs tabular-nums">
+                    <span className="font-mono font-semibold text-slate-100 w-12">
+                      {row.home}
+                      {'suffix' in row ? row.suffix : ''}
+                    </span>
+                    <span className="text-slate-400">{row.label}</span>
+                    <span className="font-mono font-semibold text-slate-100 w-12 text-right">
+                      {row.away}
+                      {'suffix' in row ? row.suffix : ''}
+                    </span>
+                  </div>
+                  <div className="h-1.5 bg-[#0B0F17] rounded-full overflow-hidden flex gap-0.5">
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-200"
+                      style={{ width: `${homePct}%` }}
+                    />
+                    <div
+                      className="h-full bg-sky-500/80 transition-all duration-200"
+                      style={{ width: `${100 - homePct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+
+          {/* Live Narration Feed */}
+          <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100">Narração Lance a Lance</h3>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {liveMatch.eventos.length} evento(s)
+              </span>
+            </div>
+
+            <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-800/60">
+              {reversedEvents.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  {liveMatch.minuto === 0
+                    ? 'Aguardando o apito inicial...'
+                    : 'Partida estudada no meio-campo — nenhum lance decisivo registrado até o momento.'}
+                </div>
+              ) : (
+                reversedEvents.map((ev) => {
+                  const meta = renderEventLabel(ev);
+                  const isUserEvent = ev.clubId === userClub.id;
+                  return (
+                    <div
+                      key={ev.id}
+                      className={`px-5 py-3 flex items-start gap-3 text-xs ${
+                        ev.tipo === 'GOL' || ev.tipo === 'GOL_PENALTI'
+                          ? 'bg-emerald-500/8'
+                          : ''
+                      }`}
+                    >
+                      <span className="font-mono font-bold text-slate-400 w-8 shrink-0 tabular-nums">
+                        {ev.minuto}&apos;
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className={`font-mono text-[11px] ${meta.cls}`}>{meta.tag}</span>
+                          {isUserEvent && (
+                            <span className="text-[10px] text-slate-500">· {userClub.sigla}</span>
+                          )}
+                        </div>
+                        <p className="text-slate-200 mt-0.5 leading-relaxed">{ev.descricao}</p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* Right (5 cols): Live Tactics & 5 Substitutions OR Full-Time Ratings */}
+        <div className="xl:col-span-5 space-y-5">
+          {!liveMatch.finalizado ? (
+            <>
+              {/* Live Tactics Editor */}
+              <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
+                    Tática em Tempo Real ({userClub.sigla})
+                  </h3>
+                  <span className="text-[11px] text-slate-500">Efeito imediato</span>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
+                  {FORMATIONS.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => handleLiveTacticsPatch({ formacao: f })}
+                      className={`py-1 rounded font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                        userLiveTeam.tatica.formacao === f
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Mentalidade</label>
+                    <select
+                      value={userLiveTeam.tatica.mentalidade}
+                      onChange={(e) =>
+                        handleLiveTacticsPatch({ mentalidade: e.target.value as Mentality })
+                      }
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      {MENTALITIES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Passe</label>
+                    <select
+                      value={userLiveTeam.tatica.estiloPasse}
+                      onChange={(e) =>
+                        handleLiveTacticsPatch({ estiloPasse: e.target.value as PassingStyle })
+                      }
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      {PASSING_STYLES.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Marcação</label>
+                    <select
+                      value={userLiveTeam.tatica.marcacao}
+                      onChange={(e) =>
+                        handleLiveTacticsPatch({ marcacao: e.target.value as PressingStyle })
+                      }
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                    >
+                      {PRESSING_STYLES.map((pr) => (
+                        <option key={pr} value={pr}>
+                          {pr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </section>
+
+              {/* Live Substitutions Panel (up to 5) */}
+              <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2 whitespace-nowrap">
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-400" />
+                    Substituições ({userLiveTeam.substitutionsUsed}/{MAX_SUBSTITUTIONS})
+                  </h3>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {subsRemaining > 0
+                      ? selectedOutPlayer
+                        ? `Escolha quem entra por ${selectedOutPlayer.nome.split(' ')[0]}`
+                        : 'Clique no jogador ou em ⚡ p/ troca rápida'
+                      : 'Limite atingido'}
+                  </span>
+                </div>
+
+                {/* Players on Pitch */}
+                <div className="divide-y divide-slate-800/50 max-h-[260px] overflow-y-auto">
+                  {userOnPitchPlayers.map((p) => {
+                    const en = Math.round(liveMatch.liveEnergy[p.id] ?? p.atributos.energia);
+                    const rating = liveMatch.ratings[p.id] ?? 6.3;
+                    const isSelectedOut = selectedOutId === p.id;
+                    const isInjured = Boolean(userLiveTeam.injuredIds[p.id]);
+                    const hasYellow = (userLiveTeam.yellowCards[p.id] ?? 0) > 0;
+                    const bestAutoIn =
+                      subsRemaining > 0 ? findBestLiveBenchReplacement(liveMatch, p) : null;
+
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => {
+                          if (subsRemaining <= 0) return;
+                          setSelectedOutId(isSelectedOut ? null : p.id);
+                        }}
+                        className={`px-4 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                          subsRemaining > 0 ? 'cursor-pointer' : 'cursor-default'
+                        } ${
+                          isSelectedOut
+                            ? 'bg-amber-500/18'
+                            : isInjured
+                              ? 'bg-rose-950/35 hover:bg-rose-950/50'
+                              : 'hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`font-mono font-bold w-7 shrink-0 ${getPositionTextColor(p.posicao)}`}>
+                            {p.posicao}
+                          </span>
+                          <PlayerAvatar player={p} club={userClub} size="xs" />
+                          <span className="font-medium text-slate-100 truncate">{p.nome}</span>
+                          {hasYellow && (
+                            <span className="font-mono text-[10px] font-bold text-amber-400 shrink-0">CA</span>
+                          )}
+                          {isInjured && (
+                            <span className="font-mono text-[10px] font-bold text-rose-400 shrink-0">LES</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums">
+                          <span className={en < 52 ? 'text-rose-400 font-semibold' : en < 68 ? 'text-amber-400' : 'text-sky-400'}>
+                            {en}%
+                          </span>
+                          <span className="text-slate-300 w-6 text-right">{rating.toFixed(1)}</span>
+                          {subsRemaining > 0 && bestAutoIn && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleInstantAutoSub(p.id);
+                              }}
+                              title={`Troca rápida em 1 clique: entra ${bestAutoIn.nome} (${bestAutoIn.posicao}, OVR ${bestAutoIn.overall})`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-sans text-[10px] font-semibold transition-colors cursor-pointer ${
+                                isInjured || en < 65
+                                  ? 'bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/45 text-amber-200'
+                                  : 'bg-slate-800 hover:bg-emerald-500/20 border border-slate-700 hover:border-emerald-500/40 text-slate-300 hover:text-emerald-300'
+                              }`}
+                            >
+                              <Zap className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Bench (up to 12) */}
+                <div className="px-4 py-2 bg-[#0E131E] border-y border-slate-800/80 flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-400">
+                  <span>Banco de Reservas ({userBenchPlayers.length} disponíveis)</span>
+                  {selectedOutPlayer && (
+                    <span className="text-emerald-400 font-normal">
+                      Ordenado p/ {selectedOutPlayer.posicao}
+                    </span>
+                  )}
+                </div>
+                <div className="divide-y divide-slate-800/50 max-h-[270px] overflow-y-auto">
+                  {userBenchPlayers.map((p) => {
+                    const en = Math.round(liveMatch.liveEnergy[p.id] ?? p.atributos.energia);
+                    const isNaturalFit = Boolean(
+                      selectedOutPlayer && p.posicao === selectedOutPlayer.posicao
+                    );
+                    const isSecondaryFit = Boolean(
+                      selectedOutPlayer &&
+                        !isNaturalFit &&
+                        p.posicoesSecundarias.includes(selectedOutPlayer.posicao)
+                    );
+                    const canEnter = Boolean(selectedOutId && subsRemaining > 0);
+
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => {
+                          if (canEnter) handleApplySubstitution(p.id);
+                        }}
+                        className={`px-4 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                          canEnter ? 'cursor-pointer' : ''
+                        } ${
+                          isNaturalFit
+                            ? 'bg-emerald-500/10 hover:bg-emerald-500/20'
+                            : isSecondaryFit
+                              ? 'bg-sky-500/8 hover:bg-sky-500/15'
+                              : 'hover:bg-slate-800/35'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`font-mono font-bold w-7 shrink-0 ${getPositionTextColor(p.posicao)}`}>
+                            {p.posicao}
+                          </span>
+                          <PlayerAvatar player={p} club={userClub} size="xs" />
+                          <span className="text-slate-200 truncate">{p.nome}</span>
+                          <span className={`font-mono text-[11px] font-bold shrink-0 ${getOverallTextColor(p.overall)}`}>
+                            {p.overall}
+                          </span>
+                          {isNaturalFit && (
+                            <span className="text-[10px] font-semibold text-emerald-400 shrink-0">
+                              Ideal
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono text-sky-400 tabular-nums">{en}%</span>
+                          <button
+                            type="button"
+                            disabled={!canEnter}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleApplySubstitution(p.id);
+                            }}
+                            className={`px-2.5 py-1 rounded font-semibold text-[11px] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer ${
+                              isNaturalFit && canEnter
+                                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300'
+                            }`}
+                          >
+                            Entrar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          ) : (
+            /* Full-Time Squad Ratings */
+            <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Notas da Partida — {userClub.nome}
+                </h3>
+                <span className="text-xs text-slate-400">Energia final</span>
+              </div>
+              <div className="divide-y divide-slate-800/60">
+                {userMatchParticipants.map((item, idx) => (
+                  <div
+                    key={item.player.id}
+                    className={`px-5 py-2.5 flex items-center justify-between text-xs ${
+                      idx === 0 ? 'bg-emerald-500/8' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className={`font-mono font-bold w-7 ${getPositionTextColor(item.player.posicao)}`}>
+                        {item.player.posicao}
+                      </span>
+                      <PlayerAvatar player={item.player} club={userClub} size="sm" />
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-100 truncate">
+                          {item.player.nome}
+                          {idx === 0 && (
+                            <span className="ml-1.5 text-[10px] text-emerald-400 font-semibold">
+                              · Destaque
+                            </span>
+                          )}
+                          {item.injured && (
+                            <span className="ml-1.5 text-[10px] text-rose-400 font-semibold">
+                              · Lesão {item.injured === 'GRAVE' ? 'Grave' : 'Leve'}
+                            </span>
+                          )}
+                          {item.sentOff && (
+                            <span className="ml-1.5 text-[10px] text-rose-400 font-semibold">
+                              · Expulso
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          {item.minutes}&apos; jogados
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0 font-mono tabular-nums">
+                      <span className={item.energy < 55 ? 'text-amber-400' : 'text-sky-400'}>
+                        {item.energy}%
+                      </span>
+                      <span
+                        className={`text-sm font-bold w-8 text-right ${
+                          item.rating >= 7.5
+                            ? 'text-emerald-400'
+                            : item.rating >= 6.5
+                              ? 'text-sky-400'
+                              : item.rating < 5.8
+                                ? 'text-rose-400'
+                                : 'text-slate-200'
+                        }`}
+                      >
+                        {item.rating.toFixed(1)}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

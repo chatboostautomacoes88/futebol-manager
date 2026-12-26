@@ -1,0 +1,373 @@
+export type Division = 'A' | 'B';
+
+export type PlayerPosition = 'GOL' | 'ZAG' | 'LAT' | 'MEI' | 'ATA';
+
+export type SquadSlotRole = 'TITULAR' | 'RESERVA' | 'BASE';
+
+export type CrestPattern =
+  | 'vertical-stripes'
+  | 'horizontal-hoops'
+  | 'diagonal-sash'
+  | 'halves'
+  | 'solid-border'
+  | 'tricolor';
+
+export type FormationId = '4-3-3' | '4-4-2' | '4-2-3-1' | '3-5-2' | '4-1-4-1' | '5-3-2';
+
+export type Mentality = 'Retranca' | 'Equilibrado' | 'Ofensivo';
+
+export type PassingStyle = 'Curto' | 'Misto' | 'Longo';
+
+export type PressingStyle = 'Leve' | 'Normal' | 'Pressão Alta';
+
+export type NavSection =
+  | 'overview'
+  | 'matchday'
+  | 'squad'
+  | 'calendar'
+  | 'competitions'
+  | 'market'
+  | 'finances'
+  | 'editor'
+  | 'save';
+
+export interface PlayerAttributes {
+  ataque: number; // 1 - 99
+  defesa: number; // 1 - 99
+  passe: number; // 1 - 99
+  fisico: number; // 1 - 99
+  goleiro: number; // 1 - 99
+  moral: number; // 1 - 100
+  energia: number; // 1 - 100
+}
+
+export interface PlayerSeasonStats {
+  jogos: number;
+  gols: number;
+  assistencias: number;
+  cartoesAmarelos: number;
+  cartoesVermelhos: number;
+  notaMedia: number;
+}
+
+export type SquadRolePromise = 'ESTRELA' | 'TITULAR' | 'ROTACAO' | 'PROMESSA';
+
+export type TransferPaymentMode = 'A_VISTA' | 'PARCELADO';
+
+export interface NewsItem {
+  id: string;
+  data: string;
+  titulo: string;
+  resumo: string;
+  tipo: 'CONTRATACAO' | 'VENDA' | 'CLUBE';
+  playerId?: string;
+  clubId?: string;
+  fromClubId?: string;
+  valor?: number;
+}
+
+export interface Player {
+  id: string;
+  clubId: string; // clubId ou 'FREE_AGENT' para jogador livre
+  nome: string;
+  idade: number;
+  nacionalidade: string;
+  pePreferido: 'Direito' | 'Esquerdo' | 'Ambidestro';
+  posicao: PlayerPosition;
+  posicaoDetalhada?: string;
+  posicoesSecundarias: PlayerPosition[];
+  numeroCamisa: number;
+  ehBaseOuCoringa: boolean;
+  atributos: PlayerAttributes;
+  overall: number;
+  potencial: number;
+  valorMercado: number; // em R$
+  salarioMensal: number; // em R$
+  contratoAteAno: number;
+  listadoTransferencia: boolean;
+  lesionadoRodadas: number;
+  suspensoRodadas: number;
+  estatisticas: PlayerSeasonStats;
+  photoUrl?: string;
+  papelElenco?: SquadRolePromise;
+}
+
+export interface ClubTactics {
+  formacao: FormationId;
+  mentalidade: Mentality;
+  estiloPasse: PassingStyle;
+  marcacao: PressingStyle;
+  titularesIds: string[]; // até 11 player IDs ordenados pela formação
+  reservasIds: string[]; // até 12 reservas relacionados para o banco
+  capitaoId?: string;
+}
+
+export interface Club {
+  id: string;
+  nome: string;
+  nomeCompleto: string;
+  sigla: string;
+  estado: string;
+  cidade: string;
+  divisao: Division;
+  corPrimaria: string;
+  corSecundaria: string;
+  corTerciaria?: string;
+  padraoEscudo: CrestPattern;
+  estadio: string;
+  capacidade: number;
+  reputacao: number; // 1 - 100
+  orcamentoInicial: number; // em R$ (caixa/transferências)
+  orcamentoAtual: number; // em R$
+  expectativaDiretoria: string;
+  tatica: ClubTactics;
+  logoUrl?: string;
+  pais?: string;
+  confederacao?: 'CONMEBOL' | 'UEFA' | 'CONCACAF' | 'AFC' | 'CAF' | 'OFC';
+  ehClubeAuxiliar?: boolean;
+}
+
+export type CompetitionType = 'LEAGUE' | 'CUP';
+
+export type CompetitionCategory =
+  | 'BRASILEIRAO'
+  | 'ESTADUAL'
+  | 'COPA_BRASIL'
+  | 'LIBERTADORES'
+  | 'SUL_AMERICANA'
+  | 'MUNDIAL';
+
+export interface Competition {
+  id: string;
+  nome: string;
+  nomeCurto: string;
+  sigla?: string;
+  corDestaque?: string;
+  categoria?: CompetitionCategory;
+  estado?: string;
+  tipo: CompetitionType;
+  divisao?: Division;
+  temporada: number;
+  totalRodadas: number;
+  rodadaAtual: number;
+  faseAtual?: string;
+  campeaoClubId?: string;
+  trophyUrl?: string;
+  clubIds: string[];
+  grupos?: Record<string, string[]>; // ex: { 'Grupo A': [...4 clubIds] }
+  regulamento: {
+    vagasLibertadores?: number;
+    vagasPreLibertadores?: number;
+    vagasSulAmericana?: number;
+    vagasAcesso?: number;
+    zonaRebaixamento: number;
+  };
+}
+
+export type MatchEventType =
+  | 'GOL'
+  | 'GOL_PENALTI'
+  | 'GOL_CONTRA'
+  | 'ASSISTENCIA'
+  | 'CARTAO_AMARELO'
+  | 'CARTAO_VERMELHO'
+  | 'SUBSTITUICAO'
+  | 'LESAO'
+  | 'DEFESA_DIFICIL'
+  | 'PENALTI_DISPUTA';
+
+export interface MatchEvent {
+  id: string;
+  minuto: number;
+  tipo: MatchEventType;
+  clubId: string;
+  playerId: string;
+  playerNome: string;
+  assistPlayerId?: string;
+  assistPlayerNome?: string;
+  subOutPlayerId?: string;
+  subOutPlayerNome?: string;
+  gravidadeLesao?: 'LEVE' | 'GRAVE';
+  descricao: string;
+}
+
+export interface MatchStats {
+  posseHome: number;
+  posseAway: number;
+  finalizacoesHome: number;
+  finalizacoesAway: number;
+  chutesNoAlvoHome: number;
+  chutesNoAlvoAway: number;
+  faltasHome: number;
+  faltasAway: number;
+  escanteiosHome: number;
+  escanteiosAway: number;
+  cartoesAmarelosHome: number;
+  cartoesAmarelosAway: number;
+  cartoesVermelhosHome: number;
+  cartoesVermelhosAway: number;
+}
+
+export type FixtureStatus = 'AGENDADO' | 'EM_ANDAMENTO' | 'FINALIZADO';
+
+export interface Fixture {
+  id: string;
+  competitionId: string;
+  rodada: number;
+  fase?: string; // ex: 'Fase de Grupos', '1ª Fase', 'Oitavas', 'Quartas', 'Semifinal', 'Final'
+  grupo?: string; // ex: 'Grupo A'
+  perna?: 1 | 2; // 1 = Ida, 2 = Volta
+  tieId?: string; // identificador do confronto ida e volta
+  isMataMata?: boolean;
+  data: string; // ISO YYYY-MM-DD
+  horario: string; // HH:mm
+  estadio: string;
+  homeClubId: string;
+  awayClubId: string;
+  homeGols: number | null;
+  awayGols: number | null;
+  penaltisHome?: number | null;
+  penaltisAway?: number | null;
+  status: FixtureStatus;
+  publico?: number;
+  renda?: number;
+  stats?: MatchStats;
+  eventos: MatchEvent[];
+}
+
+export interface StandingRow {
+  clubId: string;
+  posicao: number;
+  pontos: number;
+  jogos: number;
+  vitorias: number;
+  empates: number;
+  derrotas: number;
+  golsPro: number;
+  golsContra: number;
+  saldoGols: number;
+  aproveitamento: number; // 0 - 100
+  ultimosJogos: ('V' | 'E' | 'D')[];
+}
+
+export interface FinancialTransaction {
+  id: string;
+  data: string;
+  descricao: string;
+  categoria: 'BILHETERIA' | 'TRANSFERENCIA' | 'SALARIOS' | 'PATROCINIO' | 'PREMIACAO' | 'MANUTENCAO';
+  valor: number; // positivo = receita, negativo = despesa
+}
+
+export interface SeasonState {
+  ano: number;
+  dataAtual: string; // YYYY-MM-DD
+  rodadaAtualSerieA: number;
+  rodadaAtualSerieB: number;
+  janelaTransferenciasAberta: boolean;
+  competicoes: Competition[];
+  partidas: Fixture[];
+  classificacoes: Record<string, StandingRow[]>; // competitionId -> StandingRow[]
+}
+
+export interface SeasonHistoryEntry {
+  ano: number;
+  campeaoSerieAId: string;
+  campeaoSerieANome: string;
+  campeaoSerieBId: string;
+  campeaoSerieBNome: string;
+  campeaoCopaBrasilId?: string;
+  campeaoCopaBrasilNome?: string;
+  campeaoLibertadoresId?: string;
+  campeaoLibertadoresNome?: string;
+  campeaoSulAmericanaId?: string;
+  campeaoSulAmericanaNome?: string;
+  campeaoMundialId?: string;
+  campeaoMundialNome?: string;
+  artilheiroSerieANome: string;
+  artilheiroSerieAClubId: string;
+  artilheiroSerieAGols: number;
+  artilheiroSerieBNome: string;
+  artilheiroSerieBClubId: string;
+  artilheiroSerieBGols: number;
+  rebaixadosIds: string[];
+  promovidosIds: string[];
+  posicaoUsuario: number;
+  divisaoUsuario: Division;
+  pontosUsuario: number;
+}
+
+export interface CareerSave {
+  schemaVersion: number;
+  id: string;
+  criadoEm: string;
+  atualizadoEm: string;
+  nomeTecnico: string;
+  clubIdUsuario: string;
+  clubes: Club[];
+  jogadores: Player[];
+  temporada: SeasonState;
+  financasHistorico: FinancialTransaction[];
+  elencosCustomizadosIds: string[]; // clubIds que tiveram elenco importado via JSON
+  historicoTemporadas?: SeasonHistoryEntry[];
+  noticias?: NewsItem[];
+}
+
+/**
+ * Formato aceito para importação externa de elenco via JSON.
+ * Suporta o formato padrão (name, position, detailedPosition, age, nationality[], contractUntil, marketValueEUR, overall)
+ * e também o formato legado em português (nome, posicao, idade, atributos, etc.).
+ */
+export interface ExternalPlayerInput {
+  // Novo formato padrão
+  shirtNumber?: number;
+  name?: string;
+  position?: PlayerPosition;
+  detailedPosition?: string;
+  age?: number;
+  nationality?: string[] | string;
+  contractUntil?: number;
+  marketValueEUR?: number;
+  overall?: number;
+  photoUrl?: string;
+  // Campos opcionais / formato legado PT-BR
+  nome?: string;
+  idade?: number;
+  posicao?: PlayerPosition;
+  posicoesSecundarias?: PlayerPosition[];
+  nacionalidade?: string | string[];
+  pePreferido?: 'Direito' | 'Esquerdo' | 'Ambidestro';
+  numeroCamisa?: number;
+  ehBaseOuCoringa?: boolean;
+  atributos?: {
+    ataque?: number;
+    defesa?: number;
+    passe?: number;
+    fisico?: number;
+    goleiro?: number;
+    moral?: number;
+    energia?: number;
+  };
+  potencial?: number;
+  valorMercado?: number;
+  salarioMensal?: number;
+  contratoAteAno?: number;
+}
+
+export interface ExternalSquadImportPayload {
+  // Novo formato padrão
+  id?: string;
+  name?: string;
+  shortName?: string;
+  state?: string;
+  division?: Division;
+  reputation?: number;
+  stadium?: string;
+  capacity?: number;
+  squadValueEUR?: number;
+  logoUrl?: string;
+  players?: ExternalPlayerInput[];
+  // Formato legado PT-BR
+  clubId?: string;
+  clubSigla?: string;
+  jogadores?: ExternalPlayerInput[];
+}
