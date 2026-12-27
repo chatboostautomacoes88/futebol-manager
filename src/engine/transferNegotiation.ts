@@ -657,3 +657,256 @@ export function evaluatePlayerOffer(
     },
   };
 }
+
+// ============================================================================
+// RENOVAÇÃO DE CONTRATO (ATLETAS DO PRÓPRIO ELENCO)
+// ============================================================================
+
+export interface ContractRenewalExpectation {
+  salarioEsperado: number;
+  luvasEsperadas: number;
+  anosIdeais: number;
+  papelEsperado: SquadRolePromise;
+  disposicao: 'MUITO_DISPOSTO' | 'DISPOSTO' | 'HESITANTE' | 'INSATISFEITO';
+  fatores: string[];
+}
+
+export interface ContractRenewalResponse {
+  status: 'ACEITA' | 'CONTRAPROPOSTA' | 'RECUSADA_DEFINITIVA';
+  mensagem: string;
+  expectativa: ContractRenewalExpectation;
+  contraproposta?: PlayerContractTerms;
+  contratoFinal?: PlayerContractTerms;
+  pediuListaTransferencia?: boolean;
+}
+
+export interface CompletedRenewalPayload {
+  playerId: string;
+  contract: PlayerContractTerms;
+}
+
+/**
+ * Avalia o que um jogador do próprio elenco espera para renovar contrato:
+ * considera moral, se pediu transferência, status no elenco, idade e tempo restante de vínculo.
+ */
+export function getContractRenewalExpectation(
+  player: Player,
+  userClub: Club,
+  userSquad: Player[],
+  currentYear: number,
+  difficulty: GameDifficulty = 'FACIL'
+): ContractRenewalExpectation {
+  const sorted = [...userSquad].sort((a, b) => b.overall - a.overall);
+  const top3Cutoff = sorted[2]?.overall ?? 76;
+  const starterCutoff = sorted[10]?.overall ?? 70;
+  const isStarter = userClub.tatica.titularesIds.includes(player.id);
+  const anosRestantes = Math.max(0, player.contratoAteAno - currentYear);
+
+  let papelEsperado: SquadRolePromise = 'ROTACAO';
+  if (player.overall >= top3Cutoff) papelEsperado = 'ESTRELA';
+  else if (player.overall >= starterCutoff || isStarter) papelEsperado = 'TITULAR';
+  else if (player.idade <= 21) papelEsperado = 'PROMESSA';
+  else papelEsperado = 'ROTACAO';
+
+  const moral = player.atributos.moral;
+  const isUnhappy = Boolean(player.pediuTransferencia) || moral <= 55;
+  const isHesitant = !isUnhappy && moral <= 68;
+
+  let disposicao: ContractRenewalExpectation['disposicao'] = 'DISPOSTO';
+  let salaryMult = 1.08;
+  const fatores: string[] = [];
+
+  if (player.pediuTransferencia) {
+    disposicao = 'INSATISFEITO';
+    salaryMult = 1.28;
+    fatores.push('Pediu para sair: exige valorização forte e projeto claro para mudar de ideia');
+  } else if (moral <= 55) {
+    disposicao = 'INSATISFEITO';
+    salaryMult = 1.22;
+    fatores.push(`Moral baixa (${moral}%): está insatisfeito e pode pedir transferência se não houver acordo`);
+  } else if (moral >= 82) {
+    disposicao = 'MUITO_DISPOSTO';
+    salaryMult = 1.04;
+    fatores.push(`Moral alta (${moral}%): feliz no ${userClub.nome} e aberto a renovar`);
+  } else if (isHesitant) {
+    disposicao = 'HESITANTE';
+    salaryMult = 1.14;
+    fatores.push(`Moral moderada (${moral}%): avalia garantias de minutos e reajuste`);
+  } else {
+    fatores.push('Relacionamento estável com a comissão técnica');
+  }
+
+  if (anosRestantes <= 1) {
+    salaryMult *= 1.05;
+    fatores.push(`Contrato encerra em ${player.contratoAteAno}: atleta tem poder de barganha`);
+  } else if (anosRestantes >= 3) {
+    salaryMult *= 0.98;
+    fatores.push(`Ainda possui vínculo até ${player.contratoAteAno}`);
+  }
+
+  if (player.idade <= 23 && player.potencial - player.overall >= 5) {
+    salaryMult *= 1.08;
+    fatores.push('Jovem em ascensão busca contrato compatível com seu potencial');
+  } else if (player.idade >= 33) {
+    salaryMult *= 0.92;
+    fatores.push('Veterano aceita reajuste mais contido por segurança contratual');
+  }
+
+  if (difficulty === 'DIFICIL') {
+    salaryMult *= 1.08;
+  } else {
+    salaryMult *= 0.95;
+  }
+
+  const salarioEsperado = roundSalary(Math.max(18_000, player.salarioMensal * salaryMult));
+  const luvasMult = isUnhappy ? 3.2 : papelEsperado === 'ESTRELA' ? 2.6 : 1.5;
+  const luvasEsperadas = roundToStep(salarioEsperado * luvasMult, 50_000);
+  const anosIdeais = player.idade >= 34 ? 1 : player.idade >= 31 ? 2 : player.idade <= 24 ? 4 : 3;
+
+  return {
+    salarioEsperado,
+    luvasEsperadas,
+    anosIdeais,
+    papelEsperado,
+    disposicao,
+    fatores,
+  };
+}
+
+/**
+ * Avalia proposta de renovação de contrato para atleta do próprio elenco (até 3 rodadas).
+ */
+export function evaluateContractRenewalOffer(
+  player: Player,
+  userClub: Club,
+  userSquad: Player[],
+  currentYear: number,
+  offer: PlayerOfferInput,
+  difficulty: GameDifficulty = 'FACIL'
+): ContractRenewalResponse {
+  const expectativa = getContractRenewalExpectation(player, userClub, userSquad, currentYear, difficulty);
+
+  const amortizedLuvas = offer.luvasBRL / Math.max(12, offer.anosContrato * 12);
+  const expectedAmortized =
+    expectativa.salarioEsperado + expectativa.luvasEsperadas / Math.max(12, expectativa.anosIdeais * 12);
+  const offeredAmortized = offer.salarioMensal + amortizedLuvas;
+
+  const packageRatio = offeredAmortized / Math.max(1, expectedAmortized);
+  const salaryRatio = offer.salarioMensal / Math.max(1, expectativa.salarioEsperado);
+
+  const roleDiff = ROLE_RANK[offer.papelElenco] - ROLE_RANK[expectativa.papelEsperado];
+  const roleMod = roleDiff >= 1 ? 0.06 : roleDiff === 0 ? 0 : roleDiff === -1 ? -0.09 : -0.22;
+
+  const yearGap = Math.abs(offer.anosContrato - expectativa.anosIdeais);
+  const lengthMod = yearGap === 0 ? 0.03 : yearGap === 1 ? 0 : -0.05;
+
+  const moodPenalty =
+    expectativa.disposicao === 'INSATISFEITO'
+      ? -0.08
+      : expectativa.disposicao === 'HESITANTE'
+        ? -0.03
+        : expectativa.disposicao === 'MUITO_DISPOSTO'
+          ? 0.04
+          : 0;
+
+  const totalScore = packageRatio + roleMod + lengthMod + moodPenalty;
+
+  // Oferta muito baixa encerra imediatamente (e pode disparar pedido de transferência)
+  if (salaryRatio < 0.65 || totalScore < 0.7) {
+    const wantsList =
+      expectativa.disposicao === 'INSATISFEITO' ||
+      player.atributos.moral <= 62 ||
+      Boolean(player.pediuTransferencia);
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: wantsList
+        ? `${player.nome} se sentiu desvalorizado com a proposta (${formatCurrencyBRL(
+            offer.salarioMensal,
+            true
+          )}/mês), encerrou a renovação e pediu para ser colocado na lista de transferências!`
+        : `O estafe de ${player.nome} recusou a renovação de imediato por considerar a proposta muito abaixo do esperado.`,
+      expectativa,
+      pediuListaTransferencia: wantsList,
+    };
+  }
+
+  // Acordo fechado!
+  const acceptThreshold = offer.rodada >= 2 ? 0.95 : 0.98;
+  if (totalScore >= acceptThreshold && salaryRatio >= 0.87 && roleDiff >= -1) {
+    const stayedMsg = player.pediuTransferencia
+      ? `${player.nome} voltou atrás no pedido de saída, aceitou renovar por ${offer.anosContrato} ano(s) recebendo ${formatCurrencyBRL(
+          offer.salarioMensal,
+          true
+        )}/mês e recuperou a confiança no projeto!`
+      : `${player.nome} aceitou a renovação de contrato até ${
+          currentYear + offer.anosContrato
+        } com salário de ${formatCurrencyBRL(offer.salarioMensal, true)}/mês (${
+          SQUAD_ROLE_LABELS[offer.papelElenco]
+        })!`;
+    return {
+      status: 'ACEITA',
+      mensagem: stayedMsg,
+      expectativa,
+      contratoFinal: {
+        salarioMensal: offer.salarioMensal,
+        anosContrato: offer.anosContrato,
+        luvasBRL: offer.luvasBRL,
+        papelElenco: offer.papelElenco,
+      },
+    };
+  }
+
+  // Sem acordo após 3 rodadas
+  if (offer.rodada >= 3) {
+    const wantsList =
+      expectativa.disposicao === 'INSATISFEITO' ||
+      player.atributos.moral <= 66 ||
+      Boolean(player.pediuTransferencia);
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: wantsList
+        ? `Após ${offer.rodada} rodadas sem acordo, ${player.nome} demonstrou forte insatisfação e pediu oficialmente para ser colocado na lista de transferências.`
+        : `As negociações de renovação com ${player.nome} foram encerradas sem acordo após ${offer.rodada} rodadas.`,
+      expectativa,
+      pediuListaTransferencia: wantsList,
+    };
+  }
+
+  // Contraproposta
+  const concession = offer.rodada === 1 ? 1.01 : 0.96;
+  const counterSalary = roundSalary(
+    Math.max(offer.salarioMensal * 1.07, expectativa.salarioEsperado * concession)
+  );
+  const counterLuvas = roundToStep(
+    Math.max(offer.luvasBRL, expectativa.luvasEsperadas * (offer.rodada === 1 ? 1.0 : 0.85)),
+    50_000
+  );
+  const counterYears =
+    yearGap >= 2 ? expectativa.anosIdeais : Math.min(5, Math.max(1, offer.anosContrato));
+  const counterRole: SquadRolePromise =
+    roleDiff < 0 ? expectativa.papelEsperado : offer.papelElenco;
+
+  const notes: string[] = [];
+  if (roleDiff < 0) notes.push(`pede garantia de "${SQUAD_ROLE_LABELS[counterRole]}"`);
+  if (offer.luvasBRL < expectativa.luvasEsperadas * 0.75) {
+    notes.push(`solicita luvas de ${formatCurrencyBRL(counterLuvas, true)}`);
+  }
+  if (yearGap >= 2) notes.push(`prefere contrato de ${counterYears} ano(s)`);
+
+  return {
+    status: 'CONTRAPROPOSTA',
+    mensagem: `O empresário de ${player.nome} enviou uma contraproposta de renovação: ${formatCurrencyBRL(
+      counterSalary,
+      true
+    )}/mês até ${currentYear + counterYears} com ${formatCurrencyBRL(counterLuvas, true)} de luvas${
+      notes.length > 0 ? ` (${notes.join(' e ')})` : ''
+    }.`,
+    expectativa,
+    contraproposta: {
+      salarioMensal: counterSalary,
+      anosContrato: counterYears,
+      luvasBRL: counterLuvas,
+      papelElenco: counterRole,
+    },
+  };
+}

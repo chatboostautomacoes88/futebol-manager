@@ -186,7 +186,14 @@ export function useCloudAccount(): CloudAccountState {
     return null;
   }, []);
 
-  const saveCareerToCloud = useCallback(
+  const saveInFlightRef = useRef<boolean>(false);
+  const pendingSaveRef = useRef<{
+    career: CareerSave;
+    silent: boolean;
+    resolvers: Array<(res: { ok: boolean; error?: string }) => void>;
+  } | null>(null);
+
+  const executeSingleCloudSave = useCallback(
     async (
       career: CareerSave,
       options?: { silent?: boolean }
@@ -214,8 +221,31 @@ export function useCloudAccount(): CloudAccountState {
         if (!res.ok) {
           return { ok: false, error: res.error };
         }
-        setLastSyncedAt(res.data?.updatedAt ?? new Date().toISOString());
-        await refreshCloudCareers();
+
+        const syncedAt = res.data?.updatedAt ?? new Date().toISOString();
+        setLastSyncedAt(syncedAt);
+
+        // Atualização otimista da lista de carreiras (evita bloquear o botão Salvar em mais 1 ida ao servidor)
+        const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario) ?? career.clubes[0];
+        if (userClub) {
+          const summary: CloudCareerSummary = {
+            careerId: career.id,
+            managerName: career.nomeTecnico,
+            clubId: userClub.id,
+            clubName: userClub.nome,
+            division: userClub.divisao,
+            seasonYear: career.temporada.ano,
+            currentDate: career.temporada.dataAtual,
+            budgetBRL: Math.round(userClub.orcamentoAtual || 0),
+            schemaVersion: career.schemaVersion ?? 2,
+            updatedAt: syncedAt,
+          };
+          setCloudCareers((prev) => [
+            summary,
+            ...prev.filter((item) => item.careerId !== career.id),
+          ]);
+        }
+
         return { ok: true };
       } finally {
         if (options?.silent) {
@@ -225,7 +255,55 @@ export function useCloudAccount(): CloudAccountState {
         }
       }
     },
-    [getValidAccessToken, forceRefreshAccessToken, refreshCloudCareers]
+    [getValidAccessToken, forceRefreshAccessToken]
+  );
+
+  const saveCareerToCloud = useCallback(
+    async (
+      career: CareerSave,
+      options?: { silent?: boolean }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const silent = Boolean(options?.silent);
+
+      // Se já houver um salvamento em andamento, enfileira o snapshot mais recente
+      // para evitar concorrência / lock na mesma linha do banco de dados
+      if (saveInFlightRef.current) {
+        return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          if (pendingSaveRef.current) {
+            pendingSaveRef.current.career = career;
+            pendingSaveRef.current.silent = pendingSaveRef.current.silent && silent;
+            pendingSaveRef.current.resolvers.push(resolve);
+          } else {
+            pendingSaveRef.current = {
+              career,
+              silent,
+              resolvers: [resolve],
+            };
+          }
+        });
+      }
+
+      saveInFlightRef.current = true;
+      try {
+        const firstResult = await executeSingleCloudSave(career, { silent });
+
+        while (pendingSaveRef.current) {
+          const nextBatch = pendingSaveRef.current;
+          pendingSaveRef.current = null;
+          const nextResult = await executeSingleCloudSave(nextBatch.career, {
+            silent: nextBatch.silent,
+          });
+          for (const resolve of nextBatch.resolvers) {
+            resolve(nextResult);
+          }
+        }
+
+        return firstResult;
+      } finally {
+        saveInFlightRef.current = false;
+      }
+    },
+    [executeSingleCloudSave]
   );
 
   const loadCareerFromCloud = useCallback(

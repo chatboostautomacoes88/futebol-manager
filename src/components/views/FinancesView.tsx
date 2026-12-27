@@ -1,5 +1,15 @@
-import { useMemo } from 'react';
-import { CareerSave, Club, Player, PlayerPosition } from '../../types';
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Briefcase,
+  Check,
+  RefreshCw,
+  Search,
+  Sparkles,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import { CareerSave, Club, Player, PlayerPosition, SponsorOffer } from '../../types';
 import {
   computeClubSquadSummary,
   formatCurrencyBRL,
@@ -8,14 +18,33 @@ import {
   getPositionFullName,
   getPositionTextColor,
 } from '../../engine/formatters';
+import {
+  buildActiveSponsorRenewalOffer,
+  calculateSponsorBreakFee,
+  canRenewActiveSponsor,
+  isSponsorContractExpired,
+} from '../../engine/sponsorshipEngine';
 
 interface FinancesViewProps {
   career: CareerSave;
   userClub: Club;
   userPlayers: Player[];
+  onSignSponsorOffer?: (offer: SponsorOffer) => boolean | void;
+  onRenewActiveSponsor?: () => boolean | void;
+  onScoutSponsorOffers?: () => void;
 }
 
-export function FinancesView({ career, userClub, userPlayers }: FinancesViewProps) {
+export function FinancesView({
+  career,
+  userClub,
+  userPlayers,
+  onSignSponsorOffer,
+  onRenewActiveSponsor,
+  onScoutSponsorOffers,
+}: FinancesViewProps) {
+  const [confirmOffer, setConfirmOffer] = useState<SponsorOffer | null>(null);
+  const [confirmRenewalOpen, setConfirmRenewalOpen] = useState(false);
+
   const summary = useMemo(
     () => computeClubSquadSummary(userClub, userPlayers),
     [userClub, userPlayers]
@@ -37,6 +66,29 @@ export function FinancesView({ career, userClub, userPlayers }: FinancesViewProp
       .slice(0, 6);
   }, [userPlayers]);
 
+  const activeSponsor = career.patrocinioAtivo ?? null;
+  const currentYear = career.temporada.ano;
+  const currentDate = career.temporada.dataAtual;
+  const sponsorExpired = isSponsorContractExpired(activeSponsor, currentYear);
+  const currentBreakFee = useMemo(
+    () => (activeSponsor && !sponsorExpired ? calculateSponsorBreakFee(activeSponsor, currentDate) : 0),
+    [activeSponsor, sponsorExpired, currentDate]
+  );
+  const canRenew = canRenewActiveSponsor(activeSponsor, currentYear);
+  const renewalPreview = useMemo(() => {
+    if (!activeSponsor || !canRenew) return null;
+    return buildActiveSponsorRenewalOffer(
+      activeSponsor,
+      userClub,
+      currentDate,
+      career.dificuldade ?? 'FACIL'
+    );
+  }, [activeSponsor, canRenew, userClub, currentDate, career.dificuldade]);
+
+  const sponsorOffers = useMemo(() => {
+    return [...(career.ofertasPatrocinio ?? [])].sort((a, b) => b.valorAnualBRL - a.valorAnualBRL);
+  }, [career.ofertasPatrocinio]);
+
   // Estimativa realista de renda por jogo em casa baseada em capacidade e reputação
   const estimatedAttendance = Math.round(
     userClub.capacidade * (0.35 + (userClub.reputacao / 100) * 0.45)
@@ -44,6 +96,10 @@ export function FinancesView({ career, userClub, userPlayers }: FinancesViewProp
   const avgTicketPrice = userClub.divisao === 'A' ? 68 : 42;
   const estimatedMatchdayRevenue = estimatedAttendance * avgTicketPrice;
   const annualPayroll = summary.folhaMensal * 12;
+
+  const confirmNetImpact = confirmOffer ? confirmOffer.luvasAssinaturaBRL - currentBreakFee : 0;
+  const canAffordSwitch =
+    !confirmOffer || userClub.orcamentoAtual + confirmOffer.luvasAssinaturaBRL >= currentBreakFee;
 
   return (
     <div className="space-y-6">
@@ -70,12 +126,16 @@ export function FinancesView({ career, userClub, userPlayers }: FinancesViewProp
         </div>
 
         <div className="bg-[#121824] border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Patrimônio do Elenco</div>
+          <div className="text-xs text-slate-400">Patrocínio Master / Ano</div>
           <div className="font-mono text-2xl font-bold text-sky-400 mt-1 tabular-nums">
-            {formatCurrencyBRL(summary.valorElenco, true)}
+            {activeSponsor && !sponsorExpired
+              ? formatCurrencyBRL(activeSponsor.valorAnualBRL, true)
+              : 'Sem contrato'}
           </div>
-          <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            {userPlayers.length} contratos ativos
+          <div className="text-xs text-slate-500 mt-1 truncate">
+            {activeSponsor && !sponsorExpired
+              ? `${activeSponsor.empresa} · ${formatCurrencyBRL(activeSponsor.valorMensalBRL, true)}/mês`
+              : 'Assine um patrocinador abaixo'}
           </div>
         </div>
 
@@ -86,6 +146,264 @@ export function FinancesView({ career, userClub, userPlayers }: FinancesViewProp
           </div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">
             ~{formatNumberBR(estimatedAttendance)} pagantes (R$ {avgTicketPrice} méd.)
+          </div>
+        </div>
+      </section>
+
+      {/* Master Sponsorship Management */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Briefcase className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-slate-100">Patrocínio Master</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-500 font-mono tabular-nums hidden sm:inline">
+              Reputação do Clube: {userClub.reputacao}/100
+            </span>
+            <button
+              type="button"
+              onClick={() => onScoutSponsorOffers?.()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 text-emerald-400" />
+              Buscar Propostas no Mercado
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-5">
+          {/* Active Sponsor Contract Card */}
+          {activeSponsor ? (
+            <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span
+                    className="w-12 h-12 rounded-lg flex items-center justify-center font-mono text-base font-bold text-slate-950 shrink-0"
+                    style={{ backgroundColor: activeSponsor.corMarca }}
+                  >
+                    {activeSponsor.sigla}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-400">{activeSponsor.setorLabel}</span>
+                      <span className="text-slate-600">·</span>
+                      <span
+                        className={
+                          sponsorExpired
+                            ? 'text-rose-400 font-semibold'
+                            : canRenew
+                              ? 'text-amber-300 font-semibold'
+                              : 'text-emerald-400 font-medium'
+                        }
+                      >
+                        {sponsorExpired
+                          ? `Contrato encerrado em ${activeSponsor.anoFim}`
+                          : `Vigente ${activeSponsor.anoInicio}–${activeSponsor.anoFim}`}
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-100 truncate">
+                      {activeSponsor.empresa}
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">
+                      {activeSponsor.descricao}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {canRenew && renewalPreview && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRenewalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Renovar ({formatCurrencyBRL(renewalPreview.valorAnualBRL, true)}/ano)
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-3 border-t border-slate-800/80 text-xs tabular-nums">
+                <div>
+                  <div className="text-[11px] text-slate-500">Valor Anual</div>
+                  <div className="font-mono font-bold text-emerald-400 mt-0.5">
+                    {formatCurrencyBRL(activeSponsor.valorAnualBRL, true)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Parcela Mensal</div>
+                  <div className="font-mono font-semibold text-slate-200 mt-0.5">
+                    {formatCurrencyBRL(activeSponsor.valorMensalBRL, true)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Bônus por Título</div>
+                  <div className="font-mono font-semibold text-sky-400 mt-0.5">
+                    {formatCurrencyBRL(activeSponsor.bonusTituloBRL, true)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Total Recebido</div>
+                  <div className="font-mono font-semibold text-slate-200 mt-0.5">
+                    {formatCurrencyBRL(activeSponsor.totalRecebidoBRL, true)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500">Multa Rescisória Atual</div>
+                  <div className="font-mono font-semibold text-amber-300 mt-0.5">
+                    {currentBreakFee > 0 ? formatCurrencyBRL(currentBreakFee, true) : 'Isento'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-[#0B0F17] border border-amber-500/30 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="text-sm font-semibold text-slate-100">
+                  Nenhum Patrocinador Master ativo no momento
+                </div>
+                <p className="text-xs text-slate-400 mt-1">
+                  Busque propostas de empresas de tecnologia, IA, casas de apostas e multinacionais (de R$ 30M a R$ 300M/ano conforme a reputação do clube).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onScoutSponsorOffers?.()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Buscar Patrocinadores
+              </button>
+            </div>
+          )}
+
+          {/* Competing Market Sponsor Offers */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Propostas Disponíveis no Mercado ({sponsorOffers.length})
+              </h3>
+              <span className="text-[11px] text-slate-500">
+                Novas marcas chegam ao longo da temporada conforme o desempenho do clube
+              </span>
+            </div>
+
+            {sponsorOffers.length === 0 ? (
+              <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg p-5 text-center text-xs text-slate-400">
+                Nenhuma nova proposta na mesa hoje. Clique em &quot;Buscar Propostas no Mercado&quot; para consultar empresas interessadas no {userClub.nome}.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {sponsorOffers.map((offer) => {
+                  const diffAnnual =
+                    activeSponsor && !sponsorExpired
+                      ? offer.valorAnualBRL - activeSponsor.valorAnualBRL
+                      : null;
+                  const isBetter = diffAnnual !== null && diffAnnual > 0;
+                  return (
+                    <div
+                      key={offer.id}
+                      className={`bg-[#0B0F17] border rounded-xl p-4 flex flex-col justify-between gap-3 ${
+                        isBetter ? 'border-emerald-500/45' : 'border-slate-800'
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-9 h-9 rounded-lg flex items-center justify-center font-mono text-xs font-bold text-slate-950 shrink-0"
+                              style={{ backgroundColor: offer.corMarca }}
+                            >
+                              {offer.sigla}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-slate-100 truncate">
+                                {offer.empresa}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {offer.setorLabel} · {offer.duracaoAnos}{' '}
+                                {offer.duracaoAnos === 1 ? 'ano' : 'anos'}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-mono text-sm font-bold text-emerald-400 tabular-nums">
+                              {formatCurrencyBRL(offer.valorAnualBRL, true)}/ano
+                            </div>
+                            {diffAnnual !== null && (
+                              <div
+                                className={`font-mono text-[10px] font-semibold tabular-nums ${
+                                  diffAnnual > 0
+                                    ? 'text-emerald-300'
+                                    : diffAnnual < 0
+                                      ? 'text-slate-500'
+                                      : 'text-slate-400'
+                                }`}
+                              >
+                                {diffAnnual > 0 ? '+' : ''}
+                                {formatCurrencyBRL(diffAnnual, true)}/ano vs atual
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="text-xs text-slate-400 leading-relaxed">{offer.descricao}</p>
+
+                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/70 text-[11px] font-mono tabular-nums">
+                          <div>
+                            <div className="text-[10px] text-slate-500 font-sans">Luvas</div>
+                            <div className="text-slate-200">
+                              {formatCurrencyBRL(offer.luvasAssinaturaBRL, true)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500 font-sans">Bônus Título</div>
+                            <div className="text-sky-300">
+                              {formatCurrencyBRL(offer.bonusTituloBRL, true)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-500 font-sans">Parcela/mês</div>
+                            <div className="text-slate-200">
+                              {formatCurrencyBRL(offer.valorMensalBRL, true)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {offer.expiraEm ? `Válida até ${formatDateBR(offer.expiraEm)}` : 'Oferta ativa'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmOffer(offer)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                            currentBreakFee > 0
+                              ? 'bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200'
+                              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                          }`}
+                        >
+                          {currentBreakFee > 0 ? (
+                            <>
+                              <TrendingUp className="w-3.5 h-3.5" />
+                              Quebrar Contrato e Assinar
+                            </>
+                          ) : (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              Assinar Patrocínio
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -213,6 +531,163 @@ export function FinancesView({ career, userClub, userPlayers }: FinancesViewProp
           </table>
         </div>
       </section>
+
+      {/* Confirm Sign / Break Sponsor Modal */}
+      {confirmOffer && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-100">
+                {currentBreakFee > 0 ? 'Quebrar Contrato e Trocar Patrocínio' : 'Confirmar Patrocínio Master'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmOffer(null)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs tabular-nums">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Novo Patrocinador</span>
+                <span className="font-bold text-slate-100">{confirmOffer.empresa}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Valor Anual ({confirmOffer.duracaoAnos} ano(s))</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {formatCurrencyBRL(confirmOffer.valorAnualBRL, true)}/ano
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Luvas de Assinatura</span>
+                <span className="font-mono text-emerald-300">
+                  +{formatCurrencyBRL(confirmOffer.luvasAssinaturaBRL, true)}
+                </span>
+              </div>
+              {currentBreakFee > 0 && activeSponsor && (
+                <>
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                    <span className="text-amber-300">Multa ({activeSponsor.empresa})</span>
+                    <span className="font-mono font-semibold text-rose-400">
+                      -{formatCurrencyBRL(currentBreakFee, true)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between font-semibold">
+                    <span className="text-slate-300">Impacto Imediato no Caixa</span>
+                    <span
+                      className={`font-mono ${
+                        confirmNetImpact >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {confirmNetImpact >= 0 ? '+' : ''}
+                      {formatCurrencyBRL(confirmNetImpact, true)}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {!canAffordSwitch && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 flex items-start gap-2 text-xs text-rose-200">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>
+                  Saldo insuficiente para cobrir a multa rescisória (caixa atual:{' '}
+                  {formatCurrencyBRL(userClub.orcamentoAtual, true)}).
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmOffer(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!canAffordSwitch}
+                onClick={() => {
+                  const ok = onSignSponsorOffer?.(confirmOffer);
+                  if (ok !== false) setConfirmOffer(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-semibold text-slate-950 cursor-pointer"
+              >
+                {currentBreakFee > 0 ? 'Pagar Multa e Assinar' : 'Confirmar Assinatura'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Renew Active Sponsor Modal */}
+      {confirmRenewalOpen && activeSponsor && renewalPreview && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-100">
+                Renovar Patrocínio — {activeSponsor.empresa}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmRenewalOpen(false)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">{renewalPreview.descricao}</p>
+            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs tabular-nums">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Novo Valor Anual</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {formatCurrencyBRL(renewalPreview.valorAnualBRL, true)}/ano
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Nova Vigência</span>
+                <span className="font-mono text-slate-200">
+                  {renewalPreview.duracaoAnos} anos (até {currentYear + renewalPreview.duracaoAnos - 1})
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Luvas de Renovação</span>
+                <span className="font-mono text-emerald-300">
+                  +{formatCurrencyBRL(renewalPreview.luvasAssinaturaBRL, true)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Bônus por Título</span>
+                <span className="font-mono text-sky-300">
+                  {formatCurrencyBRL(renewalPreview.bonusTituloBRL, true)}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmRenewalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const ok = onRenewActiveSponsor?.();
+                  if (ok !== false) setConfirmRenewalOpen(false);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
+              >
+                Confirmar Renovação
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

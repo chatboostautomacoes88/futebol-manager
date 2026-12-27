@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   CalendarDays,
   Camera,
   Check,
   ChevronLeft,
   ChevronRight,
+  FileSignature,
   Handshake,
   Loader2,
   Search,
@@ -13,7 +15,15 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { CareerSave, Club, Division, IncomingTransferOffer, Player, PlayerPosition } from '../../types';
+import {
+  CareerSave,
+  Club,
+  Division,
+  IncomingTransferOffer,
+  Player,
+  PlayerPosition,
+  PlayerTransferRequest,
+} from '../../types';
 import {
   formatCurrencyBRL,
   formatCurrencyEUR,
@@ -24,6 +34,7 @@ import {
 } from '../../engine/formatters';
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import {
+  CompletedRenewalPayload,
   CompletedTransferPayload,
   getPlayerMarketValueEUR,
   isFreeAgentPlayer,
@@ -32,12 +43,16 @@ import { getTransferWindowStatus } from '../../engine/transferWindow';
 import { ClubBadge } from '../ClubBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { TransferNegotiationModal } from './TransferNegotiationModal';
+import { ContractRenewalModal } from './ContractRenewalModal';
 
 interface MarketViewProps {
   career: CareerSave;
   userClub: Club;
   isAdmin?: boolean;
   onCompleteTransfer: (payload: CompletedTransferPayload) => boolean | void;
+  onCompleteContractRenewal?: (payload: CompletedRenewalPayload) => boolean | void;
+  onRenewalFailedTransferRequest?: (playerId: string, reason: string) => void;
+  onRespondTransferRequest?: (requestId: string, action: 'LIST' | 'REJECT') => void;
   onSellPlayer: (playerId: string) => void;
   onAcceptOffer?: (offerId: string) => void;
   onRejectOffer?: (offerId: string) => void;
@@ -52,6 +67,9 @@ export function MarketView({
   userClub,
   isAdmin = false,
   onCompleteTransfer,
+  onCompleteContractRenewal,
+  onRenewalFailedTransferRequest,
+  onRespondTransferRequest,
   onSellPlayer,
   onAcceptOffer,
   onRejectOffer,
@@ -67,6 +85,7 @@ export function MarketView({
   const [affordableOnly, setAffordableOnly] = useState<boolean>(false);
   const [page, setPage] = useState<number>(1);
   const [negotiatingPlayer, setNegotiatingPlayer] = useState<Player | null>(null);
+  const [renewingPlayer, setRenewingPlayer] = useState<Player | null>(null);
   const [confirmSellPlayer, setConfirmSellPlayer] = useState<Player | null>(null);
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const [photoDraft, setPhotoDraft] = useState<string>('');
@@ -96,6 +115,16 @@ export function MarketView({
   const pendingOffers: IncomingTransferOffer[] = useMemo(
     () => (career.propostasRecebidas ?? []).filter((o) => o.status === 'PENDENTE'),
     [career.propostasRecebidas]
+  );
+
+  const pendingTransferRequests: PlayerTransferRequest[] = useMemo(
+    () =>
+      (career.pedidosTransferencia ?? []).filter(
+        (r) =>
+          r.status === 'PENDENTE' &&
+          career.jogadores.some((p) => p.id === r.playerId && p.clubId === userClub.id)
+      ),
+    [career.pedidosTransferencia, career.jogadores, userClub.id]
   );
 
   const playerMap = useMemo(
@@ -216,11 +245,16 @@ export function MarketView({
               setTab('own');
               setPage(1);
             }}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Vendas &amp; Lista ({userSquadCount})
+            Elenco &amp; Contratos ({userSquadCount})
+            {pendingTransferRequests.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500 text-white font-mono text-[10px] font-bold leading-none">
+                {pendingTransferRequests.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -289,7 +323,7 @@ export function MarketView({
               Propostas de Clubes Interessados ({pendingOffers.length})
             </h3>
             <span className="text-xs text-slate-400">
-              Liste jogadores na aba Vendas &amp; Lista para receber ofertas
+              Liste jogadores na aba Elenco &amp; Contratos para receber ofertas
             </span>
           </div>
           {pendingOffers.length === 0 ? (
@@ -298,7 +332,7 @@ export function MarketView({
                 Nenhuma proposta pendente no momento.
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Coloque jogadores do seu elenco à venda na aba &quot;Vendas &amp; Lista&quot; para receber propostas de clubes interessados automaticamente.
+                Coloque jogadores do seu elenco à venda na aba &quot;Elenco &amp; Contratos&quot; para receber propostas de clubes interessados automaticamente.
               </p>
             </div>
           ) : (
@@ -368,6 +402,78 @@ export function MarketView({
         </section>
       ) : (
         <>
+      {/* Dissatisfied Players Requesting Transfer List */}
+      {tab === 'own' && pendingTransferRequests.length > 0 && (
+        <section className="bg-[#121824] border border-rose-500/35 rounded-xl overflow-hidden">
+          <div className="px-5 py-3 border-b border-rose-500/20 bg-rose-950/20 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-rose-200">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>
+                Pedidos de Transferência por Insatisfação ({pendingTransferRequests.length})
+              </span>
+            </div>
+            <span className="text-[11px] text-rose-300/80">
+              Atenda o pedido, negocie uma renovação para acalmar o atleta ou recuse
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/70">
+            {pendingTransferRequests.map((req) => {
+              const p = playerMap.get(req.playerId);
+              if (!p) return null;
+              return (
+                <div
+                  key={req.id}
+                  className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-800/20"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <PlayerAvatar player={p} club={userClub} size="sm" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-slate-100">{p.nome}</span>
+                        <span className={`font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
+                          {p.posicao}
+                        </span>
+                        <span className="font-mono text-slate-400">OVR {p.overall}</span>
+                        <span className="text-slate-600">·</span>
+                        <span className="font-mono text-rose-400">Moral {p.atributos.moral}%</span>
+                        <span className="text-slate-600">·</span>
+                        <span className="font-mono text-slate-400">Contrato {p.contratoAteAno}</span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">{req.motivo}</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onRespondTransferRequest?.(req.id, 'LIST')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs cursor-pointer"
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                      Colocar na Lista
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenewingPlayer(p)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-semibold text-xs cursor-pointer"
+                    >
+                      <FileSignature className="w-3.5 h-3.5" />
+                      Tentar Renovar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRespondTransferRequest?.(req.id, 'REJECT')}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-300 cursor-pointer"
+                    >
+                      Recusar
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Filter Bar */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
         <div className="sm:col-span-2">
@@ -551,10 +657,34 @@ export function MarketView({
                               {player.listadoTransferencia && (
                                 <span className="ml-1.5 text-[10px] text-amber-400">· Listado</span>
                               )}
+                              {player.pediuTransferencia && (
+                                <span className="ml-1.5 text-[10px] text-rose-400 font-semibold">
+                                  · Pediu saída
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] text-slate-500">
                               {player.posicaoDetalhada ?? getPositionFullName(player.posicao)}
-                              {!isFree && ` · Contrato ${player.contratoAteAno}`}
+                              {!isFree && (
+                                <span
+                                  className={
+                                    tab === 'own' && player.contratoAteAno <= career.temporada.ano + 1
+                                      ? ' text-amber-400 font-medium'
+                                      : ''
+                                  }
+                                >
+                                  {` · Contrato ${player.contratoAteAno}`}
+                                </span>
+                              )}
+                              {tab === 'own' && (
+                                <span
+                                  className={
+                                    player.atributos.moral <= 55 ? ' text-rose-400' : ' text-slate-500'
+                                  }
+                                >
+                                  {` · Moral ${player.atributos.moral}%`}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </button>
@@ -620,7 +750,15 @@ export function MarketView({
                             Negociar Contrato
                           </button>
                         ) : (
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setRenewingPlayer(player)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                            >
+                              <FileSignature className="w-3 h-3" />
+                              Renovar
+                            </button>
                             <button
                               type="button"
                               onClick={() => onToggleTransferList(player.id)}
@@ -665,6 +803,24 @@ export function MarketView({
             }
             return ok;
           }}
+        />
+      )}
+
+      {/* Own Squad Contract Renewal Modal */}
+      {renewingPlayer && (
+        <ContractRenewalModal
+          career={career}
+          userClub={userClub}
+          player={renewingPlayer}
+          onClose={() => setRenewingPlayer(null)}
+          onCompleteRenewal={(payload) => {
+            const ok = onCompleteContractRenewal?.(payload);
+            if (ok !== false) {
+              setRenewingPlayer(null);
+            }
+            return ok;
+          }}
+          onRenewalFailedTransferRequest={onRenewalFailedTransferRequest}
         />
       )}
 
@@ -770,7 +926,7 @@ export function MarketView({
                 </div>
               )}
 
-              {inspectedPlayer.clubId !== userClub.id && (
+              {inspectedPlayer.clubId !== userClub.id ? (
                 <div className="flex justify-end pt-2">
                   <button
                     type="button"
@@ -783,6 +939,21 @@ export function MarketView({
                   >
                     <Handshake className="w-3.5 h-3.5" />
                     {isFreeAgentPlayer(inspectedPlayer) ? 'Negociar Contrato' : 'Fazer Proposta'}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectedPlayer;
+                      setInspectedPlayerId(null);
+                      setRenewingPlayer(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                  >
+                    <FileSignature className="w-3.5 h-3.5" />
+                    Renovar Contrato
                   </button>
                 </div>
               )}

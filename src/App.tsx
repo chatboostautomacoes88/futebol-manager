@@ -8,6 +8,8 @@ import {
   GameDifficulty,
   NavSection,
   NewsItem,
+  PlayerTransferRequest,
+  SponsorOffer,
 } from './types';
 import { createNewCareer } from './engine/scheduleGenerator';
 import {
@@ -27,11 +29,20 @@ import {
   isSeasonComplete,
 } from './engine/seasonEngine';
 import {
+  CompletedRenewalPayload,
   CompletedTransferPayload,
   SQUAD_ROLE_LABELS,
   getUpfrontTransferCost,
 } from './engine/transferNegotiation';
 import { createIncomingOffersForListedPlayer } from './engine/transferWindow';
+import {
+  activateSponsorOffer,
+  buildActiveSponsorRenewalOffer,
+  calculateSponsorBreakFee,
+  canRenewActiveSponsor,
+  generateMarketSponsorOffers,
+  isSponsorContractExpired,
+} from './engine/sponsorshipEngine';
 import { formatCurrencyBRL, formatDateBR, sanitizeImageUrl } from './engine/formatters';
 import { parseCareerJson } from './engine/storage';
 import {
@@ -261,9 +272,10 @@ export default function App() {
   const handleStartNewCareer = (
     managerName: string,
     clubId: string,
-    difficulty: GameDifficulty = 'FACIL'
+    difficulty: GameDifficulty = 'FACIL',
+    selectedSponsor?: SponsorOffer
   ) => {
-    let freshCareer = createNewCareer(managerName, clubId, 2026, difficulty);
+    let freshCareer = createNewCareer(managerName, clubId, 2026, difficulty, selectedSponsor);
     const customizedClubs = countCustomizedClubs(customDb);
     const customizedTrophies = countCustomizedTrophies(customDb);
 
@@ -659,6 +671,424 @@ export default function App() {
       ),
     });
     showToast('Proposta recusada.');
+  };
+
+  const handleCompleteContractRenewal = (payload: CompletedRenewalPayload): boolean => {
+    if (!career || !userClub) return false;
+    const player = career.jogadores.find(
+      (p) => p.id === payload.playerId && p.clubId === userClub.id
+    );
+    if (!player) return false;
+
+    const luvas = Math.max(0, payload.contract.luvasBRL);
+    if (userClub.orcamentoAtual < luvas) {
+      showToast('Saldo insuficiente para pagar as luvas de renovação.');
+      return false;
+    }
+
+    const newContractEndYear = career.temporada.ano + payload.contract.anosContrato;
+    const updatedPlayers = career.jogadores.map((p) =>
+      p.id === player.id
+        ? {
+            ...p,
+            salarioMensal: payload.contract.salarioMensal,
+            contratoAteAno: newContractEndYear,
+            papelElenco: payload.contract.papelElenco,
+            listadoTransferencia: false,
+            pediuTransferencia: false,
+            motivoInsatisfacao: undefined,
+            atributos: {
+              ...p.atributos,
+              moral: Math.min(100, Math.max(76, p.atributos.moral + 20)),
+            },
+          }
+        : p
+    );
+
+    const updatedClubs =
+      luvas > 0
+        ? career.clubes.map((c) =>
+            c.id === userClub.id
+              ? { ...c, orcamentoAtual: Math.max(0, c.orcamentoAtual - luvas) }
+              : c
+          )
+        : career.clubes;
+
+    const updatedRequests: PlayerTransferRequest[] = (career.pedidosTransferencia ?? []).map(
+      (r) =>
+        r.playerId === player.id && r.status === 'PENDENTE'
+          ? { ...r, status: 'RESOLVIDO_RENOVACAO' as const }
+          : r
+    );
+
+    const ts = Date.now();
+    const nextTransactions: FinancialTransaction[] =
+      luvas > 0
+        ? [
+            ...career.financasHistorico,
+            {
+              id: `tx-renew-${ts}`,
+              data: career.temporada.dataAtual,
+              descricao: `Luvas de renovação de contrato — ${player.nome} (até ${newContractEndYear})`,
+              categoria: 'SALARIOS',
+              valor: -luvas,
+            },
+          ]
+        : career.financasHistorico;
+
+    const renewalNews: NewsItem = {
+      id: `news-renew-${ts}`,
+      data: career.temporada.dataAtual,
+      titulo: `OFICIAL: ${player.nome} renova contrato com o ${userClub.nome} até ${newContractEndYear}`,
+      resumo: `Novo vínculo com salário de ${formatCurrencyBRL(
+        payload.contract.salarioMensal,
+        true
+      )}/mês (${SQUAD_ROLE_LABELS[payload.contract.papelElenco]})${
+        luvas > 0 ? ` e ${formatCurrencyBRL(luvas, true)} de luvas` : ''
+      }.`,
+      tipo: 'RENOVACAO',
+      playerId: player.id,
+      clubId: userClub.id,
+      valor: luvas,
+    };
+
+    const nextCareer: CareerSave = {
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      clubes: updatedClubs,
+      jogadores: updatedPlayers,
+      pedidosTransferencia: updatedRequests,
+      financasHistorico: nextTransactions,
+      noticias: [renewalNews, ...(career.noticias ?? [])].slice(0, 40),
+    };
+
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    skipNextAutoSaveRef.current = true;
+    setCareer(nextCareer);
+    soundEngine.playSaveConfirm();
+    showToast(`${player.nome} renovou até ${newContractEndYear}!`);
+    void cloud.saveCareerToCloud(nextCareer, { silent: true });
+    return true;
+  };
+
+  const handleRenewalFailedTransferRequest = (playerId: string, reason: string) => {
+    if (!career || !userClub) return;
+    const player = career.jogadores.find((p) => p.id === playerId && p.clubId === userClub.id);
+    if (!player) return;
+
+    const existingPending = (career.pedidosTransferencia ?? []).some(
+      (r) => r.playerId === player.id && r.status === 'PENDENTE'
+    );
+    const ts = Date.now();
+    const newReq: PlayerTransferRequest | null = existingPending
+      ? null
+      : {
+          id: `treq-${player.id}-${ts}`,
+          playerId: player.id,
+          data: career.temporada.dataAtual,
+          motivo: reason,
+          status: 'PENDENTE',
+        };
+
+    const newsItem: NewsItem = {
+      id: `news-unhappy-renew-${ts}`,
+      data: career.temporada.dataAtual,
+      titulo: `${player.nome} recusa renovação e pede para ser colocado na lista de transferências`,
+      resumo: reason,
+      tipo: 'INSATISFACAO',
+      playerId: player.id,
+      clubId: userClub.id,
+    };
+
+    setCareer({
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      jogadores: career.jogadores.map((p) =>
+        p.id === player.id
+          ? {
+              ...p,
+              pediuTransferencia: true,
+              motivoInsatisfacao: reason,
+              atributos: {
+                ...p.atributos,
+                moral: Math.max(20, p.atributos.moral - 8),
+              },
+            }
+          : p
+      ),
+      pedidosTransferencia: newReq
+        ? [newReq, ...(career.pedidosTransferencia ?? [])].slice(0, 25)
+        : career.pedidosTransferencia,
+      noticias: [newsItem, ...(career.noticias ?? [])].slice(0, 40),
+    });
+    soundEngine.playNotificationPing();
+    showToast(`${player.nome} pediu oficialmente para ser colocado na lista de transferências!`);
+  };
+
+  const handleRespondTransferRequest = (requestId: string, action: 'LIST' | 'REJECT') => {
+    if (!career || !userClub) return;
+    const req = (career.pedidosTransferencia ?? []).find(
+      (r) => r.id === requestId && r.status === 'PENDENTE'
+    );
+    if (!req) return;
+    const player = career.jogadores.find((p) => p.id === req.playerId && p.clubId === userClub.id);
+    if (!player) return;
+
+    if (action === 'LIST') {
+      const updatedPlayers = career.jogadores.map((p) =>
+        p.id === player.id ? { ...p, listadoTransferencia: true } : p
+      );
+      const tempCareer: CareerSave = { ...career, jogadores: updatedPlayers };
+      const generated = createIncomingOffersForListedPlayer(tempCareer, player, 1);
+      const nextOffers = [...generated.offers, ...(career.propostasRecebidas ?? [])].slice(0, 40);
+      const nextNews = [...generated.news, ...(career.noticias ?? [])].slice(0, 40);
+
+      setCareer({
+        ...career,
+        atualizadoEm: new Date().toISOString(),
+        jogadores: updatedPlayers,
+        propostasRecebidas: nextOffers,
+        noticias: nextNews,
+        pedidosTransferencia: (career.pedidosTransferencia ?? []).map((r) =>
+          r.id === requestId ? { ...r, status: 'ATENDIDO' as const } : r
+        ),
+      });
+
+      if (generated.offers.length > 0) {
+        soundEngine.playNotificationPing();
+        const buyer = career.clubes.find((c) => c.id === generated.offers[0].buyerClubId);
+        showToast(
+          `${player.nome} colocado na lista! ${buyer?.nome ?? 'Um clube'} já enviou proposta.`
+        );
+      } else {
+        showToast(`${player.nome} colocado na lista de transferências conforme solicitado.`);
+      }
+      return;
+    }
+
+    setCareer({
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      jogadores: career.jogadores.map((p) =>
+        p.id === player.id
+          ? {
+              ...p,
+              atributos: {
+                ...p.atributos,
+                moral: Math.max(20, p.atributos.moral - 10),
+              },
+            }
+          : p
+      ),
+      pedidosTransferencia: (career.pedidosTransferencia ?? []).map((r) =>
+        r.id === requestId ? { ...r, status: 'RECUSADO' as const } : r
+      ),
+    });
+    showToast(`Pedido de saída de ${player.nome} recusado. A moral do jogador caiu.`);
+  };
+
+  const handleSignSponsorOffer = (offer: SponsorOffer): boolean => {
+    if (!career || !userClub) return false;
+    const currentDate = career.temporada.dataAtual;
+    const currentYear = career.temporada.ano;
+    const currentMonthKey = currentDate.slice(0, 7);
+    const active = career.patrocinioAtivo ?? null;
+    const expired = isSponsorContractExpired(active, currentYear);
+    const breakFee = active && !expired ? calculateSponsorBreakFee(active, currentDate) : 0;
+
+    if (userClub.orcamentoAtual + offer.luvasAssinaturaBRL < breakFee) {
+      showToast('Saldo insuficiente para pagar a multa rescisória do contrato atual.');
+      return false;
+    }
+
+    const monthAlreadyPaid = Boolean(active && active.ultimoMesPago === currentMonthKey);
+    const immediateMonthly = monthAlreadyPaid ? 0 : offer.valorMensalBRL;
+    const activated = activateSponsorOffer(offer, currentYear, currentDate);
+    activated.totalRecebidoBRL = offer.luvasAssinaturaBRL + immediateMonthly;
+
+    const cashDelta = offer.luvasAssinaturaBRL + immediateMonthly - breakFee;
+    const ts = Date.now();
+    const newTransactions: FinancialTransaction[] = [];
+    if (breakFee > 0 && active) {
+      newTransactions.push({
+        id: `tx-spon-break-${ts}`,
+        data: currentDate,
+        descricao: `Multa rescisória — quebra de contrato com ${active.empresa}`,
+        categoria: 'PATROCINIO',
+        valor: -breakFee,
+      });
+    }
+    if (offer.luvasAssinaturaBRL > 0) {
+      newTransactions.push({
+        id: `tx-spon-luvas-${ts}`,
+        data: currentDate,
+        descricao: `Luvas de assinatura Patrocínio Master — ${offer.empresa}`,
+        categoria: 'PATROCINIO',
+        valor: offer.luvasAssinaturaBRL,
+      });
+    }
+    if (immediateMonthly > 0) {
+      newTransactions.push({
+        id: `tx-spon-m1-${ts}`,
+        data: currentDate,
+        descricao: `1ª parcela mensal Patrocínio Master — ${offer.empresa}`,
+        categoria: 'PATROCINIO',
+        valor: immediateMonthly,
+      });
+    }
+
+    const newsItem: NewsItem = {
+      id: `news-spon-sign-${ts}`,
+      data: currentDate,
+      titulo:
+        breakFee > 0 && active
+          ? `${userClub.nome} encerra vínculo com ${active.empresa} e fecha com ${offer.empresa}`
+          : `OFICIAL: ${offer.empresa} é o novo Patrocinador Master do ${userClub.nome}`,
+      resumo: `Acordo de ${formatCurrencyBRL(offer.valorAnualBRL, true)}/ano por ${
+        offer.duracaoAnos
+      } ano(s) (${offer.setorLabel}), com luvas de ${formatCurrencyBRL(
+        offer.luvasAssinaturaBRL,
+        true
+      )}${breakFee > 0 ? ` após quitação de multa de ${formatCurrencyBRL(breakFee, true)}` : ''}.`,
+      tipo: 'PATROCINIO',
+      clubId: userClub.id,
+      valor: offer.valorAnualBRL,
+    };
+
+    const nextCareer: CareerSave = {
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      clubes: career.clubes.map((c) =>
+        c.id === userClub.id ? { ...c, orcamentoAtual: Math.max(0, c.orcamentoAtual + cashDelta) } : c
+      ),
+      patrocinioAtivo: activated,
+      ofertasPatrocinio: (career.ofertasPatrocinio ?? []).filter((o) => o.id !== offer.id),
+      financasHistorico: [...career.financasHistorico, ...newTransactions],
+      noticias: [newsItem, ...(career.noticias ?? [])].slice(0, 40),
+    };
+
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    skipNextAutoSaveRef.current = true;
+    setCareer(nextCareer);
+    soundEngine.playSaveConfirm();
+    showToast(
+      `Novo patrocínio assinado com ${offer.empresa} (${formatCurrencyBRL(offer.valorAnualBRL, true)}/ano)!`
+    );
+    void cloud.saveCareerToCloud(nextCareer, { silent: true });
+    return true;
+  };
+
+  const handleRenewActiveSponsor = (): boolean => {
+    if (!career || !userClub) return false;
+    const active = career.patrocinioAtivo;
+    if (!active || !canRenewActiveSponsor(active, career.temporada.ano)) return false;
+
+    const currentDate = career.temporada.dataAtual;
+    const currentYear = career.temporada.ano;
+    const currentMonthKey = currentDate.slice(0, 7);
+    const renewalOffer = buildActiveSponsorRenewalOffer(
+      active,
+      userClub,
+      currentDate,
+      career.dificuldade ?? 'FACIL'
+    );
+
+    const monthAlreadyPaid = active.ultimoMesPago === currentMonthKey;
+    const immediateMonthly = monthAlreadyPaid ? 0 : renewalOffer.valorMensalBRL;
+    const activated = activateSponsorOffer(renewalOffer, currentYear, currentDate);
+    activated.totalRecebidoBRL =
+      active.totalRecebidoBRL + renewalOffer.luvasAssinaturaBRL + immediateMonthly;
+
+    const cashDelta = renewalOffer.luvasAssinaturaBRL + immediateMonthly;
+    const ts = Date.now();
+    const newTransactions: FinancialTransaction[] = [];
+    if (renewalOffer.luvasAssinaturaBRL > 0) {
+      newTransactions.push({
+        id: `tx-spon-renew-luvas-${ts}`,
+        data: currentDate,
+        descricao: `Luvas de renovação Patrocínio Master — ${active.empresa}`,
+        categoria: 'PATROCINIO',
+        valor: renewalOffer.luvasAssinaturaBRL,
+      });
+    }
+    if (immediateMonthly > 0) {
+      newTransactions.push({
+        id: `tx-spon-renew-m-${ts}`,
+        data: currentDate,
+        descricao: `Parcela mensal Patrocínio Master — ${active.empresa}`,
+        categoria: 'PATROCINIO',
+        valor: immediateMonthly,
+      });
+    }
+
+    const newsItem: NewsItem = {
+      id: `news-spon-renew-${ts}`,
+      data: currentDate,
+      titulo: `${userClub.nome} renova Patrocínio Master com ${active.empresa}`,
+      resumo: `Parceria estendida até ${activated.anoFim} por ${formatCurrencyBRL(
+        renewalOffer.valorAnualBRL,
+        true
+      )}/ano, com luvas de ${formatCurrencyBRL(renewalOffer.luvasAssinaturaBRL, true)}.`,
+      tipo: 'PATROCINIO',
+      clubId: userClub.id,
+      valor: renewalOffer.valorAnualBRL,
+    };
+
+    const nextCareer: CareerSave = {
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      clubes: career.clubes.map((c) =>
+        c.id === userClub.id ? { ...c, orcamentoAtual: c.orcamentoAtual + cashDelta } : c
+      ),
+      patrocinioAtivo: activated,
+      financasHistorico: [...career.financasHistorico, ...newTransactions],
+      noticias: [newsItem, ...(career.noticias ?? [])].slice(0, 40),
+    };
+
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    skipNextAutoSaveRef.current = true;
+    setCareer(nextCareer);
+    soundEngine.playSaveConfirm();
+    showToast(
+      `Patrocínio renovado com ${active.empresa} por ${formatCurrencyBRL(
+        renewalOffer.valorAnualBRL,
+        true
+      )}/ano!`
+    );
+    void cloud.saveCareerToCloud(nextCareer, { silent: true });
+    return true;
+  };
+
+  const handleScoutSponsorOffers = () => {
+    if (!career || !userClub) return;
+    const fresh = generateMarketSponsorOffers(
+      userClub,
+      career.patrocinioAtivo,
+      [],
+      career.temporada.dataAtual,
+      career.dificuldade ?? 'FACIL',
+      4
+    );
+    if (fresh.length === 0) {
+      showToast('Nenhuma nova empresa apresentou proposta hoje.');
+      return;
+    }
+    setCareer({
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      ofertasPatrocinio: fresh,
+    });
+    soundEngine.playNotificationPing();
+    showToast(`${fresh.length} propostas de patrocínio master recebidas para análise!`);
   };
 
   const handleCommitMatchResult = (result: LiveMatchState) => {
@@ -1458,7 +1888,12 @@ export default function App() {
         activeSection={activeSection}
         cloudUser={cloud.user}
         pendingOffersCount={
-          (career.propostasRecebidas ?? []).filter((o) => o.status === 'PENDENTE').length
+          (career.propostasRecebidas ?? []).filter((o) => o.status === 'PENDENTE').length +
+          (career.pedidosTransferencia ?? []).filter(
+            (r) =>
+              r.status === 'PENDENTE' &&
+              career.jogadores.some((p) => p.id === r.playerId && p.clubId === userClub.id)
+          ).length
         }
         difficulty={career.dificuldade ?? 'FACIL'}
         onSelectSection={setActiveSection}
@@ -1553,6 +1988,9 @@ export default function App() {
               userClub={userClub}
               isAdmin={cloud.isAdmin}
               onCompleteTransfer={handleCompleteTransfer}
+              onCompleteContractRenewal={handleCompleteContractRenewal}
+              onRenewalFailedTransferRequest={handleRenewalFailedTransferRequest}
+              onRespondTransferRequest={handleRespondTransferRequest}
               onSellPlayer={handleSellPlayer}
               onAcceptOffer={handleAcceptIncomingOffer}
               onRejectOffer={handleRejectIncomingOffer}
@@ -1562,7 +2000,14 @@ export default function App() {
           )}
 
           {activeSection === 'finances' && (
-            <FinancesView career={career} userClub={userClub} userPlayers={userPlayers} />
+            <FinancesView
+              career={career}
+              userClub={userClub}
+              userPlayers={userPlayers}
+              onSignSponsorOffer={handleSignSponsorOffer}
+              onRenewActiveSponsor={handleRenewActiveSponsor}
+              onScoutSponsorOffers={handleScoutSponsorOffers}
+            />
           )}
 
           {activeSection === 'editor' && cloud.isAdmin && (

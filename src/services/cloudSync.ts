@@ -91,12 +91,23 @@ export function compactCareerForCloud(career: CareerSave): CareerSave {
   };
 }
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode.apply(null, Array.from(slice)));
+  }
+  return btoa(parts.join(''));
+}
+
 /**
  * Comprime payloads JSON grandes com gzip nativo do navegador (CompressionStream)
- * para ficar bem abaixo do limite de 4.5 MB de Functions da Vercel e acelerar o envio.
+ * e envia como JSON padrão { gzipBase64 } para máxima compatibilidade com proxies e Vercel
+ * mantendo o payload ~10x menor (bem abaixo do limite de 4.5 MB).
  */
 async function buildCompressedJsonRequest(payload: unknown): Promise<{
-  body: BodyInit;
+  body: string;
   headers: Record<string, string>;
 }> {
   const jsonText = JSON.stringify(payload);
@@ -110,14 +121,17 @@ async function buildCompressedJsonRequest(payload: unknown): Promise<{
       const compressedBuf = await new Response(cs.readable).arrayBuffer();
       await writePromise;
 
-      if (compressedBuf.byteLength > 0 && compressedBuf.byteLength < encoded.byteLength) {
-        return {
-          body: new Uint8Array(compressedBuf),
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Payload-Encoding': 'gzip',
-          },
-        };
+      if (compressedBuf.byteLength > 0) {
+        const b64 = uint8ArrayToBase64(new Uint8Array(compressedBuf));
+        const wrapped = JSON.stringify({ gzipBase64: b64 });
+        if (wrapped.length < jsonText.length) {
+          return {
+            body: wrapped,
+            headers: {
+              'Content-Type': 'application/json',
+            },
+          };
+        }
       }
     } catch {
       // Fallback silencioso para JSON puro se o navegador não concluir a compressão
@@ -130,6 +144,10 @@ async function buildCompressedJsonRequest(payload: unknown): Promise<{
       'Content-Type': 'application/json',
     },
   };
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
@@ -153,7 +171,7 @@ function buildHttpFallbackError(res: Response, defaultMessage: string): string {
   if (res.status === 404 || res.status === 405) {
     return `Rota de salvamento indisponível no servidor (HTTP ${res.status}). Verifique o deploy da API na Vercel.`;
   }
-  if (res.status === 504 || res.status === 502) {
+  if (res.status === 504 || res.status === 502 || res.status === 503) {
     return `Tempo limite esgotado ao conectar com o banco de dados (HTTP ${res.status}). Tente novamente.`;
   }
   if (res.status >= 500) {
@@ -480,41 +498,65 @@ export async function apiSaveCloudCareer(
   accessToken: string,
   career: CareerSave
 ): Promise<CloudApiResult<{ updatedAt: string }>> {
-  try {
-    const compacted = compactCareerForCloud(career);
-    const reqPayload = await buildCompressedJsonRequest({ career: compacted });
+  const compacted = compactCareerForCloud(career);
+  const reqPayload = await buildCompressedJsonRequest({ career: compacted });
+  const endpoint = `/api/supabase/careers/${encodeURIComponent(career.id)}`;
 
-    const res = await fetch(`/api/supabase/careers/${encodeURIComponent(career.id)}`, {
-      method: 'PUT',
-      credentials: 'include',
-      headers: {
-        ...reqPayload.headers,
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: reqPayload.body,
-    });
-    const body = await parseJsonSafe(res);
-    if (!res.ok || !body.ok) {
+  const maxAttempts = 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const signal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(25_000)
+          : undefined;
+
+      const res = await fetch(endpoint, {
+        method: 'PUT',
+        credentials: 'include',
+        signal,
+        headers: {
+          ...reqPayload.headers,
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: reqPayload.body,
+      });
+      const body = await parseJsonSafe(res);
+      if (!res.ok || !body.ok) {
+        const isTransientGateway = res.status === 502 || res.status === 503 || res.status === 504;
+        if (isTransientGateway && attempt < maxAttempts) {
+          await waitMs(700);
+          continue;
+        }
+        return {
+          ok: false,
+          status: res.status,
+          code: typeof body.code === 'string' ? body.code : undefined,
+          error:
+            typeof body.error === 'string'
+              ? body.error
+              : buildHttpFallbackError(res, 'Não foi possível salvar na nuvem.'),
+        };
+      }
+      return {
+        ok: true,
+        data: { updatedAt: String(body.updatedAt ?? new Date().toISOString()) },
+      };
+    } catch {
+      if (attempt < maxAttempts) {
+        await waitMs(700);
+        continue;
+      }
       return {
         ok: false,
-        status: res.status,
-        code: typeof body.code === 'string' ? body.code : undefined,
-        error:
-          typeof body.error === 'string'
-            ? body.error
-            : buildHttpFallbackError(res, 'Não foi possível salvar na nuvem.'),
+        error: 'Tempo limite ou erro de conexão ao salvar na nuvem. Verifique sua internet e tente novamente.',
       };
     }
-    return {
-      ok: true,
-      data: { updatedAt: String(body.updatedAt ?? new Date().toISOString()) },
-    };
-  } catch {
-    return {
-      ok: false,
-      error: 'Erro de conexão ao salvar na nuvem. Verifique sua internet e tente novamente.',
-    };
   }
+
+  return {
+    ok: false,
+    error: 'Não foi possível salvar na nuvem. Tente novamente.',
+  };
 }
 
 export async function apiDeleteCloudCareer(

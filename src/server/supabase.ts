@@ -14,6 +14,8 @@ const SCHEMA_SQL_CANDIDATES = [
 
 const CAREER_ID_REGEX = /^[a-zA-Z0-9_-]{1,120}$/;
 const MAX_URL_LENGTH = 2048;
+const MAX_GZIP_BASE64_CHARS = 8 * 1024 * 1024;
+const SUPABASE_FETCH_TIMEOUT_MS = 18_000;
 const DEFAULT_ADMIN_EMAIL = 'chatboostpro@gmail.com';
 
 type UserRole = 'admin' | 'player';
@@ -29,6 +31,30 @@ interface AuthenticatedRequest extends Request {
 function getConfiguredAdminEmail(): string {
   return (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
 }
+
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string; code?: string };
+  const name = String(e.name || '').toLowerCase();
+  const msg = String(e.message || '').toLowerCase();
+  return (
+    name === 'timeouterror' ||
+    name === 'aborterror' ||
+    e.code === '57014' ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted')
+  );
+}
+
+const fetchWithSupabaseTimeout: typeof fetch = (input, init) => {
+  const timeoutSignal = AbortSignal.timeout(SUPABASE_FETCH_TIMEOUT_MS);
+  const signal =
+    init?.signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : timeoutSignal;
+  return fetch(input, { ...init, signal });
+};
 
 function getSupabaseEnv(): { url: string; anonKey: string } | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
@@ -58,6 +84,9 @@ function createAnonSupabaseClient(): SupabaseClient | null {
   const env = getSupabaseEnv();
   if (!env) return null;
   return createClient(env.url, env.anonKey, {
+    global: {
+      fetch: fetchWithSupabaseTimeout,
+    },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -71,6 +100,9 @@ function createServiceRoleSupabaseClient(): SupabaseClient | null {
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!env || !serviceKey) return null;
   return createClient(env.url, serviceKey, {
+    global: {
+      fetch: fetchWithSupabaseTimeout,
+    },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -84,6 +116,7 @@ function createUserSupabaseClient(accessToken: string): SupabaseClient | null {
   if (!env) return null;
   return createClient(env.url, env.anonKey, {
     global: {
+      fetch: fetchWithSupabaseTimeout,
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
@@ -256,6 +289,50 @@ function sendCompressedJson(req: Request, res: Response, statusCode: number, pay
   res.send(rawBuf);
 }
 
+interface CompressedSaveEnvelope {
+  __bzm_gz: 1;
+  encoding: 'gzip-base64';
+  data: string;
+}
+
+function isCompressedSaveEnvelope(val: unknown): val is CompressedSaveEnvelope {
+  if (!val || typeof val !== 'object') return false;
+  const obj = val as Record<string, unknown>;
+  return obj.__bzm_gz === 1 && obj.encoding === 'gzip-base64' && typeof obj.data === 'string';
+}
+
+/**
+ * Compacta o JSON da carreira em um envelope plano (gzip+base64) dentro da coluna jsonb.
+ * Reduz saves de ~3-6 MB (dezenas de milhares de chaves JSONB) para ~300 KB,
+ * acelerando a escrita e leitura no PostgreSQL/Supabase em ~10-30x sem alterar o schema SQL.
+ */
+function packCareerForDatabase(saveData: unknown): CompressedSaveEnvelope | unknown {
+  const jsonBuf = Buffer.from(JSON.stringify(saveData), 'utf8');
+  if (jsonBuf.byteLength < 32 * 1024) {
+    return saveData;
+  }
+  const gzipped = zlib.gzipSync(jsonBuf, { level: 6 });
+  return {
+    __bzm_gz: 1,
+    encoding: 'gzip-base64',
+    data: gzipped.toString('base64'),
+  };
+}
+
+function unpackCareerFromDatabase(rawSaveData: unknown): unknown {
+  if (!isCompressedSaveEnvelope(rawSaveData)) {
+    return rawSaveData;
+  }
+  const compressed = Buffer.from(rawSaveData.data, 'base64');
+  if (compressed.length < 2 || compressed[0] !== 0x1f || compressed[1] !== 0x8b) {
+    throw new Error('Envelope compactado inválido.');
+  }
+  const decompressed = zlib.gunzipSync(compressed, {
+    maxOutputLength: 20 * 1024 * 1024,
+  });
+  return JSON.parse(decompressed.toString('utf8'));
+}
+
 async function resolveUserProfileAndRole(
   client: SupabaseClient,
   user: User
@@ -369,14 +446,17 @@ async function requireSupabaseAuth(
       return;
     }
 
-    const resolved = await resolveUserProfileAndRole(userClient, data.user);
     req.supabaseUser = data.user;
     req.supabaseClient = userClient;
-    req.userRole = resolved.role;
-    req.dbProfileRole = resolved.dbRole;
-    req.dbProfileExists = resolved.dbProfileExists;
     next();
-  } catch {
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      res.status(504).json({
+        ok: false,
+        error: 'Tempo limite esgotado ao validar a sessão com o Supabase. Tente novamente.',
+      });
+      return;
+    }
     res.status(401).json({
       ok: false,
       error: 'Não foi possível validar a autenticação.',
@@ -384,19 +464,46 @@ async function requireSupabaseAuth(
   }
 }
 
-function requireSupabaseAdmin(
+async function requireSupabaseAdmin(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
-): void {
-  if (req.userRole !== 'admin') {
-    res.status(403).json({
+): Promise<void> {
+  try {
+    if (!req.supabaseUser || !req.supabaseClient) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sessão não autenticada.',
+      });
+      return;
+    }
+
+    const resolved = await resolveUserProfileAndRole(req.supabaseClient, req.supabaseUser);
+    req.userRole = resolved.role;
+    req.dbProfileRole = resolved.dbRole;
+    req.dbProfileExists = resolved.dbProfileExists;
+
+    if (resolved.role !== 'admin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Ação restrita ao administrador do jogo.',
+      });
+      return;
+    }
+    next();
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      res.status(504).json({
+        ok: false,
+        error: 'Tempo limite esgotado ao verificar permissão de administrador.',
+      });
+      return;
+    }
+    res.status(500).json({
       ok: false,
-      error: 'Ação restrita ao administrador do jogo.',
+      error: 'Não foi possível validar a permissão de administrador.',
     });
-    return;
   }
-  next();
 }
 
 function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
@@ -508,19 +615,113 @@ function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
 export function createSupabaseRouter(): express.Router {
   const router = express.Router();
 
-  // Aceita payloads JSON comprimidos com gzip (Content-Type: application/octet-stream + X-Payload-Encoding: gzip)
-  // para permanecer bem abaixo do limite de 4.5 MB de Serverless Functions da Vercel.
-  router.use(
-    express.raw({
-      type: 'application/octet-stream',
-      limit: '15mb',
-    })
-  );
+  // Parsing seguro compatível com Vercel Serverless Functions (evita travamento caso o runtime
+  // já tenha lido/pré-parseado req.body) + suporte a envelope JSON { gzipBase64 } e gzip binário legado.
+  const jsonParser = express.json({ limit: '15mb' });
+  const rawParser = express.raw({ type: 'application/octet-stream', limit: '15mb' });
+
   router.use((req, res, next) => {
-    const payloadEnc = String(req.headers['x-payload-encoding'] || '').toLowerCase();
-    if (payloadEnc === 'gzip' && Buffer.isBuffer(req.body)) {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      next();
+      return;
+    }
+
+    if (req.body !== undefined) {
+      if (typeof req.body === 'string') {
+        try {
+          req.body = req.body.trim() ? JSON.parse(req.body) : {};
+        } catch {
+          res.status(400).json({ ok: false, error: 'Formato JSON inválido.' });
+          return;
+        }
+      } else if (Buffer.isBuffer(req.body)) {
+        const payloadEnc = String(req.headers['x-payload-encoding'] || '').toLowerCase();
+        if (payloadEnc === 'gzip') {
+          try {
+            const decompressed = zlib.gunzipSync(req.body, {
+              maxOutputLength: 20 * 1024 * 1024,
+            });
+            req.body = JSON.parse(decompressed.toString('utf8'));
+          } catch {
+            res.status(400).json({
+              ok: false,
+              error: 'Não foi possível ler os dados compactados enviados ao servidor.',
+            });
+            return;
+          }
+        } else {
+          const ct = String(req.headers['content-type'] || '').toLowerCase();
+          if (ct.includes('application/json')) {
+            try {
+              const text = req.body.toString('utf8');
+              req.body = text.trim() ? JSON.parse(text) : {};
+            } catch {
+              res.status(400).json({ ok: false, error: 'Formato JSON inválido.' });
+              return;
+            }
+          }
+        }
+      }
+      next();
+      return;
+    }
+
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.includes('application/octet-stream')) {
+      rawParser(req, res, (err) => {
+        if (err) {
+          next(err);
+          return;
+        }
+        const payloadEnc = String(req.headers['x-payload-encoding'] || '').toLowerCase();
+        if (payloadEnc === 'gzip' && Buffer.isBuffer(req.body)) {
+          try {
+            const decompressed = zlib.gunzipSync(req.body, {
+              maxOutputLength: 20 * 1024 * 1024,
+            });
+            req.body = JSON.parse(decompressed.toString('utf8'));
+          } catch {
+            res.status(400).json({
+              ok: false,
+              error: 'Não foi possível ler os dados compactados enviados ao servidor.',
+            });
+            return;
+          }
+        }
+        next();
+      });
+      return;
+    }
+
+    jsonParser(req, res, next);
+  });
+
+  // Descompacta envelopes JSON padrão { gzipBase64: "..." } enviados pelo navegador
+  router.use((req, res, next) => {
+    if (
+      req.body &&
+      typeof req.body === 'object' &&
+      !Buffer.isBuffer(req.body) &&
+      typeof req.body.gzipBase64 === 'string'
+    ) {
+      const b64 = req.body.gzipBase64;
+      if (b64.length > MAX_GZIP_BASE64_CHARS) {
+        res.status(413).json({
+          ok: false,
+          error: 'O tamanho do save excedeu o limite suportado pelo servidor (HTTP 413).',
+        });
+        return;
+      }
       try {
-        const decompressed = zlib.gunzipSync(req.body, {
+        const compressed = Buffer.from(b64, 'base64');
+        if (compressed.length < 2 || compressed[0] !== 0x1f || compressed[1] !== 0x8b) {
+          res.status(400).json({
+            ok: false,
+            error: 'Cabeçalho de dados compactados inválido.',
+          });
+          return;
+        }
+        const decompressed = zlib.gunzipSync(compressed, {
           maxOutputLength: 20 * 1024 * 1024,
         });
         req.body = JSON.parse(decompressed.toString('utf8'));
@@ -534,9 +735,6 @@ export function createSupabaseRouter(): express.Router {
     }
     next();
   });
-
-  // Limite dedicado para saves completos em JSON (~1-4 MB)
-  router.use(express.json({ limit: '15mb' }));
 
   // Download do schema SQL pronto para colar no Supabase SQL Editor
   router.get('/schema.sql', async (_req, res) => {
@@ -1294,12 +1492,21 @@ export function createSupabaseRouter(): express.Router {
         return;
       }
 
+      const unpackedCareer = unpackCareerFromDatabase(data.save_data);
+
       sendCompressedJson(req, res, 200, {
         ok: true,
-        career: data.save_data,
+        career: unpackedCareer,
         updatedAt: data.updated_at,
       });
-    } catch {
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        res.status(504).json({
+          ok: false,
+          error: 'Tempo limite esgotado ao carregar a carreira do banco de dados. Tente novamente.',
+        });
+        return;
+      }
       res.status(500).json({ ok: false, error: 'Erro interno ao baixar carreira.' });
     }
   });
@@ -1346,6 +1553,7 @@ export function createSupabaseRouter(): express.Router {
     try {
       const user = req.supabaseUser!;
       const client = req.supabaseClient!;
+      const storedSaveData = packCareerForDatabase(saveData);
       const rowPayload = {
         user_id: user.id,
         client_career_id: careerId,
@@ -1357,7 +1565,7 @@ export function createSupabaseRouter(): express.Router {
         current_date_str: currentDateStr,
         budget_brl: budgetBRL,
         schema_version: Number(saveData.schemaVersion) || 2,
-        save_data: saveData,
+        save_data: storedSaveData,
       };
 
       const saveWithClient = async (db: SupabaseClient) => {
@@ -1408,7 +1616,8 @@ export function createSupabaseRouter(): express.Router {
       }
 
       if (error) {
-        res.status(error.code === '42501' ? 403 : 500).json({
+        const isTimeout = isTimeoutError(error);
+        res.status(isTimeout ? 504 : error.code === '42501' ? 403 : 500).json({
           ok: false,
           code: error.code,
           error: formatSupabaseErrorMessage(
@@ -1425,7 +1634,14 @@ export function createSupabaseRouter(): express.Router {
         careerId,
         updatedAt: data?.updated_at ?? new Date().toISOString(),
       });
-    } catch {
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        res.status(504).json({
+          ok: false,
+          error: 'Tempo limite esgotado ao gravar no banco de dados. Tente novamente.',
+        });
+        return;
+      }
       res.status(500).json({ ok: false, error: 'Erro interno ao salvar carreira na nuvem.' });
     }
   });

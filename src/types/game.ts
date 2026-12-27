@@ -68,12 +68,70 @@ export interface IncomingTransferOffer {
   mensagem: string;
 }
 
+export type SponsorshipSector =
+  | 'INTELIGENCIA_ARTIFICIAL'
+  | 'CASA_APOSTAS'
+  | 'MULTINACIONAL'
+  | 'FINANCAS_FINTECH'
+  | 'AUTOMOTIVO_AVIACAO'
+  | 'ENERGIA_TELECOM'
+  | 'CONSUMO_VAREJO';
+
+export interface SponsorOffer {
+  id: string;
+  empresa: string;
+  sigla: string;
+  setor: SponsorshipSector;
+  setorLabel: string;
+  corMarca: string;
+  descricao: string;
+  valorAnualBRL: number; // entre 30M e 300M
+  valorMensalBRL: number;
+  luvasAssinaturaBRL: number;
+  bonusTituloBRL: number;
+  duracaoAnos: 1 | 2 | 3;
+  multaRescisoriaBRL: number;
+  perfilContrato: 'CURTO_AGRESSIVO' | 'EQUILIBRADO' | 'LONGO_ESTAVEL' | 'BONUS_PERFORMANCE';
+  recebidaEm?: string;
+  expiraEm?: string;
+  ehRenovacao?: boolean;
+}
+
+export interface ActiveSponsorContract {
+  id: string;
+  empresa: string;
+  sigla: string;
+  setor: SponsorshipSector;
+  setorLabel: string;
+  corMarca: string;
+  descricao: string;
+  valorAnualBRL: number;
+  valorMensalBRL: number;
+  luvasAssinaturaBRL: number;
+  bonusTituloBRL: number;
+  duracaoAnos: 1 | 2 | 3;
+  anoInicio: number;
+  anoFim: number;
+  assinadoEm: string;
+  multaRescisoriaBaseBRL: number;
+  ultimoMesPago?: string; // YYYY-MM
+  totalRecebidoBRL: number;
+}
+
+export interface PlayerTransferRequest {
+  id: string;
+  playerId: string;
+  data: string;
+  motivo: string;
+  status: 'PENDENTE' | 'ATENDIDO' | 'RECUSADO' | 'RESOLVIDO_RENOVACAO';
+}
+
 export interface NewsItem {
   id: string;
   data: string;
   titulo: string;
   resumo: string;
-  tipo: 'CONTRATACAO' | 'VENDA' | 'CLUBE' | 'PROPOSTA';
+  tipo: 'CONTRATACAO' | 'VENDA' | 'CLUBE' | 'PROPOSTA' | 'PATROCINIO' | 'RENOVACAO' | 'INSATISFACAO';
   playerId?: string;
   clubId?: string;
   fromClubId?: string;
@@ -104,6 +162,8 @@ export interface Player {
   estatisticas: PlayerSeasonStats;
   photoUrl?: string;
   papelElenco?: SquadRolePromise;
+  pediuTransferencia?: boolean;
+  motivoInsatisfacao?: string;
 }
 
 export interface ClubTactics {
@@ -327,6 +387,9 @@ export interface CareerSave {
   noticias?: NewsItem[];
   dificuldade?: GameDifficulty;
   propostasRecebidas?: IncomingTransferOffer[];
+  patrocinioAtivo?: ActiveSponsorContract | null;
+  ofertasPatrocinio?: SponsorOffer[];
+  pedidosTransferencia?: PlayerTransferRequest[];
 }
 
 /**

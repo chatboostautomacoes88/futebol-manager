@@ -803,13 +803,25 @@ export function executeSeasonRollover(
     }
 
     const prizeBonus = c.id === career.clubIdUsuario ? summary.prizeMoney : 0;
+    const activeSponsor = career.patrocinioAtivo;
+    const wonSponsorBonus =
+      c.id === career.clubIdUsuario &&
+      activeSponsor &&
+      previousYear <= activeSponsor.anoFim &&
+      activeSponsor.bonusTituloBRL > 0 &&
+      (summary.userStanding.posicao === 1 ||
+        summary.campeaoCopaBrasil?.id === c.id ||
+        summary.campeaoLibertadores?.id === c.id ||
+        summary.campeaoSulAmericana?.id === c.id ||
+        (summary.userDivision === 'B' && summary.userStanding.posicao <= 4));
+    const sponsorBonus = wonSponsorBonus ? activeSponsor.bonusTituloBRL : 0;
 
     return {
       ...c,
       divisao: nextDiv,
       reputacao: nextRep,
       expectativaDiretoria: nextExp,
-      orcamentoAtual: c.orcamentoAtual + prizeBonus,
+      orcamentoAtual: c.orcamentoAtual + prizeBonus + sponsorBonus,
     };
   });
 
@@ -901,7 +913,13 @@ export function executeSeasonRollover(
       valorMercado: calculateMarketValue(nextOverall, newAge, nextPotential),
       salarioMensal: calculateMonthlySalary(nextOverall, newAge, clubRep),
       contratoAteAno:
-        player.contratoAteAno <= nextYear ? nextYear + 2 : player.contratoAteAno,
+        player.clubId === career.clubIdUsuario
+          ? player.contratoAteAno < nextYear
+            ? nextYear
+            : player.contratoAteAno
+          : player.contratoAteAno <= nextYear
+            ? nextYear + 2
+            : player.contratoAteAno,
       lesionadoRodadas: 0,
       suspensoRodadas: 0,
       estatisticas: {
@@ -1036,22 +1054,54 @@ export function executeSeasonRollover(
     pontosUsuario: summary.userStanding.pontos,
   };
 
+  const activeSponsor = career.patrocinioAtivo ?? null;
+  const sponsorBonusEarned =
+    activeSponsor &&
+    previousYear <= activeSponsor.anoFim &&
+    activeSponsor.bonusTituloBRL > 0 &&
+    (summary.userStanding.posicao === 1 ||
+      summary.campeaoCopaBrasil?.id === career.clubIdUsuario ||
+      summary.campeaoLibertadores?.id === career.clubIdUsuario ||
+      summary.campeaoSulAmericana?.id === career.clubIdUsuario ||
+      (summary.userDivision === 'B' && summary.userStanding.posicao <= 4))
+      ? activeSponsor.bonusTituloBRL
+      : 0;
+
+  const rolloverTransactions = [
+    {
+      id: `tx-prize-${previousYear}-${Date.now()}`,
+      data: nextSeasonState.dataAtual,
+      descricao: `Premiação final Série ${summary.userDivision} ${previousYear} (${summary.userStanding.posicao}º lugar)`,
+      categoria: 'PREMIACAO' as const,
+      valor: summary.prizeMoney,
+    },
+    ...(sponsorBonusEarned > 0 && activeSponsor
+      ? [
+          {
+            id: `tx-spon-bonus-${previousYear}-${Date.now()}`,
+            data: nextSeasonState.dataAtual,
+            descricao: `Bônus por conquista/meta Patrocínio Master — ${activeSponsor.empresa} (${previousYear})`,
+            categoria: 'PATROCINIO' as const,
+            valor: sponsorBonusEarned,
+          },
+        ]
+      : []),
+  ];
+
   const nextCareer: CareerSave = {
     ...career,
     atualizadoEm: new Date().toISOString(),
     clubes: finalClubs,
     jogadores: survivingPlayers,
     temporada: nextSeasonState,
-    financasHistorico: [
-      ...career.financasHistorico,
-      {
-        id: `tx-prize-${previousYear}-${Date.now()}`,
-        data: nextSeasonState.dataAtual,
-        descricao: `Premiação final Série ${summary.userDivision} ${previousYear} (${summary.userStanding.posicao}º lugar)`,
-        categoria: 'PREMIACAO',
-        valor: summary.prizeMoney,
-      },
-    ],
+    patrocinioAtivo:
+      activeSponsor && sponsorBonusEarned > 0
+        ? {
+            ...activeSponsor,
+            totalRecebidoBRL: activeSponsor.totalRecebidoBRL + sponsorBonusEarned,
+          }
+        : activeSponsor,
+    financasHistorico: [...career.financasHistorico, ...rolloverTransactions],
     historicoTemporadas: [...(career.historicoTemporadas ?? []), historyEntry],
   };
 

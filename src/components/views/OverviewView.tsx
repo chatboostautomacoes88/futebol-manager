@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  Briefcase,
   Building2,
   Calendar,
   CalendarClock,
@@ -76,7 +78,27 @@ export function OverviewView({
     () => new Map(career.jogadores.map((p) => [p.id, p])),
     [career.jogadores]
   );
-  const recentNews = useMemo(() => (career.noticias ?? []).slice(0, 4), [career.noticias]);
+  const recentNews = useMemo(() => (career.noticias ?? []).slice(0, 5), [career.noticias]);
+
+  const activeSponsor = career.patrocinioAtivo ?? null;
+  const sponsorExpired = !activeSponsor || career.temporada.ano > activeSponsor.anoFim;
+  const pendingTransferRequestsCount = useMemo(
+    () =>
+      (career.pedidosTransferencia ?? []).filter(
+        (r) =>
+          r.status === 'PENDENTE' &&
+          career.jogadores.some((p) => p.id === r.playerId && p.clubId === userClub.id)
+      ).length,
+    [career.pedidosTransferencia, career.jogadores, userClub.id]
+  );
+  const betterSponsorOffer = useMemo(() => {
+    const offers = career.ofertasPatrocinio ?? [];
+    if (offers.length === 0) return null;
+    const best = [...offers].sort((a, b) => b.valorAnualBRL - a.valorAnualBRL)[0];
+    if (!best) return null;
+    if (!activeSponsor || sponsorExpired) return best;
+    return best.valorAnualBRL > activeSponsor.valorAnualBRL ? best : null;
+  }, [career.ofertasPatrocinio, activeSponsor, sponsorExpired]);
 
   const summary = useMemo(
     () => computeClubSquadSummary(userClub, userPlayers),
@@ -185,6 +207,19 @@ export function OverviewView({
                 <Shield className="w-3.5 h-3.5 text-slate-500" />
                 Meta: {userClub.expectativaDiretoria}
               </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('finances')}
+                className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer"
+              >
+                <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                {activeSponsor && !sponsorExpired
+                  ? `Patrocínio: ${activeSponsor.empresa} (${formatCurrencyBRL(
+                      activeSponsor.valorAnualBRL,
+                      true
+                    )}/ano)`
+                  : 'Assinar Patrocínio Master'}
+              </button>
             </div>
           </div>
         </div>
@@ -254,6 +289,60 @@ export function OverviewView({
           </div>
         </div>
       </section>
+
+      {/* Actionable Alerts (Transfer Requests & Better Sponsor Offers) */}
+      {(pendingTransferRequestsCount > 0 || betterSponsorOffer) && (
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {pendingTransferRequestsCount > 0 && (
+            <div className="bg-[#121824] border border-rose-500/35 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-rose-200 truncate">
+                    {pendingTransferRequestsCount === 1
+                      ? '1 jogador insatisfeito pediu transferência'
+                      : `${pendingTransferRequestsCount} jogadores insatisfeitos pediram transferência`}
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    Avalie colocar na lista ou tentar uma renovação de contrato.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('market')}
+                className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Ver Mercado
+              </button>
+            </div>
+          )}
+
+          {betterSponsorOffer && (
+            <div className="bg-[#121824] border border-emerald-500/35 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Briefcase className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-emerald-200 truncate">
+                    Proposta melhor: {betterSponsorOffer.empresa} (
+                    {formatCurrencyBRL(betterSponsorOffer.valorAnualBRL, true)}/ano)
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    {betterSponsorOffer.setorLabel} · Avalie troca ou renovação em Finanças.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('finances')}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Ver Finanças
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Main 12-Col Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -633,12 +722,12 @@ export function OverviewView({
                         <div className="flex items-center justify-between gap-2 text-[10px]">
                           <span
                             className={`font-mono font-bold uppercase ${
-                              item.tipo === 'CONTRATACAO'
+                              item.tipo === 'CONTRATACAO' || item.tipo === 'PATROCINIO'
                                 ? 'text-emerald-400'
-                                : item.tipo === 'PROPOSTA'
-                                  ? 'text-amber-300'
-                                  : item.tipo === 'VENDA'
-                                    ? 'text-amber-400'
+                                : item.tipo === 'PROPOSTA' || item.tipo === 'VENDA'
+                                  ? 'text-amber-400'
+                                  : item.tipo === 'INSATISFACAO'
+                                    ? 'text-rose-400'
                                     : 'text-sky-400'
                             }`}
                           >
@@ -648,7 +737,13 @@ export function OverviewView({
                                 ? 'Proposta Recebida'
                                 : item.tipo === 'VENDA'
                                   ? 'Venda Concluída'
-                                  : 'Clube'}
+                                  : item.tipo === 'PATROCINIO'
+                                    ? 'Patrocínio Master'
+                                    : item.tipo === 'RENOVACAO'
+                                      ? 'Renovação Oficial'
+                                      : item.tipo === 'INSATISFACAO'
+                                        ? 'Alerta no Elenco'
+                                        : 'Clube'}
                           </span>
                           <span className="font-mono text-slate-500">
                             {formatDateShortBR(item.data)}

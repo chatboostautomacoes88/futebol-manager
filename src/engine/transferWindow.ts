@@ -1,5 +1,6 @@
 import { CareerSave, Club, IncomingTransferOffer, NewsItem, Player } from '../types';
 import { formatCurrencyBRL } from './formatters';
+import { processSponsorshipTick } from './sponsorshipEngine';
 import { FREE_AGENT_CLUB_ID } from './squadGenerator';
 
 export interface TransferWindowStatus {
@@ -181,8 +182,111 @@ export function createIncomingOffersForListedPlayer(
 }
 
 /**
- * Atualiza expiração de propostas e gera novos interesses de clubes brasileiros
- * para atletas do usuário que estejam listados no mercado.
+ * Avalia se algum atleta insatisfeito do clube do usuário decide pedir oficialmente
+ * para ser colocado na lista de transferências.
+ */
+function processUnhappyPlayersTick(career: CareerSave, currentDate: string): CareerSave {
+  const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario);
+  if (!userClub) return career;
+
+  const userPlayers = career.jogadores.filter((p) => p.clubId === userClub.id);
+  const existingRequests = career.pedidosTransferencia ?? [];
+  const pendingReqPlayerIds = new Set(
+    existingRequests.filter((r) => r.status === 'PENDENTE').map((r) => r.playerId)
+  );
+
+  // Evita acumular mais de 3 pedidos pendentes ao mesmo tempo
+  if (pendingReqPlayerIds.size >= 3) return career;
+
+  const starterIds = new Set(userClub.tatica.titularesIds);
+  const starterPlayers = userPlayers.filter((p) => starterIds.has(p.id));
+  const avgStarterOvr =
+    starterPlayers.length > 0
+      ? starterPlayers.reduce((sum, p) => sum + p.overall, 0) / starterPlayers.length
+      : 72;
+
+  const candidates: Array<{ player: Player; motivo: string; chance: number }> = [];
+
+  for (const player of userPlayers) {
+    if (player.listadoTransferencia || player.pediuTransferencia || pendingReqPlayerIds.has(player.id)) {
+      continue;
+    }
+
+    const moral = player.atributos.moral;
+    const isImportantOutOfXI =
+      !starterIds.has(player.id) &&
+      (player.overall >= avgStarterOvr - 2 ||
+        player.papelElenco === 'ESTRELA' ||
+        player.papelElenco === 'TITULAR');
+    const isContractExpiring = player.contratoAteAno <= career.temporada.ano;
+
+    if (moral <= 54) {
+      candidates.push({
+        player,
+        motivo: `Insatisfeito com o momento no clube (moral em ${moral}%) e deseja novos ares.`,
+        chance: 0.45,
+      });
+    } else if (isImportantOutOfXI && moral <= 65) {
+      candidates.push({
+        player,
+        motivo: 'Insatisfeito por perder espaço no time titular e pede para ser negociado.',
+        chance: 0.28,
+      });
+    } else if (isContractExpiring && moral <= 66) {
+      candidates.push({
+        player,
+        motivo: `Contrato termina em ${player.contratoAteAno} sem renovação; atleta pede liberação no mercado.`,
+        chance: 0.25,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return career;
+
+  // Escolhe no máximo 1 atleta por avanço de data/rodada
+  candidates.sort((a, b) => a.player.atributos.moral - b.player.atributos.moral);
+  const picked = candidates[0];
+  if (Math.random() > picked.chance) return career;
+
+  const reqId = `treq-${Date.now()}-${picked.player.id.slice(-6)}`;
+  const newRequest = {
+    id: reqId,
+    playerId: picked.player.id,
+    data: currentDate,
+    motivo: picked.motivo,
+    status: 'PENDENTE' as const,
+  };
+
+  const newsItem: NewsItem = {
+    id: `news-treq-${reqId}`,
+    data: currentDate,
+    titulo: `${picked.player.nome} pede para ser colocado na lista de transferências`,
+    resumo: `${picked.motivo} Acesse o Mercado para atender o pedido, recusar ou tentar uma renovação de contrato.`,
+    tipo: 'INSATISFACAO',
+    playerId: picked.player.id,
+    clubId: userClub.id,
+  };
+
+  return {
+    ...career,
+    jogadores: career.jogadores.map((p) =>
+      p.id === picked.player.id
+        ? {
+            ...p,
+            pediuTransferencia: true,
+            motivoInsatisfacao: picked.motivo,
+          }
+        : p
+    ),
+    pedidosTransferencia: [newRequest, ...existingRequests].slice(0, 30),
+    noticias: [newsItem, ...(career.noticias ?? [])].slice(0, 40),
+  };
+}
+
+/**
+ * Atualiza expiração de propostas, gera novos interesses de clubes brasileiros
+ * para atletas do usuário listados, detecta insatisfação/pedidos de transferência
+ * e processa o ciclo mensal/ofertas do patrocinador master.
  */
 export function processMarketInterestTick(career: CareerSave, currentDate: string): CareerSave {
   const existing = career.propostasRecebidas ?? [];
@@ -234,21 +338,22 @@ export function processMarketInterestTick(career: CareerSave, currentDate: strin
 
   const nextWindowOpen = getTransferWindowStatus(currentDate).isInternationalOpen;
 
-  if (
+  let nextCareer: CareerSave =
     newOffers.length === 0 &&
     validExisting.length === existing.length &&
     career.temporada.janelaTransferenciasAberta === nextWindowOpen
-  ) {
-    return career;
-  }
+      ? career
+      : {
+          ...career,
+          temporada: {
+            ...career.temporada,
+            janelaTransferenciasAberta: nextWindowOpen,
+          },
+          propostasRecebidas: [...newOffers, ...validExisting].slice(0, 40),
+          noticias: [...newNews, ...(career.noticias ?? [])].slice(0, 40),
+        };
 
-  return {
-    ...career,
-    temporada: {
-      ...career.temporada,
-      janelaTransferenciasAberta: nextWindowOpen,
-    },
-    propostasRecebidas: [...newOffers, ...validExisting].slice(0, 40),
-    noticias: [...newNews, ...(career.noticias ?? [])].slice(0, 35),
-  };
+  nextCareer = processUnhappyPlayersTick(nextCareer, currentDate);
+  nextCareer = processSponsorshipTick(nextCareer, currentDate);
+  return nextCareer;
 }

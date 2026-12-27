@@ -137,6 +137,17 @@ export function parseCareerJson(rawJson: string): CareerSave {
       ? candidate.historicoTemporadas
       : [],
     noticias: Array.isArray(candidate.noticias) ? candidate.noticias : [],
+    dificuldade: candidate.dificuldade === 'DIFICIL' ? 'DIFICIL' : 'FACIL',
+    propostasRecebidas: Array.isArray(candidate.propostasRecebidas)
+      ? candidate.propostasRecebidas
+      : [],
+    patrocinioAtivo: candidate.patrocinioAtivo ?? null,
+    ofertasPatrocinio: Array.isArray(candidate.ofertasPatrocinio)
+      ? candidate.ofertasPatrocinio
+      : [],
+    pedidosTransferencia: Array.isArray(candidate.pedidosTransferencia)
+      ? candidate.pedidosTransferencia
+      : [],
   };
 }
 
