@@ -31,6 +31,25 @@ import {
   simulateFullMatch,
 } from './matchEngine';
 import { processMarketInterestTick } from './transferWindow';
+import {
+  calculateBrasileiraoSeasonPrize,
+  computeAwayMatchTravelCost,
+  inferCompetitionCategoryFromId,
+  processMonthlyFinancesTick,
+  syncClubFinancialHealth,
+} from './financeEngine';
+import {
+  applyMatchToPlayerStats,
+  buildEffectiveCompetitionStatsIndex,
+  computeScopedLeaders,
+} from './competitionStats';
+import {
+  applyCompetitionSuspension,
+  computeRealisticMorale,
+  computeRestDayEnergyGain,
+  generateInjuryDetails,
+  serveCompetitionSuspension,
+} from './playerCondition';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(v)));
@@ -142,39 +161,67 @@ function simulateBackgroundFixtures(
     };
   });
 
-  const clubsThatPlayed = new Set<string>();
-  const revenueByClub = new Map<string, number>();
+  const clubMatchInfo = new Map<
+    string,
+    { competitionId: string; matchDate: string; result: 'WIN' | 'DRAW' | 'LOSS' }
+  >();
+  const cashDeltaByClub = new Map<string, number>();
+  const compById = new Map(career.temporada.competicoes.map((comp) => [comp.id, comp]));
+  const clubById = new Map(career.clubes.map((c) => [c.id, c]));
   const playerDeltas = new Map<
     string,
     {
+      competitionId: string;
+      matchDate: string;
+      minutes: number;
       energy: number;
-      moraleDelta: number;
       gols: number;
       assistencias: number;
       amarelos: number;
       vermelhos: number;
       rating: number;
-      injuryRounds: number;
+      rawInjury?: 'LEVE' | 'GRAVE';
       suspendedRounds: number;
     }
   >();
 
   for (const res of resultsByFixtureId.values()) {
-    clubsThatPlayed.add(res.home.clubId);
-    clubsThatPlayed.add(res.away.clubId);
-    revenueByClub.set(res.home.clubId, (revenueByClub.get(res.home.clubId) ?? 0) + res.renda);
+    clubMatchInfo.set(res.home.clubId, {
+      competitionId: res.competitionId,
+      matchDate: res.data,
+      result: res.homeGols > res.awayGols ? 'WIN' : res.homeGols < res.awayGols ? 'LOSS' : 'DRAW',
+    });
+    clubMatchInfo.set(res.away.clubId, {
+      competitionId: res.competitionId,
+      matchDate: res.data,
+      result: res.awayGols > res.homeGols ? 'WIN' : res.awayGols < res.homeGols ? 'LOSS' : 'DRAW',
+    });
+    cashDeltaByClub.set(res.home.clubId, (cashDeltaByClub.get(res.home.clubId) ?? 0) + res.renda);
 
-    const processSide = (
-      team: LiveMatchState['home'],
-      teamGols: number,
-      oppGols: number
-    ) => {
-      const baseMorale = teamGols > oppGols ? 4 : teamGols < oppGols ? -4 : 1;
+    const awayClubObj = clubById.get(res.away.clubId);
+    const homeClubObj = clubById.get(res.home.clubId);
+    if (awayClubObj) {
+      const comp = compById.get(res.competitionId);
+      const travelCost = computeAwayMatchTravelCost(
+        awayClubObj,
+        homeClubObj ?? { estado: '', pais: 'Exterior' },
+        comp ?? { categoria: inferCompetitionCategoryFromId(res.competitionId), nomeCurto: '' }
+      );
+      if (travelCost > 0) {
+        cashDeltaByClub.set(
+          res.away.clubId,
+          (cashDeltaByClub.get(res.away.clubId) ?? 0) - travelCost
+        );
+      }
+    }
+
+    const processSide = (team: LiveMatchState['home']) => {
       const participated = Array.from(
         new Set([...team.onPitchIds, ...team.subbedOutIds, ...team.sentOffIds])
       );
       for (const pid of participated) {
-        if ((res.minutesPlayed[pid] ?? 0) <= 0) continue;
+        const mins = res.minutesPlayed[pid] ?? 0;
+        if (mins <= 0) continue;
         const gols = res.eventos.filter(
           (e) => (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI') && e.playerId === pid
         ).length;
@@ -184,109 +231,180 @@ function simulateBackgroundFixtures(
         const amarelos = team.yellowCards[pid] ?? 0;
         const vermelhos = team.sentOffIds.includes(pid) ? 1 : 0;
         const isDirectRed = (team.directRedSentOffIds ?? []).includes(pid);
-        const inj = team.injuredIds[pid];
-        const injuryRounds =
-          inj === 'GRAVE'
-            ? 4 + Math.floor(Math.random() * 5)
-            : inj === 'LEVE'
-              ? 1 + Math.floor(Math.random() * 2)
-              : 0;
+        const rawInjury = team.injuredIds[pid];
         const rating = res.ratings[pid] ?? 6.3;
 
         playerDeltas.set(pid, {
+          competitionId: res.competitionId,
+          matchDate: res.data,
+          minutes: mins,
           energy: clamp(Math.round(res.liveEnergy[pid] ?? 75), 15, 100),
-          moraleDelta: baseMorale + gols * 3 + assistencias * 2 - vermelhos * 5,
           gols,
           assistencias,
           amarelos,
           vermelhos,
           rating,
-          injuryRounds,
+          rawInjury,
           suspendedRounds: isDirectRed ? 2 : vermelhos > 0 ? 1 : 0,
         });
       }
     };
 
-    processSide(res.home, res.homeGols, res.awayGols);
-    processSide(res.away, res.awayGols, res.homeGols);
+    processSide(res.home);
+    processSide(res.away);
   }
 
-  const idleClubRecovery = Math.max(6, Math.round(daysElapsed * 4.5));
-  const unusedRecovery = Math.max(26, Math.round(daysElapsed * 5.5));
+  const needsLegacyBackfill = career.jogadores.some(
+    (p) => p.estatisticas.jogos > 0 && !p.estatisticas.porCompeticao
+  );
+  const legacyCompStatsIndex = needsLegacyBackfill
+    ? buildEffectiveCompetitionStatsIndex(career).byPlayerId
+    : null;
+
+  const clubSquadMetrics = new Map<string, { avgStarterOvr: number; avgSquadSalary: number }>();
+  for (const club of career.clubes) {
+    const squad = career.jogadores.filter((p) => p.clubId === club.id);
+    if (squad.length === 0) continue;
+    const starterSet = new Set(club.tatica.titularesIds);
+    const starters = squad.filter((p) => starterSet.has(p.id));
+    const avgStarterOvr =
+      starters.length > 0
+        ? starters.reduce((s, p) => s + p.overall, 0) / starters.length
+        : squad.reduce((s, p) => s + p.overall, 0) / squad.length;
+    const avgSquadSalary = squad.reduce((s, p) => s + p.salarioMensal, 0) / squad.length;
+    clubSquadMetrics.set(club.id, { avgStarterOvr, avgSquadSalary });
+  }
 
   const updatedPlayers = career.jogadores.map((p) => {
-    if (!clubsThatPlayed.has(p.clubId)) {
-      // Recuperação de energia proporcional aos dias de descanso até o próximo jogo
+    const clubMatch = clubMatchInfo.get(p.clubId);
+    if (!clubMatch) {
+      if (p.atributos.energia >= 100) return p;
+      const idleGain = computeRestDayEnergyGain(p, Math.max(1, daysElapsed));
       return {
         ...p,
         atributos: {
           ...p.atributos,
-          energia: clamp(p.atributos.energia + idleClubRecovery, 20, 100),
+          energia: clamp(p.atributos.energia + idleGain, 15, 100),
         },
       };
     }
+
+    const clubObj = clubById.get(p.clubId);
+    const metrics = clubSquadMetrics.get(p.clubId) ?? { avgStarterOvr: 72, avgSquadSalary: 100_000 };
+    const moraleCtx = {
+      club: clubObj ?? career.clubes[0],
+      avgStarterOvr: metrics.avgStarterOvr,
+      avgSquadSalary: metrics.avgSquadSalary,
+      seasonYear: career.temporada.ano,
+      teamResult: clubMatch.result,
+    };
 
     const delta = playerDeltas.get(p.id);
     if (!delta) {
+      const nextInjuryRounds = Math.max(0, p.lesionadoRodadas - 1);
+      const servedSusp = serveCompetitionSuspension(p, clubMatch.competitionId);
+      const unusedGain = Math.max(12, computeRestDayEnergyGain(p, Math.max(2, daysElapsed + 1)));
+      const nextMorale = computeRealisticMorale(p, moraleCtx, {
+        played: false,
+        minutes: 0,
+        gols: 0,
+        assistencias: 0,
+        vermelhos: 0,
+        rating: 6.3,
+        injuredThisMatch: false,
+      });
+
       return {
         ...p,
-        lesionadoRodadas: Math.max(0, p.lesionadoRodadas - 1),
-        suspensoRodadas: Math.max(0, p.suspensoRodadas - 1),
+        lesionadoRodadas: nextInjuryRounds,
+        lesaoGravidade: nextInjuryRounds > 0 ? p.lesaoGravidade : undefined,
+        lesaoDescricao: nextInjuryRounds > 0 ? p.lesaoDescricao : undefined,
+        lesaoRetornoData: nextInjuryRounds > 0 ? p.lesaoRetornoData : undefined,
+        suspensoRodadas: servedSusp.suspensoRodadas,
+        suspensoPorCompeticao: servedSusp.suspensoPorCompeticao,
         atributos: {
           ...p.atributos,
-          energia: clamp(p.atributos.energia + unusedRecovery, 20, 100),
+          energia: clamp(p.atributos.energia + unusedGain, 15, 100),
+          moral: nextMorale,
         },
       };
     }
 
-    const prevJ = p.estatisticas.jogos;
-    const nextJ = prevJ + 1;
-    const nextNota =
-      Math.round(((p.estatisticas.notaMedia * prevJ + delta.rating) / nextJ) * 100) / 100;
-    const prevY = p.estatisticas.cartoesAmarelos;
-    const prevAccum = p.estatisticas.amarelosAcumulados ?? (prevY % 3);
-    const nextY = prevY + delta.amarelos;
-    let nextAccum = prevAccum;
-    let yellowSusp = 0;
+    const { estatisticas, yellowSuspension } = applyMatchToPlayerStats(
+      p.estatisticas,
+      delta.competitionId,
+      {
+        gols: delta.gols,
+        assistencias: delta.assistencias,
+        amarelos: delta.amarelos,
+        vermelhos: delta.vermelhos,
+        rating: delta.rating,
+      },
+      legacyCompStatsIndex?.get(p.id)
+    );
 
-    if (delta.amarelos === 1 && delta.vermelhos === 0) {
-      const candidateAccum = prevAccum + 1;
-      if (candidateAccum >= 3) {
-        yellowSusp = 1;
-        nextAccum = 0;
-      } else {
-        nextAccum = candidateAccum;
+    let nextInjuryRounds = p.lesionadoRodadas;
+    let nextInjurySeverity = p.lesaoGravidade;
+    let nextInjuryDesc = p.lesaoDescricao;
+    let nextInjuryReturn = p.lesaoRetornoData;
+
+    if (delta.rawInjury) {
+      const details = generateInjuryDetails(
+        delta.rawInjury,
+        p,
+        delta.energy,
+        delta.matchDate
+      );
+      if (details.rodadas >= nextInjuryRounds) {
+        nextInjuryRounds = details.rodadas;
+        nextInjurySeverity = details.gravidade;
+        nextInjuryDesc = details.descricao;
+        nextInjuryReturn = details.retornoData;
       }
     }
 
+    const newBanRounds = Math.max(delta.suspendedRounds, yellowSuspension);
+    const nextSusp = applyCompetitionSuspension(p, delta.competitionId, newBanRounds);
+    const nextMorale = computeRealisticMorale(p, moraleCtx, {
+      played: true,
+      minutes: delta.minutes,
+      gols: delta.gols,
+      assistencias: delta.assistencias,
+      vermelhos: delta.vermelhos,
+      rating: delta.rating,
+      injuredThisMatch: Boolean(delta.rawInjury),
+    });
+
     return {
       ...p,
-      lesionadoRodadas: Math.max(p.lesionadoRodadas, delta.injuryRounds),
-      suspensoRodadas: Math.max(delta.suspendedRounds, yellowSusp),
+      lesionadoRodadas: nextInjuryRounds,
+      lesaoGravidade: nextInjuryRounds > 0 ? nextInjurySeverity : undefined,
+      lesaoDescricao: nextInjuryRounds > 0 ? nextInjuryDesc : undefined,
+      lesaoRetornoData: nextInjuryRounds > 0 ? nextInjuryReturn : undefined,
+      suspensoRodadas: nextSusp.suspensoRodadas,
+      suspensoPorCompeticao: nextSusp.suspensoPorCompeticao,
       atributos: {
         ...p.atributos,
-        energia: clamp(delta.energy + 4, 20, 100),
-        moral: clamp(p.atributos.moral + delta.moraleDelta, 15, 100),
+        energia: clamp(delta.energy + 2, 15, 100),
+        moral: nextMorale,
       },
-      estatisticas: {
-        jogos: nextJ,
-        gols: p.estatisticas.gols + delta.gols,
-        assistencias: p.estatisticas.assistencias + delta.assistencias,
-        cartoesAmarelos: nextY,
-        cartoesVermelhos: p.estatisticas.cartoesVermelhos + delta.vermelhos,
-        notaMedia: nextNota,
-        amarelosAcumulados: nextAccum,
-      },
+      estatisticas,
     };
   });
 
   const updatedClubs = career.clubes.map((c) => {
-    const inc = revenueByClub.get(c.id) ?? 0;
+    const delta = cashDeltaByClub.get(c.id) ?? 0;
+    if (c.id === career.clubIdUsuario) {
+      return {
+        ...c,
+        orcamentoAtual: delta !== 0 ? c.orcamentoAtual + delta : c.orcamentoAtual,
+      };
+    }
     const squad = updatedPlayers.filter((p) => p.clubId === c.id);
     const { tactics } = autoReplaceUnavailableStarters(c, squad);
     return {
       ...c,
-      orcamentoAtual: inc > 0 ? c.orcamentoAtual + inc : c.orcamentoAtual,
+      orcamentoAtual: delta !== 0 ? c.orcamentoAtual + delta : c.orcamentoAtual,
       tatica: tactics,
     };
   });
@@ -493,14 +611,17 @@ export function advanceDateOrRound(
           ? earlierUserMatch.data
           : working.temporada.dataAtual;
       const restDays = diffDaysISO(working.temporada.dataAtual, nextDate);
-      const restedCareer: CareerSave = {
-        ...working,
-        jogadores: recoverPlayersForRestDays(working.jogadores, restDays),
-        temporada: {
-          ...working.temporada,
-          dataAtual: nextDate,
+      const restedCareer: CareerSave = processMarketInterestTick(
+        {
+          ...working,
+          jogadores: recoverPlayersForRestDays(working.jogadores, restDays),
+          temporada: {
+            ...working.temporada,
+            dataAtual: nextDate,
+          },
         },
-      };
+        nextDate
+      );
       return {
         career: restedCareer,
         simulatedBackgroundMatches: totalBg,
@@ -513,14 +634,17 @@ export function advanceDateOrRound(
   const finalDate =
     targetDate > working.temporada.dataAtual ? targetDate : working.temporada.dataAtual;
   const finalRestDays = diffDaysISO(working.temporada.dataAtual, finalDate);
-  working = {
-    ...working,
-    jogadores: recoverPlayersForRestDays(working.jogadores, finalRestDays),
-    temporada: {
-      ...working.temporada,
-      dataAtual: finalDate,
+  working = processMarketInterestTick(
+    {
+      ...working,
+      jogadores: recoverPlayersForRestDays(working.jogadores, finalRestDays),
+      temporada: {
+        ...working.temporada,
+        dataAtual: finalDate,
+      },
     },
-  };
+    finalDate
+  );
 
   return {
     career: working,
@@ -562,18 +686,7 @@ export interface SeasonSummaryData {
 }
 
 function calculateSeasonPrize(divisao: Division, posicao: number): number {
-  if (divisao === 'A') {
-    if (posicao === 1) return 48000000;
-    if (posicao <= 4) return 34000000 - (posicao - 2) * 3000000;
-    if (posicao <= 6) return 24000000;
-    if (posicao <= 12) return 18000000 - (posicao - 7) * 800000;
-    if (posicao <= 16) return 12000000;
-    return 8000000;
-  }
-  if (posicao === 1) return 14000000;
-  if (posicao <= 4) return 10000000;
-  if (posicao <= 12) return 6000000;
-  return 3500000;
+  return calculateBrasileiraoSeasonPrize(divisao, posicao);
 }
 
 /**
@@ -590,25 +703,21 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
 
   const clubMap = new Map(career.clubes.map((c) => [c.id, c]));
 
-  const findTopScorer = (clubIds: string[]): TopScorerSummary | null => {
-    const idSet = new Set(clubIds);
-    const best = career.jogadores
-      .filter((p) => idSet.has(p.clubId))
-      .sort(
-        (a, b) =>
-          b.estatisticas.gols - a.estatisticas.gols ||
-          b.estatisticas.assistencias - a.estatisticas.assistencias ||
-          b.overall - a.overall
-      )[0];
-    if (!best) return null;
-    const club = clubMap.get(best.clubId);
+  const findTopScorer = (compId: string, clubIds: string[]): TopScorerSummary | null => {
+    const leaders = computeScopedLeaders(career, compId, {
+      clubIdsFilter: new Set(clubIds),
+      scorersLimit: 1,
+    });
+    const bestRow = leaders.topScorers[0];
+    if (!bestRow) return null;
+    const club = clubMap.get(bestRow.player.clubId);
     if (!club) return null;
     return {
-      playerId: best.id,
-      playerNome: best.nome,
+      playerId: bestRow.player.id,
+      playerNome: bestRow.player.nome,
       club,
-      gols: best.estatisticas.gols,
-      jogos: best.estatisticas.jogos,
+      gols: bestRow.stats.gols,
+      jogos: bestRow.stats.jogos,
     };
   };
 
@@ -675,8 +784,8 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
             : null,
         }
       : null,
-    artilheiroSerieA: findTopScorer(compA.clubIds),
-    artilheiroSerieB: findTopScorer(compB.clubIds),
+    artilheiroSerieA: findTopScorer(compA.id, compA.clubIds),
+    artilheiroSerieB: findTopScorer(compB.id, compB.clubIds),
     rebaixadosSerieA,
     promovidosSerieB,
     userClub,
@@ -779,11 +888,16 @@ export function executeSeasonRollover(
   const previousYear = career.temporada.ano;
   const nextYear = previousYear + 1;
 
+  // Fecha dezembro (e eventuais meses restantes do ano encerrado) antes de iniciar a nova temporada
+  const settledCareer = processMonthlyFinancesTick(career, `${previousYear}-12-31`, {
+    forceCloseMonthKey: `${previousYear}-12`,
+  });
+
   const relegatedIds = new Set(summary.rebaixadosSerieA.map((r) => r.club.id));
   const promotedIds = new Set(summary.promovidosSerieB.map((p) => p.club.id));
 
   // 1. Atualiza divisões, expectativas, reputação leve e premiação
-  const clubsWithNewDivisions: Club[] = career.clubes.map((c) => {
+  const clubsWithNewDivisions: Club[] = settledCareer.clubes.map((c) => {
     let nextDiv = c.divisao;
     let nextExp = c.expectativaDiretoria;
     let nextRep = c.reputacao;
@@ -921,7 +1035,11 @@ export function executeSeasonRollover(
             ? nextYear + 2
             : player.contratoAteAno,
       lesionadoRodadas: 0,
+      lesaoGravidade: undefined,
+      lesaoDescricao: undefined,
+      lesaoRetornoData: undefined,
       suspensoRodadas: 0,
+      suspensoPorCompeticao: undefined,
       estatisticas: {
         jogos: 0,
         gols: 0,
@@ -929,6 +1047,8 @@ export function executeSeasonRollover(
         cartoesAmarelos: 0,
         cartoesVermelhos: 0,
         notaMedia: 0,
+        amarelosAcumulados: 0,
+        porCompeticao: {},
       },
     });
   }
@@ -1088,8 +1208,15 @@ export function executeSeasonRollover(
       : []),
   ];
 
+  const rolloverUserClub = finalClubs.find((c) => c.id === settledCareer.clubIdUsuario);
+  const nextFinancialState = syncClubFinancialHealth(
+    rolloverUserClub?.orcamentoAtual ?? 0,
+    settledCareer.financasEstado,
+    nextSeasonState.dataAtual
+  );
+
   const nextCareer: CareerSave = {
-    ...career,
+    ...settledCareer,
     atualizadoEm: new Date().toISOString(),
     clubes: finalClubs,
     jogadores: survivingPlayers,
@@ -1101,8 +1228,9 @@ export function executeSeasonRollover(
             totalRecebidoBRL: activeSponsor.totalRecebidoBRL + sponsorBonusEarned,
           }
         : activeSponsor,
-    financasHistorico: [...career.financasHistorico, ...rolloverTransactions],
-    historicoTemporadas: [...(career.historicoTemporadas ?? []), historyEntry],
+    financasEstado: nextFinancialState,
+    financasHistorico: [...settledCareer.financasHistorico, ...rolloverTransactions],
+    historicoTemporadas: [...(settledCareer.historicoTemporadas ?? []), historyEntry],
   };
 
   return {

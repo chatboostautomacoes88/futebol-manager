@@ -30,6 +30,7 @@ import {
 } from '../../engine/formatters';
 import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/imageResolver';
 import { buildAllClubsMap } from '../../engine/clubResolver';
+import { syncClubFinancialHealth } from '../../engine/financeEngine';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge } from '../CompetitionBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
@@ -303,7 +304,11 @@ export function OverviewView({
           <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
             Caixa Disponível
           </div>
-          <div className="font-mono text-lg sm:text-2xl font-bold text-emerald-400 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
+          <div
+            className={`font-mono text-lg sm:text-2xl font-bold mt-1.5 tabular-nums tracking-tight whitespace-nowrap ${
+              userClub.orcamentoAtual < 0 ? 'text-rose-400' : 'text-emerald-400'
+            }`}
+          >
             {formatCurrencyBRL(userClub.orcamentoAtual, true)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
@@ -325,59 +330,95 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* Actionable Alerts (Transfer Requests & Better Sponsor Offers) */}
-      {(pendingTransferRequestsCount > 0 || betterSponsorOffer) && (
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {pendingTransferRequestsCount > 0 && (
-            <div className="bg-[#121824] border border-rose-500/35 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-rose-200 truncate">
-                    {pendingTransferRequestsCount === 1
-                      ? '1 jogador pediu transferência'
-                      : `${pendingTransferRequestsCount} jogadores pediram transferência`}
-                  </div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    Avalie listar ou negociar renovação.
+      {/* Actionable Alerts (Financial Crisis, Transfer Requests & Better Sponsor Offers) */}
+      {(() => {
+        const finHealth = syncClubFinancialHealth(
+          userClub.orcamentoAtual,
+          career.financasEstado,
+          career.temporada.dataAtual
+        );
+        const hasFinancialAlert = finHealth.nivelCrise !== 'SAUDAVEL';
+        if (!hasFinancialAlert && pendingTransferRequestsCount === 0 && !betterSponsorOffer) {
+          return null;
+        }
+        return (
+          <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {hasFinancialAlert && (
+              <div className="bg-rose-950/30 border border-rose-500/45 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 md:col-span-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-rose-200 truncate">
+                      {finHealth.nivelCrise === 'RISCO_DEMISSAO'
+                        ? `Risco de demissão (${finHealth.riscoDemissaoFinanceira}%) — ${finHealth.mesesCaixaNegativoConsecutivos} meses no vermelho`
+                        : 'Caixa negativo — contratações bloqueadas pela diretoria'}
+                    </div>
+                    <div className="text-[11px] text-rose-200/75 truncate">
+                      Regularize o saldo vendendo atletas ou reduzindo a folha salarial.
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('finances')}
+                  className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Finanças
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('market')}
-                className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Mercado
-              </button>
-            </div>
-          )}
+            )}
 
-          {betterSponsorOffer && (
-            <div className="bg-[#121824] border border-emerald-500/35 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Briefcase className="w-4 h-4 text-emerald-400 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-emerald-200 truncate">
-                    Oferta: {betterSponsorOffer.empresa} (
-                    {formatCurrencyBRL(betterSponsorOffer.valorAnualBRL, true)}/ano)
-                  </div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    {betterSponsorOffer.setorLabel} · Confira em Finanças.
+            {pendingTransferRequestsCount > 0 && (
+              <div className="bg-[#121824] border border-rose-500/35 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-rose-200 truncate">
+                      {pendingTransferRequestsCount === 1
+                        ? '1 jogador pediu transferência'
+                        : `${pendingTransferRequestsCount} jogadores pediram transferência`}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      Avalie listar ou negociar renovação.
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('market')}
+                  className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Mercado
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('finances')}
-                className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Finanças
-              </button>
-            </div>
-          )}
-        </section>
-      )}
+            )}
+
+            {betterSponsorOffer && (
+              <div className="bg-[#121824] border border-emerald-500/35 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Briefcase className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-emerald-200 truncate">
+                      Oferta: {betterSponsorOffer.empresa} (
+                      {formatCurrencyBRL(betterSponsorOffer.valorAnualBRL, true)}/ano)
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {betterSponsorOffer.setorLabel} · Confira em Finanças.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('finances')}
+                  className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Finanças
+                </button>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Main 12-Col Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
@@ -788,9 +829,13 @@ export function OverviewView({
                             className={`font-mono font-bold uppercase ${
                               item.tipo === 'CONTRATACAO' || item.tipo === 'PATROCINIO'
                                 ? 'text-emerald-400'
-                                : item.tipo === 'PROPOSTA' || item.tipo === 'VENDA'
+                                : item.tipo === 'PROPOSTA' ||
+                                    item.tipo === 'VENDA' ||
+                                    item.tipo === 'SUSPENSAO'
                                   ? 'text-amber-400'
-                                  : item.tipo === 'INSATISFACAO'
+                                  : item.tipo === 'INSATISFACAO' ||
+                                      item.tipo === 'LESAO' ||
+                                      item.tipo === 'FINANCEIRO'
                                     ? 'text-rose-400'
                                     : 'text-sky-400'
                             }`}
@@ -805,9 +850,15 @@ export function OverviewView({
                                     ? 'Patrocínio Master'
                                     : item.tipo === 'RENOVACAO'
                                       ? 'Renovação Oficial'
-                                      : item.tipo === 'INSATISFACAO'
-                                        ? 'Alerta no Elenco'
-                                        : 'Clube'}
+                                      : item.tipo === 'LESAO'
+                                        ? 'Departamento Médico'
+                                        : item.tipo === 'SUSPENSAO'
+                                          ? 'Suspensão'
+                                          : item.tipo === 'FINANCEIRO'
+                                            ? 'Alerta Financeiro'
+                                            : item.tipo === 'INSATISFACAO'
+                                              ? 'Alerta no Elenco'
+                                              : 'Clube'}
                           </span>
                           <span className="font-mono text-slate-500">
                             {formatDateShortBR(item.data)}

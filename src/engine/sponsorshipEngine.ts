@@ -9,9 +9,10 @@ import {
   SponsorshipSector,
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
+import { getMonthKey, getNextMonthKey } from './financeEngine';
 
-export const MIN_SPONSOR_ANNUAL_BRL = 30_000_000;
-export const MAX_SPONSOR_ANNUAL_BRL = 300_000_000;
+export const MIN_SPONSOR_ANNUAL_BRL = 4_000_000;
+export const MAX_SPONSOR_ANNUAL_BRL = 150_000_000;
 
 interface SponsorBrandTemplate {
   empresa: string;
@@ -232,14 +233,18 @@ const SPONSOR_CATALOG: SponsorBrandTemplate[] = [
   },
 ];
 
-function roundMillion(value: number): number {
+function roundSponsorAnnual(value: number): number {
   const clamped = Math.max(MIN_SPONSOR_ANNUAL_BRL, Math.min(MAX_SPONSOR_ANNUAL_BRL, value));
-  return Math.round(clamped / 1_000_000) * 1_000_000;
+  if (clamped >= 20_000_000) return Math.round(clamped / 1_000_000) * 1_000_000;
+  if (clamped >= 10_000_000) return Math.round(clamped / 500_000) * 500_000;
+  return Math.round(clamped / 250_000) * 250_000;
 }
 
-function roundHalfMillion(value: number): number {
+function roundSponsorChunk(value: number): number {
   if (value <= 0) return 0;
-  return Math.max(500_000, Math.round(value / 500_000) * 500_000);
+  if (value >= 5_000_000) return Math.round(value / 500_000) * 500_000;
+  if (value >= 1_000_000) return Math.round(value / 100_000) * 100_000;
+  return Math.max(100_000, Math.round(value / 50_000) * 50_000);
 }
 
 function addDaysISO(dateISO: string, days: number): string {
@@ -261,26 +266,74 @@ function hashSeed(str: string): number {
 }
 
 /**
- * Calcula o valor base anual (R$ 30M a R$ 300M) de patrocínio master conforme reputação e divisão.
+ * Calcula multiplicador de desempenho esportivo (0.82 a 1.22) com base na campanha atual
+ * (posição na tabela da liga, aproveitamento e títulos recentes na carreira).
+ */
+export function computeClubSponsorPerformanceMultiplier(
+  career: CareerSave | undefined,
+  club: Pick<Club, 'id' | 'divisao'>
+): number {
+  if (!career) return 1.0;
+
+  let mult = 1.0;
+  const leagueComp = career.temporada.competicoes.find(
+    (c) => c.tipo === 'LEAGUE' && c.divisao === club.divisao
+  );
+  const table = leagueComp ? career.temporada.classificacoes[leagueComp.id] ?? [] : [];
+  const row = table.find((r) => r.clubId === club.id);
+
+  if (row && row.jogos >= 3) {
+    if (row.posicao === 1) mult += 0.11;
+    else if (row.posicao <= 4) mult += 0.07;
+    else if (row.posicao <= 6) mult += 0.03;
+    else if (row.posicao >= 17) mult -= 0.12;
+    else if (row.posicao >= 14) mult -= 0.05;
+
+    if (row.aproveitamento >= 68) mult += 0.04;
+    else if (row.aproveitamento <= 33) mult -= 0.04;
+  }
+
+  // Bônus por títulos conquistados na temporada atual ou última temporada
+  const wonCurrentTitle = career.temporada.competicoes.some((c) => c.campeaoClubId === club.id);
+  if (wonCurrentTitle) mult += 0.07;
+
+  const lastHistory = career.historicoTemporadas?.[career.historicoTemporadas.length - 1];
+  if (lastHistory) {
+    if (
+      lastHistory.campeaoLibertadoresId === club.id ||
+      lastHistory.campeaoSerieAId === club.id ||
+      lastHistory.campeaoCopaBrasilId === club.id
+    ) {
+      mult += 0.06;
+    }
+  }
+
+  return Math.max(0.82, Math.min(1.22, mult));
+}
+
+/**
+ * Calcula o valor base anual (R$ 4M a R$ 150M) de patrocínio master conforme reputação, divisão e desempenho.
+ * Escala plausível do futebol brasileiro (2025/2026):
+ * - Série B (rep 60–73): ~R$ 5M a R$ 18M/ano
+ * - Série A menor/médio (rep 70–82): ~R$ 18M a R$ 55M/ano
+ * - Grande Série A (rep 83–88): ~R$ 55M a R$ 88M/ano
+ * - Gigante Série A (rep 89–95): ~R$ 90M a R$ 125M/ano (até R$ 150M com campanha campeã)
  */
 export function computeClubBaseSponsorAnnualBRL(
   reputacao: number,
   divisao: 'A' | 'B',
-  difficulty: GameDifficulty = 'FACIL'
+  difficulty: GameDifficulty = 'FACIL',
+  performanceMultiplier = 1.0
 ): number {
-  // Normaliza reputação típica do jogo (55 a 95) para curva realista 0..1
-  const norm = Math.max(0, Math.min(1, (reputacao - 54) / 38));
-  // Curva quadrática suave: clubes médios ~60-120M, gigantes (rep 86-94) chegam a 230-290M+
-  const curve = Math.pow(norm, 1.48);
-  const divisionBoost = divisao === 'A' ? 1.0 : 0.78;
-  const diffFactor = difficulty === 'DIFICIL' ? 0.92 : 1.04;
+  const norm = Math.max(0, Math.min(1, (reputacao - 56) / 39));
+  const curve = Math.pow(norm, 1.95);
+  const divisionBoost = divisao === 'A' ? 1.0 : 0.58;
+  const diffFactor = difficulty === 'DIFICIL' ? 0.92 : 1.02;
 
   const raw =
-    (MIN_SPONSOR_ANNUAL_BRL + curve * (MAX_SPONSOR_ANNUAL_BRL - MIN_SPONSOR_ANNUAL_BRL) * 0.92) *
-    divisionBoost *
-    diffFactor;
+    (7_500_000 + curve * 114_000_000) * divisionBoost * diffFactor * performanceMultiplier;
 
-  return roundMillion(raw);
+  return roundSponsorAnnual(raw);
 }
 
 function buildSponsorOfferFromBrand(
@@ -289,9 +342,15 @@ function buildSponsorOfferFromBrand(
   perfil: SponsorOffer['perfilContrato'],
   difficulty: GameDifficulty,
   seedOffset: number,
-  currentDate?: string
+  currentDate?: string,
+  performanceMultiplier = 1.0
 ): SponsorOffer {
-  const baseAnnual = computeClubBaseSponsorAnnualBRL(club.reputacao, club.divisao, difficulty);
+  const baseAnnual = computeClubBaseSponsorAnnualBRL(
+    club.reputacao,
+    club.divisao,
+    difficulty,
+    performanceMultiplier
+  );
   const jitter = 0.94 + ((hashSeed(`${club.id}-${brand.empresa}-${seedOffset}`) % 13) / 100); // 0.94..1.06
 
   let duracaoAnos: 1 | 2 | 3 = 2;
@@ -302,36 +361,36 @@ function buildSponsorOfferFromBrand(
 
   if (perfil === 'CURTO_AGRESSIVO') {
     duracaoAnos = 1;
-    annualMult = 1.08;
-    luvasRatio = 0.05;
-    bonusRatio = 0.1;
+    annualMult = 1.06;
+    luvasRatio = 0.04;
+    bonusRatio = 0.09;
     penaltyRate = 0.22;
   } else if (perfil === 'EQUILIBRADO') {
     duracaoAnos = 2;
-    annualMult = 1.01;
-    luvasRatio = 0.08;
-    bonusRatio = 0.14;
+    annualMult = 1.0;
+    luvasRatio = 0.06;
+    bonusRatio = 0.12;
     penaltyRate = 0.27;
   } else if (perfil === 'LONGO_ESTAVEL') {
     duracaoAnos = 3;
-    annualMult = 0.96;
-    luvasRatio = 0.1;
-    bonusRatio = 0.18;
+    annualMult = 0.95;
+    luvasRatio = 0.07;
+    bonusRatio = 0.15;
     penaltyRate = 0.32;
   } else {
     // BONUS_PERFORMANCE
     duracaoAnos = 2;
     annualMult = 0.92;
-    luvasRatio = 0.14;
-    bonusRatio = 0.28;
+    luvasRatio = 0.08;
+    bonusRatio = 0.22;
     penaltyRate = 0.24;
   }
 
-  const valorAnualBRL = roundMillion(baseAnnual * brand.poderFinanceiro * annualMult * jitter);
+  const valorAnualBRL = roundSponsorAnnual(baseAnnual * brand.poderFinanceiro * annualMult * jitter);
   const valorMensalBRL = Math.round(valorAnualBRL / 12);
-  const luvasAssinaturaBRL = roundHalfMillion(valorAnualBRL * luvasRatio);
-  const bonusTituloBRL = roundHalfMillion(valorAnualBRL * bonusRatio);
-  const multaRescisoriaBRL = roundHalfMillion(valorAnualBRL * duracaoAnos * penaltyRate);
+  const luvasAssinaturaBRL = roundSponsorChunk(valorAnualBRL * luvasRatio);
+  const bonusTituloBRL = roundSponsorChunk(valorAnualBRL * bonusRatio);
+  const multaRescisoriaBRL = roundSponsorChunk(valorAnualBRL * duracaoAnos * penaltyRate);
 
   return {
     id: `spon-${club.id}-${brand.sigla.toLowerCase()}-${seedOffset}`,
@@ -427,7 +486,7 @@ export function calculateSponsorBreakFee(
   const totalMonths = Math.max(12, contract.duracaoAnos * 12);
   const remainingRatio = Math.min(1, remainingMonths / totalMonths);
   const rawFee = contract.multaRescisoriaBaseBRL * Math.max(0.25, remainingRatio);
-  return roundHalfMillion(rawFee);
+  return roundSponsorChunk(rawFee);
 }
 
 export function isSponsorContractExpired(
@@ -447,22 +506,29 @@ export function canRenewActiveSponsor(
 }
 
 /**
- * Monta uma proposta de renovação do patrocinador atual ajustada à reputação vigente do clube.
+ * Monta uma proposta de renovação do patrocinador atual ajustada à reputação e desempenho vigentes do clube.
  */
 export function buildActiveSponsorRenewalOffer(
   contract: ActiveSponsorContract,
   club: Club,
   currentDateISO: string,
-  difficulty: GameDifficulty = 'FACIL'
+  difficulty: GameDifficulty = 'FACIL',
+  career?: CareerSave
 ): SponsorOffer {
-  const marketBase = computeClubBaseSponsorAnnualBRL(club.reputacao, club.divisao, difficulty);
-  const targetAnnual = roundMillion(
-    Math.max(contract.valorAnualBRL * 1.07, (contract.valorAnualBRL + marketBase) * 0.54)
+  const perfMult = computeClubSponsorPerformanceMultiplier(career, club);
+  const marketBase = computeClubBaseSponsorAnnualBRL(
+    club.reputacao,
+    club.divisao,
+    difficulty,
+    perfMult
   );
+  // Evita perpetuar contratos legados inflados: converge gradualmente para o valor real de mercado/desempenho
+  const blended = marketBase * 0.65 + Math.min(contract.valorAnualBRL, marketBase * 1.15) * 0.35;
+  const targetAnnual = roundSponsorAnnual(blended * (perfMult >= 1.05 ? 1.05 : 1.0));
   const duracaoAnos: 1 | 2 | 3 = 2;
-  const luvasAssinaturaBRL = roundHalfMillion(targetAnnual * 0.08);
-  const bonusTituloBRL = roundHalfMillion(targetAnnual * 0.16);
-  const multaRescisoriaBRL = roundHalfMillion(targetAnnual * duracaoAnos * 0.25);
+  const luvasAssinaturaBRL = roundSponsorChunk(targetAnnual * 0.06);
+  const bonusTituloBRL = roundSponsorChunk(targetAnnual * 0.14);
+  const multaRescisoriaBRL = roundSponsorChunk(targetAnnual * duracaoAnos * 0.25);
 
   return {
     id: `spon-renew-${contract.sigla.toLowerCase()}-${Date.now()}`,
@@ -526,7 +592,8 @@ export function generateMarketSponsorOffers(
   existingOffers: SponsorOffer[],
   currentDateISO: string,
   difficulty: GameDifficulty = 'FACIL',
-  count = 3
+  count = 3,
+  career?: CareerSave
 ): SponsorOffer[] {
   const excludedNames = new Set<string>();
   if (activeContract) excludedNames.add(activeContract.empresa);
@@ -534,6 +601,9 @@ export function generateMarketSponsorOffers(
 
   const candidates = SPONSOR_CATALOG.filter((b) => !excludedNames.has(b.empresa));
   if (candidates.length === 0) return [];
+
+  const perfMult = computeClubSponsorPerformanceMultiplier(career, club);
+  const marketCap = computeClubBaseSponsorAnnualBRL(club.reputacao, club.divisao, difficulty, perfMult) * 1.24;
 
   // Embaralha com leve preferência por marcas de alto poder financeiro / reputação compatível
   const ranked = [...candidates]
@@ -562,15 +632,24 @@ export function generateMarketSponsorOffers(
       perfil,
       difficulty,
       Date.now() + idx * 31,
-      currentDateISO
+      currentDateISO,
+      perfMult
     );
 
-    // Se já existe um contrato ativo, dá chance real de aparecer proposta mais lucrativa (para justificar quebra)
-    if (activeContract && idx === 0 && activeContract.valorAnualBRL < MAX_SPONSOR_ANNUAL_BRL - 5_000_000) {
-      const boosted = roundMillion(
-        Math.max(
-          offer.valorAnualBRL,
-          activeContract.valorAnualBRL * (1.1 + Math.random() * 0.16)
+    // Se o clube está em bom desempenho e o contrato atual está abaixo do teto de mercado, gera 1 oferta competitiva
+    if (
+      activeContract &&
+      idx === 0 &&
+      perfMult >= 1.0 &&
+      activeContract.valorAnualBRL < marketCap * 0.96
+    ) {
+      const boosted = roundSponsorAnnual(
+        Math.min(
+          marketCap,
+          Math.max(
+            offer.valorAnualBRL,
+            activeContract.valorAnualBRL * (1.06 + Math.random() * 0.1)
+          )
         )
       );
       if (boosted > offer.valorAnualBRL) {
@@ -578,9 +657,9 @@ export function generateMarketSponsorOffers(
           ...offer,
           valorAnualBRL: boosted,
           valorMensalBRL: Math.round(boosted / 12),
-          luvasAssinaturaBRL: roundHalfMillion(boosted * 0.1),
-          bonusTituloBRL: roundHalfMillion(boosted * 0.16),
-          multaRescisoriaBRL: roundHalfMillion(boosted * offer.duracaoAnos * 0.26),
+          luvasAssinaturaBRL: roundSponsorChunk(boosted * 0.06),
+          bonusTituloBRL: roundSponsorChunk(boosted * 0.14),
+          multaRescisoriaBRL: roundSponsorChunk(boosted * offer.duracaoAnos * 0.26),
         };
       }
     }
@@ -591,41 +670,56 @@ export function generateMarketSponsorOffers(
 
 /**
  * Executa o ciclo de patrocínio ao avançar datas:
- * - Credita a parcela mensal quando vira o mês (sem duplicidade)
+ * - Credita a(s) parcela(s) mensal(is) pendente(s) quando vira o mês (sem duplicidade)
  * - Remove ofertas expiradas
- * - Gera espontaneamente novas propostas atraentes ao longo da temporada
+ * - Gera espontaneamente novas propostas ajustadas à reputação e ao desempenho do clube
  */
 export function processSponsorshipTick(career: CareerSave, currentDateISO: string): CareerSave {
   const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario);
   if (!userClub) return career;
 
-  const currentMonthKey = currentDateISO.slice(0, 7);
+  const currentMonthKey = getMonthKey(currentDateISO);
   const currentYear = career.temporada.ano;
   let active = career.patrocinioAtivo ?? null;
   let budgetDelta = 0;
   const newTransactions: FinancialTransaction[] = [];
   const newNews: NewsItem[] = [];
 
-  // 1. Pagamento mensal automático se o contrato estiver vigente
-  if (
-    active &&
-    currentYear <= active.anoFim &&
-    active.ultimoMesPago !== currentMonthKey
-  ) {
-    const monthlyPay = active.valorMensalBRL;
-    budgetDelta += monthlyPay;
-    active = {
-      ...active,
-      ultimoMesPago: currentMonthKey,
-      totalRecebidoBRL: active.totalRecebidoBRL + monthlyPay,
-    };
-    newTransactions.push({
-      id: `tx-spon-${currentMonthKey}-${Date.now()}`,
-      data: currentDateISO,
-      descricao: `Parcela mensal Patrocínio Master — ${active.empresa}`,
-      categoria: 'PATROCINIO',
-      valor: monthlyPay,
-    });
+  // 1. Pagamento mensal automático de cada mês vigente pendente (suporta saltos de mais de 1 mês)
+  if (active && currentYear <= active.anoFim) {
+    const lastPaid = active.ultimoMesPago;
+    const monthsToPay: string[] = [];
+    if (!lastPaid) {
+      monthsToPay.push(currentMonthKey);
+    } else if (currentMonthKey > lastPaid) {
+      let cursor = getNextMonthKey(lastPaid);
+      let safety = 0;
+      while (cursor <= currentMonthKey && safety < 12) {
+        const cursorYear = Number(cursor.slice(0, 4)) || currentYear;
+        if (cursorYear <= active.anoFim) {
+          monthsToPay.push(cursor);
+        }
+        cursor = getNextMonthKey(cursor);
+        safety++;
+      }
+    }
+
+    const monthlyPay: number = active.valorMensalBRL;
+    for (const payMonth of monthsToPay) {
+      budgetDelta += monthlyPay;
+      active = {
+        ...active,
+        ultimoMesPago: payMonth,
+        totalRecebidoBRL: active.totalRecebidoBRL + monthlyPay,
+      };
+      newTransactions.push({
+        id: `tx-spon-${payMonth}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        data: currentDateISO,
+        descricao: `Parcela mensal Patrocínio Master — ${active.empresa}`,
+        categoria: 'PATROCINIO',
+        valor: monthlyPay,
+      });
+    }
   }
 
   // 2. Limpa ofertas expiradas
@@ -651,7 +745,8 @@ export function processSponsorshipTick(career: CareerSave, currentDateISO: strin
       existingOffers,
       currentDateISO,
       career.dificuldade ?? 'FACIL',
-      toGenerate
+      toGenerate,
+      career
     );
     if (fresh.length > 0) {
       nextOffers = [...fresh, ...existingOffers].slice(0, 4);

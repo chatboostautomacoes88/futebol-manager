@@ -29,7 +29,6 @@ import {
 import {
   LiveMatchState,
   MAX_SUBSTITUTIONS,
-  computeTeamMatchPower,
   createLiveMatchState,
   makeLiveSubstitution,
   simulateFullMatch,
@@ -43,6 +42,15 @@ import {
   getOverallTextColor,
   getPositionTextColor,
 } from '../../engine/formatters';
+import {
+  calculateMatchdayFinance,
+  inferCompetitionCategoryFromId,
+} from '../../engine/financeEngine';
+import {
+  computeMatchAdjustedStrength,
+  computePreMatchProbabilities,
+} from '../../engine/teamStrength';
+import { isPlayerSuspendedForCompetition } from '../../engine/playerCondition';
 import { resolveClubWithSquad } from '../../engine/clubResolver';
 import { soundEngine } from '../../engine/soundEffects';
 import { useSoundSettings } from '../../hooks/useSoundSettings';
@@ -123,7 +131,7 @@ export function MatchdayView({
   const userSide: 'home' | 'away' =
     nextFixture && nextFixture.homeClubId === userClub.id ? 'home' : 'away';
 
-  // Pré-jogo: alertas de titulares do usuário indisponíveis ou cansados
+  // Pré-jogo: alertas de titulares do usuário indisponíveis (na competição do jogo) ou cansados
   const preMatchWarnings = useMemo(() => {
     const userPlayersMap = new Map(
       career.jogadores
@@ -135,11 +143,78 @@ export function MatchdayView({
     for (const id of userClub.tatica.titularesIds) {
       const p = userPlayersMap.get(id);
       if (!p) continue;
-      if (p.lesionadoRodadas > 0 || p.suspensoRodadas > 0) unavailable.push(p);
-      else if (p.atributos.energia < 65) tired.push(p);
+      if (
+        p.lesionadoRodadas > 0 ||
+        isPlayerSuspendedForCompetition(p, nextFixture?.competitionId)
+      ) {
+        unavailable.push(p);
+      } else if (p.atributos.energia < 65) {
+        tired.push(p);
+      }
     }
     return { unavailable, tired };
-  }, [career.jogadores, userClub]);
+  }, [career.jogadores, userClub, nextFixture?.competitionId]);
+
+  // Pré-jogo memoizado e determinístico (evita oscilar público a cada render e usa fonte única de força)
+  const preMatchPreview = useMemo(() => {
+    if (liveMatch || !nextFixture || !homeClub || !awayClub) return null;
+
+    const previewState = createLiveMatchState(
+      nextFixture,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      userClub.id,
+      career.temporada.partidas,
+      career.dificuldade ?? 'FACIL'
+    );
+
+    const homeStrength = computeMatchAdjustedStrength(homeClub, homePlayers, {
+      isHome: true,
+      activeLineupIds: previewState.home.onPitchIds,
+    });
+    const awayStrength = computeMatchAdjustedStrength(awayClub, awayPlayers, {
+      isHome: false,
+      activeLineupIds: previewState.away.onPitchIds,
+    });
+    const probabilities = computePreMatchProbabilities(
+      homeStrength.forcaAjustada,
+      awayStrength.forcaAjustada
+    );
+    const expectedFinance = calculateMatchdayFinance(
+      homeClub,
+      awayClub,
+      { categoria: inferCompetitionCategoryFromId(nextFixture.competitionId) },
+      { isKnockout: Boolean(nextFixture.isMataMata), deterministic: true }
+    );
+
+    const homeXI = previewState.home.onPitchIds
+      .map((id) => previewState.playersById[id])
+      .filter((p): p is Player => Boolean(p));
+    const awayXI = previewState.away.onPitchIds
+      .map((id) => previewState.playersById[id])
+      .filter((p): p is Player => Boolean(p));
+
+    return {
+      homeStrength,
+      awayStrength,
+      probabilities,
+      expectedFinance,
+      homeXI,
+      awayXI,
+    };
+  }, [
+    liveMatch,
+    nextFixture,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    userClub.id,
+    career.temporada.partidas,
+    career.dificuldade,
+  ]);
 
   // Controla som ambiente contínuo da torcida durante a partida ao vivo
   useEffect(() => {
@@ -457,37 +532,18 @@ export function MatchdayView({
 
   // ==================== TELA PRÉ-JOGO ====================
   if (!liveMatch) {
-    const previewState = createLiveMatchState(
-      nextFixture,
-      homeClub,
-      awayClub,
-      homePlayers,
-      awayPlayers,
-      userClub.id,
-      career.temporada.partidas,
-      career.dificuldade ?? 'FACIL'
-    );
-    const homePower = computeTeamMatchPower(
-      previewState.home,
-      previewState.playersById,
-      previewState.liveEnergy,
-      true,
-      homeClub.reputacao
-    );
-    const awayPower = computeTeamMatchPower(
-      previewState.away,
-      previewState.playersById,
-      previewState.liveEnergy,
-      false,
-      awayClub.reputacao
-    );
+    if (!preMatchPreview) return null;
+    const {
+      homeStrength,
+      awayStrength,
+      probabilities,
+      expectedFinance,
+      homeXI,
+      awayXI,
+    } = preMatchPreview;
 
-    const homeXI = previewState.home.onPitchIds
-      .map((id) => previewState.playersById[id])
-      .filter((p): p is Player => Boolean(p));
-    const awayXI = previewState.away.onPitchIds
-      .map((id) => previewState.playersById[id])
-      .filter((p): p is Player => Boolean(p));
+    const formatSignedDelta = (delta: number) =>
+      `${delta > 0 ? '+' : ''}${delta.toFixed(1)}`;
 
     const stageLabel = nextFixture.fase
       ? `${nextFixture.fase}${nextFixture.grupo ? ` · ${nextFixture.grupo}` : ''}${
@@ -499,14 +555,14 @@ export function MatchdayView({
       <div className="space-y-6">
         {/* Hero Matchup Banner */}
         <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-6 py-3.5 border-b border-slate-800/80 bg-[#151D2C] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <div className="px-4 sm:px-6 py-3.5 border-b border-slate-800/80 bg-[#151D2C] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
             <span className="font-medium text-slate-200 inline-flex items-center gap-2">
               <CompetitionBadge competition={nextComp} size="xs" />
               <span>
                 {nextComp?.nome} · {stageLabel}
               </span>
             </span>
-            <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-3 sm:gap-4 font-mono tabular-nums">
               <span className="inline-flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
                 {formatDateBR(nextFixture.data)} · {nextFixture.horario}
@@ -518,54 +574,162 @@ export function MatchdayView({
             </div>
           </div>
 
-          <div className="p-4 sm:p-6">
-            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2 sm:gap-6">
+          <div className="p-4 sm:p-6 space-y-4">
+            {/* Confronto */}
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-6">
               {/* Home Team */}
-              <div className="min-w-0 flex flex-col items-center text-center gap-2">
+              <div className="min-w-0 flex flex-col items-center text-center gap-1.5">
                 <ClubBadge club={homeClub} size="md" className="sm:hidden" />
                 <ClubBadge club={homeClub} size="lg" className="hidden sm:block" />
-                <div className="min-w-0 w-full">
+                <div className="min-w-0 w-full space-y-0.5">
+                  <div className="text-[10px] uppercase tracking-wider text-emerald-400/90 font-semibold">
+                    Mandante
+                  </div>
                   <h2 className="text-sm sm:text-lg font-bold text-slate-100 leading-tight truncate">
                     {homeClub.nome}
                   </h2>
-                  <div className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
+                  <div className="text-[11px] sm:text-xs text-slate-400 truncate">
                     {homeClub.tatica.formacao} · {homeClub.tatica.mentalidade}
-                  </div>
-                  <div className="font-mono text-[11px] sm:text-xs text-emerald-400 mt-0.5 tabular-nums">
-                    Força {homePower.overall.toFixed(1)}
                   </div>
                 </div>
               </div>
 
               {/* Center VS */}
-              <div className="shrink-0 flex flex-col items-center justify-center text-center pt-1 sm:pt-3 px-1">
+              <div className="shrink-0 flex flex-col items-center justify-center text-center px-1.5 sm:px-3">
                 <div className="font-mono text-xl sm:text-3xl font-bold text-slate-500 tracking-widest">
                   VS
-                </div>
-                <div className="text-[10px] sm:text-xs text-slate-400 tabular-nums mt-1 whitespace-nowrap">
-                  ~{formatNumberBR(previewState.publico)}
                 </div>
               </div>
 
               {/* Away Team */}
-              <div className="min-w-0 flex flex-col items-center text-center gap-2">
+              <div className="min-w-0 flex flex-col items-center text-center gap-1.5">
                 <ClubBadge club={awayClub} size="md" className="sm:hidden" />
                 <ClubBadge club={awayClub} size="lg" className="hidden sm:block" />
-                <div className="min-w-0 w-full">
+                <div className="min-w-0 w-full space-y-0.5">
+                  <div className="text-[10px] uppercase tracking-wider text-sky-400/90 font-semibold">
+                    Visitante
+                  </div>
                   <h2 className="text-sm sm:text-lg font-bold text-slate-100 leading-tight truncate">
                     {awayClub.nome}
                   </h2>
-                  <div className="text-[11px] sm:text-xs text-slate-400 mt-0.5 truncate">
+                  <div className="text-[11px] sm:text-xs text-slate-400 truncate">
                     {awayClub.tatica.formacao} · {awayClub.tatica.mentalidade}
-                  </div>
-                  <div className="font-mono text-[11px] sm:text-xs text-sky-400 mt-0.5 tabular-nums">
-                    Força {awayPower.overall.toFixed(1)}
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="mt-5 pt-4 border-t border-slate-800/70 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
+            {/* Comparação de Força: Base do XI Titular (fonte única) + Força Ajustada para a Partida */}
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+              {[
+                {
+                  key: 'home',
+                  club: homeClub,
+                  strength: homeStrength,
+                  accentText: 'text-emerald-400',
+                  accentDeltaPos: 'text-emerald-300',
+                },
+                {
+                  key: 'away',
+                  club: awayClub,
+                  strength: awayStrength,
+                  accentText: 'text-sky-400',
+                  accentDeltaPos: 'text-sky-300',
+                },
+              ].map((side) => (
+                <div
+                  key={side.key}
+                  className="rounded-xl bg-[#0D1320] border border-slate-800/80 px-3 py-2.5 space-y-1 text-center"
+                >
+                  <div className="text-[10px] sm:text-[11px] text-slate-400 leading-tight">
+                    Força ajustada para a partida
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
+                    <span className={`text-base sm:text-lg font-bold ${side.accentText}`}>
+                      {side.strength.forcaAjustada.toFixed(1)}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        side.strength.deltaTotal >= 0 ? side.accentDeltaPos : 'text-rose-400'
+                      }`}
+                    >
+                      ({formatSignedDelta(side.strength.deltaTotal)})
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-300 font-mono tabular-nums">
+                    XI Titular (base):{' '}
+                    <strong className={getOverallTextColor(side.strength.forcaBaseXI)}>
+                      {side.strength.forcaBaseXI.toFixed(1)}
+                    </strong>
+                  </div>
+                  <div className="text-[10px] text-slate-500 leading-snug">
+                    {side.strength.fatores.length > 0
+                      ? side.strength.fatores
+                          .map((f) => `${f.label} ${formatSignedDelta(f.delta)}`)
+                          .join(' · ')
+                      : 'Sem ajustes ativos'}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Público Esperado, Renda Estimada e Probabilidades — todos explicitamente rotulados */}
+            <div className="rounded-xl bg-[#0D1320]/80 border border-slate-800/80 p-3 sm:p-3.5 space-y-3">
+              <div className="grid grid-cols-2 gap-2.5 text-center sm:text-left sm:flex sm:flex-wrap sm:items-center sm:justify-between">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    Público esperado
+                  </div>
+                  <div className="font-mono text-xs sm:text-sm font-semibold text-slate-100 tabular-nums mt-0.5">
+                    ~{formatNumberBR(expectedFinance.publico)} torcedores
+                  </div>
+                </div>
+                <div className="sm:text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                    Renda líquida estimada
+                  </div>
+                  <div className="font-mono text-xs sm:text-sm font-semibold text-emerald-400 tabular-nums mt-0.5">
+                    {formatCurrencyBRL(expectedFinance.rendaLiquida, true)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2.5 border-t border-slate-800/70 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
+                  <span className="font-medium text-slate-300">Probabilidades pré-jogo</span>
+                  <span className="text-[10px] text-slate-500">
+                    Com base na força ajustada
+                  </span>
+                </div>
+                <div className="h-2 rounded-full overflow-hidden bg-slate-800 flex">
+                  <div
+                    className="bg-emerald-500 h-full transition-all"
+                    style={{ width: `${probabilities.homeWinPct}%` }}
+                  />
+                  <div
+                    className="bg-slate-500 h-full transition-all"
+                    style={{ width: `${probabilities.drawPct}%` }}
+                  />
+                  <div
+                    className="bg-sky-500 h-full transition-all"
+                    style={{ width: `${probabilities.awayWinPct}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
+                  <div className="text-left text-emerald-400 truncate">
+                    {homeClub.sigla}: <strong>{probabilities.homeWinPct}%</strong>
+                  </div>
+                  <div className="text-center text-slate-300 truncate">
+                    Empate: <strong>{probabilities.drawPct}%</strong>
+                  </div>
+                  <div className="text-right text-sky-400 truncate">
+                    {awayClub.sigla}: <strong>{probabilities.awayWinPct}%</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800/70 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={handleStartLive}
@@ -595,11 +759,21 @@ export function MatchdayView({
                 Aviso pré-jogo no {userClub.nome}:{' '}
                 {preMatchWarnings.unavailable.length > 0 && (
                   <strong>
-                    {preMatchWarnings.unavailable.length} titular(es) lesionado(s)/suspenso(s){' '}
+                    {preMatchWarnings.unavailable.length} titular(es) indisponível(is) (
+                    {preMatchWarnings.unavailable
+                      .map((p) =>
+                        p.lesionadoRodadas > 0
+                          ? `${p.nome} - DM ${p.lesionadoRodadas}j`
+                          : `${p.nome} - Suspenso`
+                      )
+                      .join(', ')}
+                    ){' '}
                   </strong>
                 )}
                 {preMatchWarnings.tired.length > 0 && (
-                  <strong>{preMatchWarnings.tired.length} titular(es) cansado(s) (&lt;65%)</strong>
+                  <strong>
+                    {preMatchWarnings.tired.length} titular(es) cansado(s) (&lt;65% energia)
+                  </strong>
                 )}
                 . Recomenda-se ajustar a escalação antes do apito inicial.
               </span>
@@ -618,8 +792,18 @@ export function MatchdayView({
         {/* Probable Lineups Side-by-Side */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {[
-            { club: homeClub, xi: homeXI, label: 'Escalação Mandante' },
-            { club: awayClub, xi: awayXI, label: 'Escalação Visitante' },
+            {
+              club: homeClub,
+              xi: homeXI,
+              strength: homeStrength,
+              label: 'Escalação Mandante',
+            },
+            {
+              club: awayClub,
+              xi: awayXI,
+              strength: awayStrength,
+              label: 'Escalação Visitante',
+            },
           ].map((side) => (
             <section
               key={side.club.id}
@@ -632,9 +816,17 @@ export function MatchdayView({
                     {side.club.nome} ({side.club.tatica.formacao})
                   </h3>
                 </div>
-                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
-                  {side.club.tatica.estiloPasse ?? 'Misto'} · {side.club.tatica.marcacao ?? 'Normal'}
+                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0 font-mono tabular-nums">
+                  XI {side.strength.forcaBaseXI.toFixed(1)} · {side.club.tatica.estiloPasse ?? 'Misto'} ·{' '}
+                  {side.club.tatica.marcacao ?? 'Normal'}
                 </span>
+              </div>
+              <div className="px-5 py-1.5 border-b border-slate-800/50 bg-[#0F1522] flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-500">
+                <span>Pos · Jogador</span>
+                <div className="flex items-center gap-3">
+                  <span>Energia</span>
+                  <span>OVR</span>
+                </div>
               </div>
               <div className="divide-y divide-slate-800/50">
                 {side.xi.map((p) => (
@@ -659,7 +851,7 @@ export function MatchdayView({
                       <span className={p.atributos.energia < 65 ? 'text-amber-400' : 'text-sky-400'}>
                         {p.atributos.energia}%
                       </span>
-                      <span className={`font-bold ${getOverallTextColor(p.overall)}`}>
+                      <span className={`font-bold w-6 text-right ${getOverallTextColor(p.overall)}`}>
                         {p.overall}
                       </span>
                     </div>

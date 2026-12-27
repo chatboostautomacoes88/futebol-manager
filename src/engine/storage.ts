@@ -1,10 +1,11 @@
-import { CareerSave, Club, Mentality, PassingStyle, PressingStyle } from '../types';
+import { CareerSave, Club, FinancialTransaction, Mentality, PassingStyle, PressingStyle } from '../types';
 import {
   FREE_AGENT_CLUB_ID,
   MAX_BENCH_SIZE,
   generateFreeAgents,
   selectBestBench,
 } from './squadGenerator';
+import { createInitialFinancialState, syncClubFinancialHealth } from './financeEngine';
 
 export const CAREER_STORAGE_KEY = 'brasileiro_manager_career_v1';
 
@@ -119,8 +120,29 @@ export function parseCareerJson(rawJson: string): CareerSave {
     };
   });
 
+  const rawLedger: FinancialTransaction[] = Array.isArray(candidate.financasHistorico)
+    ? candidate.financasHistorico.map((tx) => {
+        if (
+          tx.categoria === 'PATROCINIO' &&
+          typeof tx.descricao === 'string' &&
+          tx.descricao.toLowerCase().startsWith('orçamento inicial')
+        ) {
+          return { ...tx, categoria: 'ORCAMENTO_INICIAL' };
+        }
+        return tx;
+      })
+    : [];
+
+  const migratedUserClub = normalizedClubs.find((c) => c.id === String(candidate.clubIdUsuario));
+  const currentDateISO = candidate.temporada.dataAtual || `${candidate.temporada.ano || 2026}-01-14`;
+  const migratedFinancialState = syncClubFinancialHealth(
+    migratedUserClub?.orcamentoAtual ?? 0,
+    candidate.financasEstado ?? createInitialFinancialState(currentDateISO),
+    currentDateISO
+  );
+
   return {
-    schemaVersion: Math.max(candidate.schemaVersion ?? 1, 2),
+    schemaVersion: Math.max(candidate.schemaVersion ?? 1, 3),
     id: candidate.id ?? `career-imported-${Date.now()}`,
     criadoEm: candidate.criadoEm ?? new Date().toISOString(),
     atualizadoEm: new Date().toISOString(),
@@ -129,7 +151,7 @@ export function parseCareerJson(rawJson: string): CareerSave {
     clubes: normalizedClubs,
     jogadores: players,
     temporada: candidate.temporada,
-    financasHistorico: Array.isArray(candidate.financasHistorico) ? candidate.financasHistorico : [],
+    financasHistorico: rawLedger,
     elencosCustomizadosIds: Array.isArray(candidate.elencosCustomizadosIds)
       ? candidate.elencosCustomizadosIds
       : [],
@@ -148,6 +170,7 @@ export function parseCareerJson(rawJson: string): CareerSave {
     pedidosTransferencia: Array.isArray(candidate.pedidosTransferencia)
       ? candidate.pedidosTransferencia
       : [],
+    financasEstado: migratedFinancialState,
   };
 }
 

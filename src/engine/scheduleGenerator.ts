@@ -17,6 +17,7 @@ import {
 } from './fixtureGenerator';
 import { formatCurrencyBRL } from './formatters';
 import { activateSponsorOffer, generateInitialSponsorOffers } from './sponsorshipEngine';
+import { createInitialFinancialState } from './financeEngine';
 import { getTransferWindowStatus } from './transferWindow';
 
 export { createInitialStandings, generateRoundRobinFixtures as generateDoubleRoundRobinFixtures };
@@ -74,7 +75,7 @@ export function createNewCareer(
       descricao: `Orçamento inicial aprovado pela diretoria (${userClub.nome} · Nível ${
         dificuldade === 'DIFICIL' ? 'Difícil' : 'Fácil'
       })`,
-      categoria: 'PATROCINIO',
+      categoria: 'ORCAMENTO_INICIAL',
       valor: userClub.orcamentoInicial,
     },
   ];
@@ -127,5 +128,6 @@ export function createNewCareer(
     patrocinioAtivo: activeSponsor,
     ofertasPatrocinio: [],
     pedidosTransferencia: [],
+    financasEstado: createInitialFinancialState(temporada.dataAtual),
   };
 }

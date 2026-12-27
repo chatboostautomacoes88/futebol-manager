@@ -19,6 +19,7 @@ import {
 import {
   Club,
   ClubTactics,
+  Competition,
   FormationId,
   Mentality,
   PassingStyle,
@@ -34,6 +35,11 @@ import {
   selectBestBench,
   selectBestStartingXI,
 } from '../../engine/squadGenerator';
+import {
+  getActiveSuspensions,
+  isPlayerSuspendedForCompetition,
+} from '../../engine/playerCondition';
+import { formatDateShortBR } from '../../engine/formatters';
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import { PlayerAvatar } from '../PlayerAvatar';
 import {
@@ -50,6 +56,8 @@ import {
 interface SquadTacticsViewProps {
   club: Club;
   players: Player[];
+  competitions?: Competition[];
+  nextCompetitionId?: string;
   isCustomSquad: boolean;
   isAdmin?: boolean;
   onUpdateTactics: (tactics: ClubTactics) => void;
@@ -84,6 +92,8 @@ const PRESSING_STYLES: PressingStyle[] = ['Leve', 'Normal', 'Pressão Alta'];
 export function SquadTacticsView({
   club,
   players,
+  competitions,
+  nextCompetitionId,
   isCustomSquad,
   isAdmin = false,
   onUpdateTactics,
@@ -129,7 +139,7 @@ export function SquadTacticsView({
 
   const swapSourcePlayer = swapSourceId ? playerMap.get(swapSourceId) ?? null : null;
 
-  // Alertas de titulares lesionados, suspensos ou cansados
+  // Alertas de titulares lesionados, suspensos (na próxima competição) ou cansados
   const starterAlerts = useMemo(() => {
     const injured: Player[] = [];
     const suspended: Player[] = [];
@@ -138,11 +148,27 @@ export function SquadTacticsView({
       const p = playerMap.get(id);
       if (!p) continue;
       if (p.lesionadoRodadas > 0) injured.push(p);
-      else if (p.suspensoRodadas > 0) suspended.push(p);
+      else if (isPlayerSuspendedForCompetition(p, nextCompetitionId)) suspended.push(p);
       else if (p.atributos.energia < 65) tired.push(p);
     }
     return { injured, suspended, tired };
-  }, [titularesIds, playerMap]);
+  }, [titularesIds, playerMap, nextCompetitionId]);
+
+  // Painel completo de Departamento Médico e Suspensões de todo o elenco
+  const squadMedicalAndSuspensions = useMemo(() => {
+    const injured = players
+      .filter((p) => p.lesionadoRodadas > 0)
+      .sort((a, b) => b.lesionadoRodadas - a.lesionadoRodadas);
+    const suspended = players
+      .filter((p) => getActiveSuspensions(p, competitions).length > 0)
+      .sort((a, b) => b.suspensoRodadas - a.suspensoRodadas);
+    return { injured, suspended };
+  }, [players, competitions]);
+
+  const nextCompShortName = useMemo(() => {
+    if (!nextCompetitionId || !competitions) return undefined;
+    return competitions.find((c) => c.id === nextCompetitionId)?.nomeCurto;
+  }, [nextCompetitionId, competitions]);
 
   const getPlayerRoleRank = (id: string): number => {
     if (starterSet.has(id)) return 0;
@@ -168,7 +194,11 @@ export function SquadTacticsView({
         if (maxAge < 45 && p.idade > maxAge) return false;
         if (energyFilter === 'FRESH' && p.atributos.energia < 80) return false;
         if (energyFilter === 'TIRED' && p.atributos.energia >= 65) return false;
-        if (energyFilter === 'UNAVAILABLE' && p.lesionadoRodadas === 0 && p.suspensoRodadas === 0)
+        if (
+          energyFilter === 'UNAVAILABLE' &&
+          p.lesionadoRodadas === 0 &&
+          getActiveSuspensions(p, competitions).length === 0
+        )
           return false;
         if (moraleFilter === 'HIGH' && p.atributos.moral < 75) return false;
         if (moraleFilter === 'LOW' && p.atributos.moral >= 55) return false;
@@ -258,7 +288,11 @@ export function SquadTacticsView({
   };
 
   const handleAutoReplaceUnavailable = () => {
-    const { tactics, replacements } = autoReplaceUnavailableStarters(club, players);
+    const { tactics, replacements } = autoReplaceUnavailableStarters(
+      club,
+      players,
+      nextCompetitionId
+    );
     if (replacements.length > 0) {
       onUpdateTactics(tactics);
       setSwapSourceId(null);
@@ -288,9 +322,10 @@ export function SquadTacticsView({
       const currentId = nextTitulares[i];
       const current = playerMap.get(currentId);
       if (!current) continue;
+      const isCurrentSuspended = isPlayerSuspendedForCompetition(current, nextCompetitionId);
       const needsSwap =
         current.lesionadoRodadas > 0 ||
-        current.suspensoRodadas > 0 ||
+        isCurrentSuspended ||
         current.atributos.energia < 70;
       if (!needsSwap) continue;
 
@@ -298,7 +333,7 @@ export function SquadTacticsView({
         (p) =>
           !usedStarters.has(p.id) &&
           p.lesionadoRodadas === 0 &&
-          p.suspensoRodadas === 0 &&
+          !isPlayerSuspendedForCompetition(p, nextCompetitionId) &&
           p.atributos.energia >= 72
       );
       if (candidates.length === 0) continue;
@@ -325,14 +360,14 @@ export function SquadTacticsView({
 
       const benchIdx = nextReservas.indexOf(best.id);
       if (benchIdx !== -1) {
-        if (current.lesionadoRodadas === 0 && current.suspensoRodadas === 0) {
+        if (current.lesionadoRodadas === 0 && !isCurrentSuspended) {
           nextReservas[benchIdx] = currentId;
         } else {
           nextReservas.splice(benchIdx, 1);
         }
       } else if (
         current.lesionadoRodadas === 0 &&
-        current.suspensoRodadas === 0 &&
+        !isCurrentSuspended &&
         nextReservas.length < MAX_BENCH_SIZE
       ) {
         nextReservas.push(currentId);
@@ -516,12 +551,14 @@ export function SquadTacticsView({
       const fitB =
         b.posicao === targetPos ? 2 : b.posicoesSecundarias.includes(targetPos) ? 1 : 0;
       if (fitB !== fitA) return fitB - fitA;
-      const availA = a.lesionadoRodadas === 0 && a.suspensoRodadas === 0 ? 1 : 0;
-      const availB = b.lesionadoRodadas === 0 && b.suspensoRodadas === 0 ? 1 : 0;
+      const availA =
+        a.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(a, nextCompetitionId) ? 1 : 0;
+      const availB =
+        b.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(b, nextCompetitionId) ? 1 : 0;
       if (availB !== availA) return availB - availA;
       return b.overall * 0.7 + b.atributos.energia * 0.3 - (a.overall * 0.7 + a.atributos.energia * 0.3);
     });
-  }, [reservasIds, playerMap, swapSourcePlayer, starterSet]);
+  }, [reservasIds, playerMap, swapSourcePlayer, starterSet, nextCompetitionId]);
 
   // Top 4 sugestões instantâneas de substituição em 1 clique quando um jogador está selecionado para troca
   const quickSwapSuggestions = useMemo(() => {
@@ -534,7 +571,7 @@ export function SquadTacticsView({
         if (p.id === swapSourcePlayer.id) return false;
         if (sourceIsStarter && starterSet.has(p.id)) return false;
         if (!sourceIsStarter && !starterSet.has(p.id)) return false;
-        return p.lesionadoRodadas === 0 && p.suspensoRodadas === 0;
+        return p.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(p, nextCompetitionId);
       })
       .sort((a, b) => {
         const fitA =
@@ -551,16 +588,19 @@ export function SquadTacticsView({
         );
       })
       .slice(0, 4);
-  }, [swapSourcePlayer, players, starterSet, benchSet]);
+  }, [swapSourcePlayer, players, starterSet, benchSet, nextCompetitionId]);
 
   const hasStartersToRest = useMemo(() => {
     return titularesIds.some((id) => {
       const p = playerMap.get(id);
       return Boolean(
-        p && (p.lesionadoRodadas > 0 || p.suspensoRodadas > 0 || p.atributos.energia < 70)
+        p &&
+          (p.lesionadoRodadas > 0 ||
+            isPlayerSuspendedForCompetition(p, nextCompetitionId) ||
+            p.atributos.energia < 70)
       );
     });
-  }, [titularesIds, playerMap]);
+  }, [titularesIds, playerMap, nextCompetitionId]);
 
   const hasActiveFilters =
     posFilter !== 'ALL' ||
@@ -765,7 +805,7 @@ export function SquadTacticsView({
           <div className="flex items-start gap-2.5 text-amber-200 min-w-0 flex-1">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <span className="leading-relaxed">
-              Atenção nos titulares:{' '}
+              Atenção nos titulares{nextCompShortName ? ` (${nextCompShortName})` : ''}:{' '}
               {starterAlerts.injured.length > 0 && (
                 <strong>{starterAlerts.injured.length} lesionado(s) </strong>
               )}
@@ -775,7 +815,7 @@ export function SquadTacticsView({
               {starterAlerts.tired.length > 0 && (
                 <strong>{starterAlerts.tired.length} cansado(s) (&lt;65% energia)</strong>
               )}
-              . Clique em um titular ou nos botões abaixo para substituir rápido.
+              . Clique em um titular ou nos botões ao lado para rodar o elenco.
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -796,6 +836,117 @@ export function SquadTacticsView({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Departamento Médico & Suspensões do Elenco */}
+      {(squadMedicalAndSuspensions.injured.length > 0 ||
+        squadMedicalAndSuspensions.suspended.length > 0) && (
+        <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-rose-400">
+              <span>Departamento Médico ({squadMedicalAndSuspensions.injured.length})</span>
+              <span className="text-slate-500 font-normal normal-case">Gravidade e retorno</span>
+            </div>
+            {squadMedicalAndSuspensions.injured.length === 0 ? (
+              <div className="text-slate-500 text-xs py-1">Nenhum atleta no DM.</div>
+            ) : (
+              <div className="space-y-1.5">
+                {squadMedicalAndSuspensions.injured.map((p) => {
+                  const gravLabel =
+                    p.lesaoGravidade === 'GRAVE'
+                      ? 'Grave'
+                      : p.lesaoGravidade === 'MODERADA'
+                        ? 'Moderada'
+                        : 'Leve';
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPlayerId(p.id)}
+                      className="w-full text-left px-3 py-2 rounded-lg bg-rose-950/25 hover:bg-rose-950/40 border border-rose-900/50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-100 truncate">
+                          <span className={`font-mono text-[10px] ${getPositionTextColor(p.posicao)}`}>
+                            {p.posicao}
+                          </span>
+                          <span className="truncate">{p.nome}</span>
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-px rounded ${
+                              p.lesaoGravidade === 'GRAVE'
+                                ? 'bg-rose-500/25 text-rose-300'
+                                : p.lesaoGravidade === 'MODERADA'
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-slate-700/70 text-slate-300'
+                            }`}
+                          >
+                            {gravLabel}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {p.lesaoDescricao ?? 'Lesão muscular'}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <div className="text-rose-300 font-semibold">{p.lesionadoRodadas} jogo(s)</div>
+                        {p.lesaoRetornoData && (
+                          <div className="text-[10px] text-slate-400">
+                            Prev. {formatDateShortBR(p.lesaoRetornoData)}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+              <span>Suspensões Ativas ({squadMedicalAndSuspensions.suspended.length})</span>
+              <span className="text-slate-500 font-normal normal-case">Por competição</span>
+            </div>
+            {squadMedicalAndSuspensions.suspended.length === 0 ? (
+              <div className="text-slate-500 text-xs py-1">Nenhum atleta suspenso.</div>
+            ) : (
+              <div className="space-y-1.5">
+                {squadMedicalAndSuspensions.suspended.map((p) => {
+                  const susps = getActiveSuspensions(p, competitions);
+                  const blocksNext = isPlayerSuspendedForCompetition(p, nextCompetitionId);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPlayerId(p.id)}
+                      className="w-full text-left px-3 py-2 rounded-lg bg-amber-950/25 hover:bg-amber-950/40 border border-amber-900/50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-100 truncate">
+                          <span className={`font-mono text-[10px] ${getPositionTextColor(p.posicao)}`}>
+                            {p.posicao}
+                          </span>
+                          <span className="truncate">{p.nome}</span>
+                          {blocksNext && (
+                            <span className="text-[10px] font-mono px-1.5 py-px rounded bg-rose-500/20 text-rose-300">
+                              Fora próx. jogo
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-amber-200/80 truncate">
+                          {susps.map((s) => `${s.compNomeCurto} (${s.jogos}j)`).join(' · ')}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono tabular-nums text-amber-300 font-semibold shrink-0">
+                        {susps.reduce((sum, s) => sum + s.jogos, 0)}j
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
       )}
 
       {/* Active Quick-Swap Mode Banner */}
@@ -867,7 +1018,9 @@ export function SquadTacticsView({
                 const isSwapSource = Boolean(player && player.id === swapSourceId);
                 const isSelected = Boolean(player && player.id === selectedPlayer?.id);
                 const isInjured = Boolean(player && player.lesionadoRodadas > 0);
-                const isSuspended = Boolean(player && player.suspensoRodadas > 0);
+                const isSuspended = Boolean(
+                  player && isPlayerSuspendedForCompetition(player, nextCompetitionId)
+                );
                 const isTired = Boolean(player && player.atributos.energia < 68);
                 const shortName = player ? player.nome.split(' ')[0] : slot.label;
 
@@ -1196,11 +1349,33 @@ export function SquadTacticsView({
                 </div>
               )}
 
-              {(selectedPlayer.lesionadoRodadas > 0 || selectedPlayer.suspensoRodadas > 0) && (
-                <div className="px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-xs text-rose-200">
-                  {selectedPlayer.lesionadoRodadas > 0
-                    ? `Lesionado — fora por ${selectedPlayer.lesionadoRodadas} rodada(s).`
-                    : `Suspenso — cumpre ${selectedPlayer.suspensoRodadas} rodada(s) de gancho.`}
+              {(selectedPlayer.lesionadoRodadas > 0 ||
+                getActiveSuspensions(selectedPlayer, competitions).length > 0) && (
+                <div className="px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-xs text-rose-200 space-y-1">
+                  {selectedPlayer.lesionadoRodadas > 0 && (
+                    <div>
+                      <strong>
+                        DM ({selectedPlayer.lesaoGravidade === 'GRAVE'
+                          ? 'Grave'
+                          : selectedPlayer.lesaoGravidade === 'MODERADA'
+                            ? 'Moderada'
+                            : 'Leve'}):
+                      </strong>{' '}
+                      {selectedPlayer.lesaoDescricao ?? 'Lesão muscular'} — fora por{' '}
+                      {selectedPlayer.lesionadoRodadas} jogo(s)
+                      {selectedPlayer.lesaoRetornoData
+                        ? ` (retorno prev. ${formatDateShortBR(selectedPlayer.lesaoRetornoData)})`
+                        : '.'}
+                    </div>
+                  )}
+                  {getActiveSuspensions(selectedPlayer, competitions).length > 0 && (
+                    <div className="text-amber-200">
+                      <strong>Suspenso:</strong>{' '}
+                      {getActiveSuspensions(selectedPlayer, competitions)
+                        .map((s) => `${s.jogos} jogo(s) na ${s.compNomeCurto}`)
+                        .join(' · ')}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1497,7 +1672,8 @@ export function SquadTacticsView({
                     const isSelected = selectedPlayer?.id === player.id;
                     const isSwapSource = swapSourceId === player.id;
                     const isInjured = player.lesionadoRodadas > 0;
-                    const isSuspended = player.suspensoRodadas > 0;
+                    const activeSusps = getActiveSuspensions(player, competitions);
+                    const isSuspended = activeSusps.length > 0;
                     const isExhausted = player.atributos.energia < 45;
                     const isTired = player.atributos.energia < 65;
 
@@ -1573,13 +1749,33 @@ export function SquadTacticsView({
                               <span className="font-mono text-[10px] text-amber-400">(C)</span>
                             )}
                             {isInjured && (
-                              <span className="text-[10px] font-semibold text-rose-400">
-                                · Lesionado ({player.lesionadoRodadas}r)
+                              <span
+                                className="text-[10px] font-semibold text-rose-400"
+                                title={
+                                  player.lesaoDescricao
+                                    ? `${player.lesaoDescricao}${
+                                        player.lesaoRetornoData
+                                          ? ` · retorno prev. ${formatDateShortBR(player.lesaoRetornoData)}`
+                                          : ''
+                                      }`
+                                    : undefined
+                                }
+                              >
+                                · DM{' '}
+                                {player.lesaoGravidade === 'GRAVE'
+                                  ? 'Grave'
+                                  : player.lesaoGravidade === 'MODERADA'
+                                    ? 'Mod.'
+                                    : 'Leve'}{' '}
+                                ({player.lesionadoRodadas}j)
                               </span>
                             )}
                             {!isInjured && isSuspended && (
                               <span className="text-[10px] font-semibold text-amber-400">
-                                · Suspenso ({player.suspensoRodadas}r)
+                                · Susp.{' '}
+                                {activeSusps
+                                  .map((s) => `${s.jogos}j ${s.compNomeCurto}`)
+                                  .join(', ')}
                               </span>
                             )}
                             {!isInjured && !isSuspended && isExhausted && (

@@ -8,6 +8,7 @@ import {
   MatchEvent,
   MatchStats,
   Mentality,
+  NewsItem,
   PassingStyle,
   Player,
   PlayerPosition,
@@ -28,6 +29,24 @@ import {
   simulatePenaltyShootout,
 } from './tournamentEngine';
 import { processMarketInterestTick } from './transferWindow';
+import {
+  calculateMatchdayFinance,
+  computeAwayMatchTravelCost,
+  inferCompetitionCategoryFromId,
+} from './financeEngine';
+import {
+  applyMatchToPlayerStats,
+  buildEffectiveCompetitionStatsIndex,
+} from './competitionStats';
+import {
+  applyCompetitionSuspension,
+  computeRealisticMorale,
+  computeRestDayEnergyGain,
+  generateInjuryDetails,
+  isPlayerSuspendedForCompetition,
+  serveCompetitionSuspension,
+} from './playerCondition';
+import { formatDateBR } from './formatters';
 
 export const MAX_SUBSTITUTIONS = 5;
 
@@ -115,10 +134,10 @@ function getSlotFitMultiplier(player: Player, slotPos: PlayerPosition): number {
 }
 
 function getEnergyMultiplier(energia: number): number {
-  if (energia >= 70) return 1.0;
-  if (energia >= 50) return 0.94 + ((energia - 50) / 20) * 0.06;
-  if (energia >= 30) return 0.84 + ((energia - 30) / 20) * 0.10;
-  return 0.74;
+  if (energia >= 80) return 1.0;
+  if (energia >= 65) return 0.94 + ((energia - 65) / 15) * 0.06;
+  if (energia >= 45) return 0.82 + ((energia - 45) / 20) * 0.12;
+  return 0.70 + (Math.max(15, energia) - 15) / 30 * 0.12;
 }
 
 function getMoraleMultiplier(moral: number): number {
@@ -272,14 +291,19 @@ export function computeTeamMatchPower(
   if (team.tatica.marcacao === 'Leve') {
     defense *= 0.95;
     foulFactor = 0.72;
-    staminaDrainFactor = 0.78;
+    staminaDrainFactor = 0.82;
   } else if (team.tatica.marcacao === 'Pressão Alta') {
     attack *= 1.05;
     midfield *= 1.05;
     defense *= 1.03;
-    foulFactor = 1.38;
-    staminaDrainFactor = 1.18;
+    foulFactor = 1.25;
+    staminaDrainFactor = 1.32;
     possessionMult *= 1.05;
+  }
+  if (team.tatica.mentalidade === 'Ofensivo') {
+    staminaDrainFactor += 0.06;
+  } else if (team.tatica.mentalidade === 'Retranca') {
+    staminaDrainFactor -= 0.04;
   }
 
   const overall = attack * 0.34 + midfield * 0.33 + defense * 0.25 + goalkeeper * 0.08;
@@ -303,10 +327,12 @@ export function computeTeamMatchPower(
 function buildValidatedLineup(
   club: Club,
   clubPlayers: Player[],
-  enforceAvailableOnly: boolean
+  enforceAvailableOnly: boolean,
+  competitionId?: string
 ): { onPitchIds: string[]; benchIds: string[] } {
   const playerMap = new Map(clubPlayers.map((p) => [p.id, p]));
-  const isAvailable = (p: Player) => p.lesionadoRodadas === 0 && p.suspensoRodadas === 0;
+  const isAvailable = (p: Player) =>
+    p.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(p, competitionId);
 
   let starters = club.tatica.titularesIds
     .filter((id) => {
@@ -371,14 +397,14 @@ export function createLiveMatchState(
 ): LiveMatchState {
   const homeHealed = {
     ...homeClub,
-    tatica: autoReplaceUnavailableStarters(homeClub, homePlayers).tactics,
+    tatica: autoReplaceUnavailableStarters(homeClub, homePlayers, fixture.competitionId).tactics,
   };
   const awayHealed = {
     ...awayClub,
-    tatica: autoReplaceUnavailableStarters(awayClub, awayPlayers).tactics,
+    tatica: autoReplaceUnavailableStarters(awayClub, awayPlayers, fixture.competitionId).tactics,
   };
-  const homeLineup = buildValidatedLineup(homeHealed, homePlayers, true);
-  const awayLineup = buildValidatedLineup(awayHealed, awayPlayers, true);
+  const homeLineup = buildValidatedLineup(homeHealed, homePlayers, true, fixture.competitionId);
+  const awayLineup = buildValidatedLineup(awayHealed, awayPlayers, true, fixture.competitionId);
 
   const isKnockoutDecider = Boolean(fixture.isMataMata && (fixture.perna === 2 || !fixture.perna));
   const agg =
@@ -399,12 +425,15 @@ export function createLiveMatchState(
     ratings[p.id] = 6.3;
   }
 
-  // Público e bilheteria estimados conforme reputação e clássico/equilíbrio
-  const prestigeFactor = (homeClub.reputacao * 0.65 + awayClub.reputacao * 0.35) / 100;
-  const occupancy = clamp(0.32 + prestigeFactor * 0.56 + (Math.random() * 0.14 - 0.05), 0.25, 0.98);
-  const publico = Math.round(homeClub.capacidade * occupancy);
-  const ticketAvg = homeClub.divisao === 'A' ? 68 : 42;
-  const renda = publico * ticketAvg;
+  // Público, ingresso médio e renda líquida (descontado borderô) via fonte única de verdade
+  const matchFinance = calculateMatchdayFinance(
+    homeClub,
+    awayClub,
+    { categoria: inferCompetitionCategoryFromId(fixture.competitionId) },
+    { isKnockout: Boolean(fixture.isMataMata) }
+  );
+  const publico = matchFinance.publico;
+  const renda = matchFinance.rendaLiquida;
 
   return {
     fixtureId: fixture.id,
@@ -684,17 +713,26 @@ export function simulateNextMinute(
     }
   }
 
-  // 1. Atualiza minutos jogados e desgaste de energia por minuto
+  // 1. Atualiza minutos jogados e desgaste de energia por minuto (posição, físico, idade e intensidade tática)
   const drainForSide = (team: LiveTeamState, drainFactor: number) => {
     for (const id of team.onPitchIds) {
       state.minutesPlayed[id] = (state.minutesPlayed[id] ?? 0) + 1;
       const p = state.playersById[id];
       if (!p) continue;
-      // Goleiro gasta bem menos energia; físico alto reduz desgaste (rebalanceado para calendário brasileiro)
-      const posFactor = p.posicao === 'GOL' ? 0.24 : p.posicao === 'ZAG' ? 0.84 : 1.0;
-      const staminaResist = 1.20 - (p.atributos.fisico / 100) * 0.52; // 0.68 a 1.20
-      const drain = 0.145 * posFactor * staminaResist * drainFactor;
-      state.liveEnergy[id] = clamp((state.liveEnergy[id] ?? p.atributos.energia) - drain, 18, 100);
+      const posFactor =
+        p.posicao === 'GOL'
+          ? 0.25
+          : p.posicao === 'ZAG'
+            ? 0.85
+            : p.posicao === 'LAT'
+              ? 1.06
+              : p.posicao === 'MEI'
+                ? 1.04
+                : 0.96;
+      const staminaResist = 1.22 - (p.atributos.fisico / 100) * 0.45; // 0.77 a 1.22
+      const ageFactor = p.idade >= 34 ? 1.18 : p.idade >= 31 ? 1.09 : 1.0;
+      const drain = 0.33 * posFactor * staminaResist * ageFactor * drainFactor;
+      state.liveEnergy[id] = clamp((state.liveEnergy[id] ?? p.atributos.energia) - drain, 15, 100);
     }
   };
   drainForSide(state.home, homePower.staminaDrainFactor);
@@ -864,9 +902,9 @@ export function simulateNextMinute(
     }
   }
 
-  // 4. Faltas e Cartões (Amarelos e Vermelhos)
+  // 4. Faltas e Cartões (Amarelos e Vermelhos — calibrados para média realista do Brasileirão)
   const checkFoulAndCard = (side: 'home' | 'away', foulFactor: number) => {
-    const foulProb = 0.14 * foulFactor;
+    const foulProb = 0.135 * foulFactor;
     if (Math.random() >= foulProb) return;
 
     if (side === 'home') state.stats.faltasHome++;
@@ -879,15 +917,23 @@ export function simulateNextMinute(
     if (outfield.length === 0) return;
 
     const cardRoll = Math.random();
-    if (cardRoll < 0.155) {
-      // Cartão Amarelo (ou 2º Amarelo -> Vermelho)
-      const weights = outfield.map((p) => (p.posicao === 'ZAG' || p.posicao === 'LAT' ? 2.1 : p.posicao === 'MEI' ? 1.7 : 0.8));
+    if (cardRoll < 0.115) {
+      // Cartão Amarelo (ou 2º Amarelo -> Vermelho).
+      // Jogadores já amarelados jogam com cautela (peso 0.28x), evitando expulsões irreais.
+      const weights = outfield.map((p) => {
+        const baseWeight =
+          p.posicao === 'ZAG' || p.posicao === 'LAT' ? 1.9 : p.posicao === 'MEI' ? 1.55 : 0.8;
+        const alreadyBooked = (team.yellowCards[p.id] ?? 0) >= 1;
+        if (alreadyBooked && team.sentOffIds.length >= 2) return 0.01;
+        return alreadyBooked ? baseWeight * 0.28 : baseWeight;
+      });
       const culprit = pickWeighted(outfield, weights);
       const prevYellows = team.yellowCards[culprit.id] ?? 0;
 
       if (prevYellows >= 1) {
-        // Segundo amarelo -> Vermelho!
-        team.yellowCards[culprit.id] = 2;
+        // Limite realista de expulsões por time na mesma partida
+        if (team.sentOffIds.length >= 2) return;
+        // Segundo amarelo -> Vermelho! Mantém 1 amarelo + 1 vermelho (não infla contagem de CA).
         team.onPitchIds = team.onPitchIds.filter((id) => id !== culprit.id);
         team.sentOffIds.push(culprit.id);
         if (side === 'home') state.stats.cartoesVermelhosHome++;
@@ -921,8 +967,8 @@ export function simulateNextMinute(
           descricao: `Cartão amarelo para ${culprit.nome} (${team.clubNome}) por falta tática no meio-campo.`,
         });
       }
-    } else if (cardRoll < 0.161) {
-      // Vermelho Direto -> 2 jogos de suspensão!
+    } else if (cardRoll < 0.1178 && team.sentOffIds.length < 2) {
+      // Vermelho Direto (~0.034 por time/jogo) -> 2 jogos de suspensão
       const culprit = outfield[Math.floor(Math.random() * outfield.length)];
       team.onPitchIds = team.onPitchIds.filter((id) => id !== culprit.id);
       team.sentOffIds.push(culprit.id);
@@ -946,7 +992,7 @@ export function simulateNextMinute(
   checkFoulAndCard('home', homePower.foulFactor);
   checkFoulAndCard('away', awayPower.foulFactor);
 
-  // 5. Lesões leves ou graves (maior risco para atletas com energia baixa)
+  // 5. Lesões (maior risco com energia baixa e idade avançada)
   const checkInjury = (side: 'home' | 'away') => {
     const team = state[side];
     const active = team.onPitchIds
@@ -954,18 +1000,27 @@ export function simulateNextMinute(
       .filter((p): p is Player => Boolean(p && !team.injuredIds[p.id]));
     if (active.length === 0) return;
 
-    // ~14% de chance ao longo de 90 minutos por time (aumenta com cansaço)
+    // Risco cresce fortemente com fadiga do time e presença de atletas acima dos 31 anos
     const avgEnergy =
       active.reduce((acc, p) => acc + (state.liveEnergy[p.id] ?? 80), 0) / active.length;
-    const fatigueBoost = avgEnergy < 50 ? 1.7 : avgEnergy < 65 ? 1.2 : 1.0;
-    if (Math.random() >= 0.0013 * fatigueBoost) return;
+    const avgAge = active.reduce((acc, p) => acc + p.idade, 0) / active.length;
+    const fatigueBoost =
+      avgEnergy < 45 ? 3.2 : avgEnergy < 58 ? 2.2 : avgEnergy < 70 ? 1.45 : 1.0;
+    const ageBoost = avgAge >= 31 ? 1.25 : avgAge >= 29 ? 1.1 : 1.0;
+    if (Math.random() >= 0.0017 * fatigueBoost * ageBoost) return;
 
     const weights = active.map((p) => {
       const en = state.liveEnergy[p.id] ?? 80;
-      return en < 48 ? 2.6 : en < 62 ? 1.6 : 1.0;
+      const energyW = en < 45 ? 3.8 : en < 60 ? 2.4 : en < 72 ? 1.5 : 1.0;
+      const ageW = p.idade >= 34 ? 2.0 : p.idade >= 31 ? 1.45 : p.idade >= 29 ? 1.15 : 1.0;
+      const physW = p.atributos.fisico < 65 ? 1.3 : 1.0;
+      return energyW * ageW * physW;
     });
     const injuredPlayer = pickWeighted(active, weights);
-    const severity: 'LEVE' | 'GRAVE' = Math.random() < 0.72 ? 'LEVE' : 'GRAVE';
+    const injuredEnergy = state.liveEnergy[injuredPlayer.id] ?? 75;
+    const graveProb =
+      0.24 + (injuredEnergy < 50 ? 0.16 : 0) + (injuredPlayer.idade >= 32 ? 0.1 : 0);
+    const severity: 'LEVE' | 'GRAVE' = Math.random() < graveProb ? 'GRAVE' : 'LEVE';
     team.injuredIds[injuredPlayer.id] = severity;
 
     state.eventos.push({
@@ -978,13 +1033,13 @@ export function simulateNextMinute(
       gravidadeLesao: severity,
       descricao:
         severity === 'GRAVE'
-          ? `Preocupação no ${team.clubNome}: ${injuredPlayer.nome} sente uma lesão grave e pede substituição imediata!`
-          : `${injuredPlayer.nome} (${team.clubNome}) sente um desconforto muscular (lesão leve) em campo.`,
+          ? `Preocupação no ${team.clubNome}: ${injuredPlayer.nome} sente uma lesão mais séria e pede substituição imediata!`
+          : `${injuredPlayer.nome} (${team.clubNome}) sente um desconforto muscular em campo.`,
     });
 
     if (team.clubId === userClubId) {
       state.requiresUserAttention = `${injuredPlayer.nome} sofreu lesão ${
-        severity === 'GRAVE' ? 'grave' : 'leve'
+        severity === 'GRAVE' ? 'séria' : 'muscular'
       } aos ${nextMinute}'. Considere substituí-lo.`;
     } else {
       state = tryAiAutoSubstitution(state, side, injuredPlayer.id);
@@ -1196,7 +1251,7 @@ export function diffDaysISO(fromIso: string, toIso: string): number {
 }
 
 /**
- * Aplica recuperação natural de energia conforme dias de descanso entre partidas (+4.5 energia/dia).
+ * Aplica recuperação natural de energia conforme dias de descanso entre partidas, idade e físico.
  */
 export function recoverPlayersForRestDays(
   players: Player[],
@@ -1204,16 +1259,16 @@ export function recoverPlayersForRestDays(
   excludeClubIds?: Set<string>
 ): Player[] {
   if (days <= 0) return players;
-  const gain = Math.round(days * 4.5);
-  if (gain <= 0) return players;
   return players.map((p) => {
     if (excludeClubIds?.has(p.clubId)) return p;
     if (p.atributos.energia >= 100) return p;
+    const gain = computeRestDayEnergyGain(p, days);
+    if (gain <= 0) return p;
     return {
       ...p,
       atributos: {
         ...p.atributos,
-        energia: clamp(p.atributos.energia + gain, 20, 100),
+        energia: clamp(p.atributos.energia + gain, 15, 100),
       },
     };
   });
@@ -1311,33 +1366,56 @@ export function commitMatchdayToCareer(
     };
   });
 
-  // Rastreia clubes que jogaram nesta rodada para atualizar recuperação/lesões/suspensões
-  const clubsThatPlayed = new Set<string>();
+  const compById = new Map(career.temporada.competicoes.map((comp) => [comp.id, comp]));
+  const clubById = new Map(career.clubes.map((c) => [c.id, c]));
+
+  // Rastreia clubes que jogaram nesta rodada (competição, data e resultado)
+  const clubMatchInfo = new Map<
+    string,
+    {
+      competitionId: string;
+      matchDate: string;
+      teamResult: 'WIN' | 'DRAW' | 'LOSS';
+    }
+  >();
+
   const playerMatchDelta = new Map<
     string,
     {
+      competitionId: string;
+      matchDate: string;
       played: boolean;
+      minutes: number;
       newEnergy: number;
-      moraleDelta: number;
       gols: number;
       assistencias: number;
       amarelos: number;
       vermelhos: number;
+      isDirectRed: boolean;
       rating: number;
-      injuryRounds: number;
+      rawInjuryType?: 'LEVE' | 'GRAVE';
       suspendedRounds: number;
     }
   >();
 
   for (const res of resultsByFixtureId.values()) {
-    clubsThatPlayed.add(res.home.clubId);
-    clubsThatPlayed.add(res.away.clubId);
+    const homeResult: 'WIN' | 'DRAW' | 'LOSS' =
+      res.homeGols > res.awayGols ? 'WIN' : res.homeGols < res.awayGols ? 'LOSS' : 'DRAW';
+    const awayResult: 'WIN' | 'DRAW' | 'LOSS' =
+      res.awayGols > res.homeGols ? 'WIN' : res.awayGols < res.homeGols ? 'LOSS' : 'DRAW';
 
-    const processSide = (team: LiveTeamState, teamGols: number, oppGols: number) => {
-      const won = teamGols > oppGols;
-      const lost = teamGols < oppGols;
-      const baseMorale = won ? 4 : lost ? -4 : 1;
+    clubMatchInfo.set(res.home.clubId, {
+      competitionId: res.competitionId,
+      matchDate: res.data,
+      teamResult: homeResult,
+    });
+    clubMatchInfo.set(res.away.clubId, {
+      competitionId: res.competitionId,
+      matchDate: res.data,
+      teamResult: awayResult,
+    });
 
+    const processSide = (team: LiveTeamState) => {
       const participatedIds = Array.from(
         new Set([...team.onPitchIds, ...team.subbedOutIds, ...team.sentOffIds])
       );
@@ -1355,145 +1433,291 @@ export function commitMatchdayToCareer(
         const yellows = team.yellowCards[pid] ?? 0;
         const reds = team.sentOffIds.includes(pid) ? 1 : 0;
         const isDirectRed = (team.directRedSentOffIds ?? []).includes(pid);
-        const injuryType = team.injuredIds[pid];
-        const injuryRounds =
-          injuryType === 'GRAVE'
-            ? 4 + Math.floor(Math.random() * 5) // 4 a 8 rodadas
-            : injuryType === 'LEVE'
-              ? 1 + Math.floor(Math.random() * 2) // 1 a 2 rodadas
-              : 0;
+        const rawInjuryType = team.injuredIds[pid];
 
         const rating = res.ratings[pid] ?? 6.3;
-        const moraleDelta =
-          baseMorale +
-          goalsScored * 3 +
-          assistsMade * 2 +
-          (rating >= 7.5 ? 2 : rating <= 5.5 ? -2 : 0) -
-          reds * 5;
-
         const endingEnergy = clamp(Math.round(res.liveEnergy[pid] ?? 75), 15, 100);
         // Vermelho direto = 2 jogos de suspensão; 2º amarelo = 1 jogo
         const redSuspension = isDirectRed ? 2 : reds > 0 ? 1 : 0;
 
         playerMatchDelta.set(pid, {
+          competitionId: res.competitionId,
+          matchDate: res.data,
           played: true,
+          minutes: mins,
           newEnergy: endingEnergy,
-          moraleDelta,
           gols: goalsScored,
           assistencias: assistsMade,
           amarelos: yellows,
           vermelhos: reds,
+          isDirectRed,
           rating,
-          injuryRounds,
+          rawInjuryType,
           suspendedRounds: redSuspension,
         });
       }
     };
 
-    processSide(res.home, res.homeGols, res.awayGols);
-    processSide(res.away, res.awayGols, res.homeGols);
+    processSide(res.home);
+    processSide(res.away);
   }
 
-  // Calcula dias decorridos desde a última data para recuperação de descanso entre rodadas
+  // Métricas médias por clube para cálculo realista de moral (tempo de jogo, papel, salário)
+  const clubSquadMetrics = new Map<string, { avgStarterOvr: number; avgSquadSalary: number }>();
+  for (const clubId of clubMatchInfo.keys()) {
+    const club = clubById.get(clubId);
+    const squad = career.jogadores.filter((p) => p.clubId === clubId);
+    const starterSet = new Set(club?.tatica.titularesIds ?? []);
+    const starters = squad.filter((p) => starterSet.has(p.id));
+    const avgStarterOvr =
+      starters.length > 0
+        ? starters.reduce((s, p) => s + p.overall, 0) / starters.length
+        : squad.length > 0
+          ? squad.reduce((s, p) => s + p.overall, 0) / squad.length
+          : 72;
+    const avgSquadSalary =
+      squad.length > 0
+        ? squad.reduce((s, p) => s + p.salarioMensal, 0) / squad.length
+        : 200_000;
+    clubSquadMetrics.set(clubId, { avgStarterOvr, avgSquadSalary });
+  }
+
+  // Preserva reconstrução retrocompatível de estatísticas por competição em saves antigos
+  const needsLegacyBackfill = career.jogadores.some(
+    (p) => p.estatisticas.jogos > 0 && !p.estatisticas.porCompeticao
+  );
+  const legacyCompStatsIndex = needsLegacyBackfill
+    ? buildEffectiveCompetitionStatsIndex(career).byPlayerId
+    : null;
+
+  // Dias de descanso transcorridos entre dataAtual e a data da partida
   const restDaysBeforeMatch = diffDaysISO(career.temporada.dataAtual, userMatchResult.data);
-  const idleClubRecovery = Math.max(5, Math.round((restDaysBeforeMatch + 1) * 4.5));
-  const unusedPlayerRecovery = Math.max(28, Math.round((restDaysBeforeMatch + 1) * 6));
-  const playedPostMatchRecovery = 4 + Math.min(12, Math.round(restDaysBeforeMatch * 3));
+  const newConditionNews: NewsItem[] = [];
 
   // Atualiza todos os jogadores
   const updatedPlayers: Player[] = career.jogadores.map((p) => {
-    if (!clubsThatPlayed.has(p.clubId)) {
+    const clubMatch = clubMatchInfo.get(p.clubId);
+    if (!clubMatch) {
       if (p.atributos.energia >= 100) return p;
+      const idleGain = computeRestDayEnergyGain(p, restDaysBeforeMatch + 1);
       return {
         ...p,
         atributos: {
           ...p.atributos,
-          energia: clamp(p.atributos.energia + idleClubRecovery, 20, 100),
+          energia: clamp(p.atributos.energia + idleGain, 20, 100),
         },
       };
     }
+
+    const club = clubById.get(p.clubId);
+    const metrics = clubSquadMetrics.get(p.clubId) ?? {
+      avgStarterOvr: 72,
+      avgSquadSalary: 200_000,
+    };
+    const moraleCtx = club
+      ? {
+          club,
+          avgStarterOvr: metrics.avgStarterOvr,
+          avgSquadSalary: metrics.avgSquadSalary,
+          seasonYear: career.temporada.ano,
+          teamResult: clubMatch.teamResult,
+        }
+      : null;
 
     const delta = playerMatchDelta.get(p.id);
     if (!delta) {
-      // Jogador não entrou em campo: recupera energia e reduz contadores de lesão/suspensão
+      // Jogador não entrou em campo: recupera energia, cumpre 1 rodada de lesão e cumpre suspensão DA competição jogada
+      const nextLesao = Math.max(0, p.lesionadoRodadas - 1);
+      const servedSusp = serveCompetitionSuspension(p, clubMatch.competitionId);
+      const unusedGain = computeRestDayEnergyGain(p, restDaysBeforeMatch + 1) + 4;
+      const nextMorale = moraleCtx
+        ? computeRealisticMorale(p, moraleCtx, {
+            played: false,
+            minutes: 0,
+            gols: 0,
+            assistencias: 0,
+            vermelhos: 0,
+            rating: 6.5,
+            injuredThisMatch: false,
+          })
+        : p.atributos.moral;
+
       return {
         ...p,
-        lesionadoRodadas: Math.max(0, p.lesionadoRodadas - 1),
-        suspensoRodadas: Math.max(0, p.suspensoRodadas - 1),
+        lesionadoRodadas: nextLesao,
+        lesaoGravidade: nextLesao > 0 ? p.lesaoGravidade : undefined,
+        lesaoDescricao: nextLesao > 0 ? p.lesaoDescricao : undefined,
+        lesaoRetornoData: nextLesao > 0 ? p.lesaoRetornoData : undefined,
+        suspensoRodadas: servedSusp.suspensoRodadas,
+        suspensoPorCompeticao: servedSusp.suspensoPorCompeticao,
         atributos: {
           ...p.atributos,
-          energia: clamp(p.atributos.energia + unusedPlayerRecovery, 20, 100),
+          energia: clamp(p.atributos.energia + unusedGain, 20, 100),
+          moral: nextMorale,
         },
       };
     }
 
-    const prevJogos = p.estatisticas.jogos;
-    const nextJogos = prevJogos + 1;
-    const nextNotaMedia =
-      Math.round(
-        ((p.estatisticas.notaMedia * prevJogos + delta.rating) / nextJogos) * 100
-      ) / 100;
+    const { estatisticas, yellowSuspension } = applyMatchToPlayerStats(
+      p.estatisticas,
+      delta.competitionId,
+      {
+        gols: delta.gols,
+        assistencias: delta.assistencias,
+        amarelos: delta.amarelos,
+        vermelhos: delta.vermelhos,
+        rating: delta.rating,
+      },
+      legacyCompStatsIndex?.get(p.id)
+    );
 
-    const prevYellows = p.estatisticas.cartoesAmarelos;
-    const prevAccum = p.estatisticas.amarelosAcumulados ?? (prevYellows % 3);
-    const nextYellows = prevYellows + delta.amarelos;
-    let nextAccum = prevAccum;
-    let yellowSuspension = 0;
+    const newBanRounds = Math.max(delta.suspendedRounds, yellowSuspension);
+    const updatedSusp = applyCompetitionSuspension(p, delta.competitionId, newBanRounds);
 
-    // 2º amarelo no mesmo jogo já gera 1 jogo de suspensão (vermelho indireto)
-    // Vermelho direto gera 2 jogos de suspensão
-    // Cartão amarelo simples acumula; ao chegar no 3º -> 1 jogo de suspensão e zera o contador
-    if (delta.amarelos === 1 && delta.vermelhos === 0) {
-      const candidateAccum = prevAccum + 1;
-      if (candidateAccum >= 3) {
-        yellowSuspension = 1;
-        nextAccum = 0;
-      } else {
-        nextAccum = candidateAccum;
+    // Detalhes clínicos de lesão (gravidade + descrição + previsão de retorno)
+    let nextLesao = p.lesionadoRodadas;
+    let nextLesaoGravidade = p.lesaoGravidade;
+    let nextLesaoDescricao = p.lesaoDescricao;
+    let nextLesaoRetornoData = p.lesaoRetornoData;
+
+    if (delta.rawInjuryType) {
+      const details = generateInjuryDetails(delta.rawInjuryType, p, delta.newEnergy, delta.matchDate);
+      if (details.rodadas >= nextLesao) {
+        nextLesao = details.rodadas;
+        nextLesaoGravidade = details.gravidade;
+        nextLesaoDescricao = details.descricao;
+        nextLesaoRetornoData = details.retornoData;
+      }
+
+      if (p.clubId === career.clubIdUsuario) {
+        const gravLabel =
+          details.gravidade === 'GRAVE'
+            ? 'Lesão grave'
+            : details.gravidade === 'MODERADA'
+              ? 'Lesão moderada'
+              : 'Lesão leve';
+        newConditionNews.push({
+          id: `news-inj-${p.id}-${delta.matchDate}-${Date.now()}`,
+          data: delta.matchDate,
+          tipo: 'LESAO',
+          titulo: `DM: ${p.nome} sofre ${details.descricao.toLowerCase()}`,
+          resumo: `${gravLabel} diagnosticada após a partida. Desfalque estimado em ${details.rodadas} jogo(s) (retorno previsto para ${formatDateBR(details.retornoData)}).`,
+          playerId: p.id,
+          clubId: p.clubId,
+        });
       }
     }
 
+    if (newBanRounds > 0 && p.clubId === career.clubIdUsuario) {
+      const compName = compById.get(delta.competitionId)?.nomeCurto ?? 'competição';
+      const reason = delta.isDirectRed
+        ? 'expulsão direta'
+        : delta.vermelhos > 0
+          ? 'expulsão por 2º cartão amarelo'
+          : 'acúmulo de 3 cartões amarelos';
+      newConditionNews.push({
+        id: `news-susp-${p.id}-${delta.matchDate}-${Date.now()}`,
+        data: delta.matchDate,
+        tipo: 'SUSPENSAO',
+        titulo: `Suspensão: ${p.nome} fora na ${compName}`,
+        resumo: `Suspenso automaticamente por ${newBanRounds} jogo(s) na ${compName} por ${reason}.`,
+        playerId: p.id,
+        clubId: p.clubId,
+      });
+    }
+
+    // Energia pós-jogo: preserva o desgaste real da partida (independente se o usuário avançou dia a dia ou pulou para o jogo)
+    const drainDuringMatch = Math.max(0, p.atributos.energia - delta.newEnergy);
+    const effectivePreMatchEnergy = clamp(
+      p.atributos.energia + computeRestDayEnergyGain(p, restDaysBeforeMatch),
+      15,
+      100
+    );
+    const postMatchEnergy = clamp(effectivePreMatchEnergy - drainDuringMatch, 15, 100);
+    const overnightGain = Math.min(3, Math.round(computeRestDayEnergyGain(p, 1) * 0.5));
+    const finalEnergy = clamp(postMatchEnergy + overnightGain, 15, 100);
+
+    const nextMorale = moraleCtx
+      ? computeRealisticMorale(p, moraleCtx, {
+          played: true,
+          minutes: delta.minutes,
+          gols: delta.gols,
+          assistencias: delta.assistencias,
+          vermelhos: delta.vermelhos,
+          rating: delta.rating,
+          injuredThisMatch: Boolean(delta.rawInjuryType),
+        })
+      : p.atributos.moral;
+
     return {
       ...p,
-      lesionadoRodadas: Math.max(p.lesionadoRodadas, delta.injuryRounds),
-      suspensoRodadas: Math.max(delta.suspendedRounds, yellowSuspension),
+      lesionadoRodadas: nextLesao,
+      lesaoGravidade: nextLesao > 0 ? nextLesaoGravidade : undefined,
+      lesaoDescricao: nextLesao > 0 ? nextLesaoDescricao : undefined,
+      lesaoRetornoData: nextLesao > 0 ? nextLesaoRetornoData : undefined,
+      suspensoRodadas: updatedSusp.suspensoRodadas,
+      suspensoPorCompeticao: updatedSusp.suspensoPorCompeticao,
       atributos: {
         ...p.atributos,
-        energia: clamp(delta.newEnergy + playedPostMatchRecovery, 20, 100),
-        moral: clamp(p.atributos.moral + delta.moraleDelta, 15, 100),
+        energia: finalEnergy,
+        moral: nextMorale,
       },
-      estatisticas: {
-        jogos: nextJogos,
-        gols: p.estatisticas.gols + delta.gols,
-        assistencias: p.estatisticas.assistencias + delta.assistencias,
-        cartoesAmarelos: nextYellows,
-        cartoesVermelhos: p.estatisticas.cartoesVermelhos + delta.vermelhos,
-        notaMedia: nextNotaMedia,
-        amarelosAcumulados: nextAccum,
-      },
+      estatisticas,
     };
   });
 
-  // Atualiza bilheteria dos clubes mandantes e extrato financeiro do usuário
-  const revenueByClub = new Map<string, number>();
+  // Atualiza bilheteria líquida dos mandantes, custos de viagem dos visitantes e extrato do usuário
+  const cashDeltaByClub = new Map<string, number>();
   const newTransactions = [...career.financasHistorico];
 
   for (const res of resultsByFixtureId.values()) {
-    revenueByClub.set(res.home.clubId, (revenueByClub.get(res.home.clubId) ?? 0) + res.renda);
+    // 1. Bilheteria líquida do mandante
+    cashDeltaByClub.set(
+      res.home.clubId,
+      (cashDeltaByClub.get(res.home.clubId) ?? 0) + res.renda
+    );
     if (res.home.clubId === career.clubIdUsuario) {
       newTransactions.push({
         id: `tx-gate-${res.fixtureId}-${Date.now()}`,
         data: res.data,
-        descricao: `Bilheteria vs ${res.away.clubNome} (${res.publico.toLocaleString('pt-BR')} pagantes)`,
+        descricao: `Bilheteria líquida vs ${res.away.clubNome} (${res.publico.toLocaleString('pt-BR')} pagantes)`,
         categoria: 'BILHETERIA',
         valor: res.renda,
       });
+    }
+
+    // 2. Custo de viagem e logística do visitante (jogo fora de casa)
+    const awayClubObj = clubById.get(res.away.clubId);
+    const homeClubObj = clubById.get(res.home.clubId);
+    if (awayClubObj) {
+      const comp = compById.get(res.competitionId);
+      const travelCost = computeAwayMatchTravelCost(
+        awayClubObj,
+        homeClubObj ?? { estado: '', pais: 'Exterior' },
+        comp ?? { categoria: inferCompetitionCategoryFromId(res.competitionId), nomeCurto: '' }
+      );
+      if (travelCost > 0) {
+        cashDeltaByClub.set(
+          res.away.clubId,
+          (cashDeltaByClub.get(res.away.clubId) ?? 0) - travelCost
+        );
+        if (res.away.clubId === career.clubIdUsuario) {
+          const compLabel = comp?.nomeCurto ? ` · ${comp.nomeCurto}` : '';
+          newTransactions.push({
+            id: `tx-travel-${res.fixtureId}-${Date.now()}`,
+            data: res.data,
+            descricao: `Viagem e logística — fora vs ${res.home.clubNome}${compLabel}`,
+            categoria: 'OPERACIONAL',
+            valor: -travelCost,
+          });
+        }
+      }
     }
   }
 
   // Atualiza clubes (caixa + tática do usuário caso ele tenha alterado na partida)
   const updatedClubs: Club[] = career.clubes.map((c) => {
-    const gateIncome = revenueByClub.get(c.id) ?? 0;
+    const matchCashDelta = cashDeltaByClub.get(c.id) ?? 0;
     let nextTatica = c.tatica;
 
     if (c.id === career.clubIdUsuario) {
@@ -1516,7 +1740,7 @@ export function commitMatchdayToCareer(
 
     return {
       ...c,
-      orcamentoAtual: c.orcamentoAtual + gateIncome,
+      orcamentoAtual: c.orcamentoAtual + matchCashDelta,
       tatica: nextTatica,
     };
   });
@@ -1547,8 +1771,10 @@ export function commitMatchdayToCareer(
     return { ...comp, rodadaAtual };
   });
 
-  // Escala automaticamente substitutos da mesma posição para qualquer titular suspenso/lesionado
+  // Escala automaticamente substitutos apenas para clubes da IA;
+  // no clube do usuário, o treinador vê os alertas no Elenco & Tática e decide a rotação.
   const healedClubs: Club[] = updatedClubs.map((c) => {
+    if (c.id === career.clubIdUsuario) return c;
     const squad = updatedPlayers.filter((p) => p.clubId === c.id);
     const { tactics } = autoReplaceUnavailableStarters(c, squad);
     return { ...c, tatica: tactics };
@@ -1556,6 +1782,10 @@ export function commitMatchdayToCareer(
 
   // Avança data atual para 1 dia após o jogo disputado
   const nextDate = addDaysISO(userMatchResult.data, 1);
+  const mergedNews =
+    newConditionNews.length > 0
+      ? [...newConditionNews, ...(career.noticias ?? [])].slice(0, 60)
+      : career.noticias;
 
   const preAdvanceCareer: CareerSave = {
     ...career,
@@ -1563,6 +1793,7 @@ export function commitMatchdayToCareer(
     clubes: healedClubs,
     jogadores: updatedPlayers,
     financasHistorico: newTransactions,
+    noticias: mergedNews,
     temporada: {
       ...career.temporada,
       dataAtual: nextDate > career.temporada.dataAtual ? nextDate : career.temporada.dataAtual,

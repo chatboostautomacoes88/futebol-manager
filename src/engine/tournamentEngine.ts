@@ -8,6 +8,7 @@ import {
 } from '../types';
 import { WORLD_CLUBS } from '../data/externalClubs';
 import { buildAllClubsMap } from './clubResolver';
+import { TOURNAMENT_PRIZES_BRL } from './financeEngine';
 
 export function addDaysISO(baseIso: string, days: number): string {
   const [y, m, d] = baseIso.split('-').map(Number);
@@ -462,19 +463,19 @@ function createSingleLegFixture(params: {
 }
 
 const COPA_BRASIL_PHASES = [
-  { fase: '1ª Fase', rIda: 1, rVolta: 2, nextFase: '2ª Fase', nextIda: '-03-18', nextVolta: '-04-01', prize: 1800000 },
-  { fase: '2ª Fase', rIda: 3, rVolta: 4, nextFase: 'Oitavas', nextIda: '-05-13', nextVolta: '-05-27', prize: 3500000 },
-  { fase: 'Oitavas', rIda: 5, rVolta: 6, nextFase: 'Quartas', nextIda: '-08-12', nextVolta: '-08-26', prize: 4800000 },
-  { fase: 'Quartas', rIda: 7, rVolta: 8, nextFase: 'Semifinal', nextIda: '-10-14', nextVolta: '-10-28', prize: 9500000 },
-  { fase: 'Semifinal', rIda: 9, rVolta: 10, nextFase: 'Final', nextIda: '-11-11', nextVolta: '-11-18', prize: 18000000 },
-  { fase: 'Final', rIda: 11, rVolta: 12, nextFase: null, nextIda: '', nextVolta: '', prize: 45000000 },
+  { fase: '1ª Fase', rIda: 1, rVolta: 2, nextFase: '2ª Fase', nextIda: '-03-18', nextVolta: '-04-01', prize: TOURNAMENT_PRIZES_BRL.COPA_BRASIL['1ª Fase'] },
+  { fase: '2ª Fase', rIda: 3, rVolta: 4, nextFase: 'Oitavas', nextIda: '-05-13', nextVolta: '-05-27', prize: TOURNAMENT_PRIZES_BRL.COPA_BRASIL['2ª Fase'] },
+  { fase: 'Oitavas', rIda: 5, rVolta: 6, nextFase: 'Quartas', nextIda: '-08-12', nextVolta: '-08-26', prize: TOURNAMENT_PRIZES_BRL.COPA_BRASIL.Oitavas },
+  { fase: 'Quartas', rIda: 7, rVolta: 8, nextFase: 'Semifinal', nextIda: '-10-14', nextVolta: '-10-28', prize: TOURNAMENT_PRIZES_BRL.COPA_BRASIL.Quartas },
+  { fase: 'Semifinal', rIda: 9, rVolta: 10, nextFase: 'Final', nextIda: '-11-11', nextVolta: '-11-18', prize: TOURNAMENT_PRIZES_BRL.COPA_BRASIL.Semifinal },
+  { fase: 'Final', rIda: 11, rVolta: 12, nextFase: null, nextIda: '', nextVolta: '', prize: TOURNAMENT_PRIZES_BRL.COPA_BRASIL.FinalCampeao },
 ] as const;
 
 const CONMEBOL_KO_PHASES = [
-  { fase: 'Oitavas', rIda: 7, rVolta: 8, nextFase: 'Quartas', nextIdaLib: '-08-19', nextVoltaLib: '-09-02', nextIdaSul: '-08-20', nextVoltaSul: '-09-03', prizeLib: 6500000, prizeSul: 3200000 },
-  { fase: 'Quartas', rIda: 9, rVolta: 10, nextFase: 'Semifinal', nextIdaLib: '-09-23', nextVoltaLib: '-10-07', nextIdaSul: '-09-24', nextVoltaSul: '-10-08', prizeLib: 9500000, prizeSul: 4500000 },
-  { fase: 'Semifinal', rIda: 11, rVolta: 12, nextFase: 'Final', nextIdaLib: '-11-28', nextVoltaLib: '', nextIdaSul: '-11-21', nextVoltaSul: '', prizeLib: 16000000, prizeSul: 8000000 },
-  { fase: 'Final', rIda: 13, rVolta: 13, nextFase: null, nextIdaLib: '', nextVoltaLib: '', nextIdaSul: '', nextVoltaSul: '', prizeLib: 65000000, prizeSul: 25000000 },
+  { fase: 'Oitavas', rIda: 7, rVolta: 8, nextFase: 'Quartas', nextIdaLib: '-08-19', nextVoltaLib: '-09-02', nextIdaSul: '-08-20', nextVoltaSul: '-09-03', prizeLib: TOURNAMENT_PRIZES_BRL.LIBERTADORES.Oitavas, prizeSul: TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.Oitavas },
+  { fase: 'Quartas', rIda: 9, rVolta: 10, nextFase: 'Semifinal', nextIdaLib: '-09-23', nextVoltaLib: '-10-07', nextIdaSul: '-09-24', nextVoltaSul: '-10-08', prizeLib: TOURNAMENT_PRIZES_BRL.LIBERTADORES.Quartas, prizeSul: TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.Quartas },
+  { fase: 'Semifinal', rIda: 11, rVolta: 12, nextFase: 'Final', nextIdaLib: '-11-28', nextVoltaLib: '', nextIdaSul: '-11-21', nextVoltaSul: '', prizeLib: TOURNAMENT_PRIZES_BRL.LIBERTADORES.Semifinal, prizeSul: TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.Semifinal },
+  { fase: 'Final', rIda: 13, rVolta: 13, nextFase: null, nextIdaLib: '', nextVoltaLib: '', nextIdaSul: '', nextVoltaSul: '', prizeLib: TOURNAMENT_PRIZES_BRL.LIBERTADORES.FinalCampeao, prizeSul: TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.FinalCampeao },
 ] as const;
 
 /**
@@ -632,11 +633,24 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
         if (finalRes) {
           c.campeaoClubId = finalRes.winnerId;
           c.faseAtual = 'Encerrado';
-          const prize = c.estado === 'SP' ? 5000000 : 3200000;
+          const prize =
+            c.estado === 'SP'
+              ? TOURNAMENT_PRIZES_BRL.ESTADUAL_SP_CAMPEAO
+              : TOURNAMENT_PRIZES_BRL.ESTADUAL_OUTRO_CAMPEAO;
+          const runnerUpPrize =
+            c.estado === 'SP'
+              ? TOURNAMENT_PRIZES_BRL.ESTADUAL_SP_VICE
+              : TOURNAMENT_PRIZES_BRL.ESTADUAL_OUTRO_VICE;
           creditPrize(
             finalRes.winnerId,
             prize,
             `Premiação de Campeão — ${c.nome}`,
+            currentFinals[1].data
+          );
+          creditPrize(
+            finalRes.loserId,
+            runnerUpPrize,
+            `Premiação de Vice-Campeão — ${c.nome}`,
             currentFinals[1].data
           );
         }
@@ -715,6 +729,12 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
                 `Premiação de Campeão — ${c.nome}`,
                 phaseFixtures[phaseFixtures.length - 1].data
               );
+              creditPrize(
+                finalRes.loserId,
+                TOURNAMENT_PRIZES_BRL.COPA_BRASIL.FinalVice,
+                `Premiação de Vice-Campeão — ${c.nome}`,
+                phaseFixtures[phaseFixtures.length - 1].data
+              );
             }
           }
         }
@@ -756,13 +776,17 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
 
           creditPrize(
             homeSeedId,
-            isLib ? 5500000 : 2400000,
+            isLib
+              ? TOURNAMENT_PRIZES_BRL.LIBERTADORES.OitavasClassificacao
+              : TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.OitavasClassificacao,
             `${c.nomeCurto} — Classificação às Oitavas`,
             lastGroupDate
           );
           creditPrize(
             awaySeedId,
-            isLib ? 5500000 : 2400000,
+            isLib
+              ? TOURNAMENT_PRIZES_BRL.LIBERTADORES.OitavasClassificacao
+              : TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.OitavasClassificacao,
             `${c.nomeCurto} — Classificação às Oitavas`,
             lastGroupDate
           );
@@ -872,6 +896,14 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
                 finalRes.winnerId,
                 isLib ? phase.prizeLib : phase.prizeSul,
                 `Premiação de Campeão — ${c.nome}`,
+                lastDate
+              );
+              creditPrize(
+                finalRes.loserId,
+                isLib
+                  ? TOURNAMENT_PRIZES_BRL.LIBERTADORES.FinalVice
+                  : TOURNAMENT_PRIZES_BRL.SUL_AMERICANA.FinalVice,
+                `Premiação de Vice-Campeão — ${c.nome}`,
                 lastDate
               );
             }
@@ -1035,8 +1067,14 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
         c.faseAtual = 'Encerrado';
         creditPrize(
           res.winnerId,
-          40000000,
+          TOURNAMENT_PRIZES_BRL.MUNDIAL_CAMPEAO,
           `Premiação de Campeão — ${c.nome}`,
+          finalMatch[0].data
+        );
+        creditPrize(
+          res.loserId,
+          TOURNAMENT_PRIZES_BRL.MUNDIAL_VICE,
+          `Premiação de Vice-Campeão — ${c.nome}`,
           finalMatch[0].data
         );
       }

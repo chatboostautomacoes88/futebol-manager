@@ -94,7 +94,11 @@ export function TopBar({
           <div className="flex items-center gap-2">
             <Wallet className="w-3.5 h-3.5 text-slate-500" />
             <span className="text-slate-400">Caixa</span>
-            <span className="font-mono font-semibold text-emerald-400">
+            <span
+              className={`font-mono font-semibold ${
+                club.orcamentoAtual < 0 ? 'text-rose-400' : 'text-emerald-400'
+              }`}
+            >
               {formatCurrencyBRL(club.orcamentoAtual, true)}
             </span>
           </div>

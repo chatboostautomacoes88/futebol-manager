@@ -1,5 +1,6 @@
 import { CareerSave, Club, IncomingTransferOffer, NewsItem, Player } from '../types';
 import { formatCurrencyBRL } from './formatters';
+import { processMonthlyFinancesTick } from './financeEngine';
 import { processSponsorshipTick } from './sponsorshipEngine';
 import { FREE_AGENT_CLUB_ID } from './squadGenerator';
 
@@ -355,5 +356,6 @@ export function processMarketInterestTick(career: CareerSave, currentDate: strin
 
   nextCareer = processUnhappyPlayersTick(nextCareer, currentDate);
   nextCareer = processSponsorshipTick(nextCareer, currentDate);
+  nextCareer = processMonthlyFinancesTick(nextCareer, currentDate);
   return nextCareer;
 }

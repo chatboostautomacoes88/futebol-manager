@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames';
 import { sanitizeImageUrl } from './formatters';
+import { isPlayerSuspendedForCompetition } from './playerCondition';
 
 export const FREE_AGENT_CLUB_ID = 'FREE_AGENT';
 export const MAX_BENCH_SIZE = 12;
@@ -224,14 +225,15 @@ export function calculateMarketValue(overall: number, idade: number, potencial: 
 }
 
 /**
- * Calcula salário mensal realista em R$ para o futebol brasileiro.
+ * Calcula salário mensal realista em R$ para o futebol brasileiro (escala 2025/2026).
+ * Evita folhas artificiais acima de R$ 40M/mês na Série A ou R$ 10M/mês na Série B.
  */
 export function calculateMonthlySalary(overall: number, idade: number, clubReputation: number): number {
-  const qualityFactor = Math.pow(Math.max(1, overall - 48), 2.35) * 420;
-  const repFactor = 0.72 + (clubReputation / 100) * 0.6;
-  const experienceFactor = idade <= 19 ? 0.45 : idade <= 22 ? 0.72 : idade >= 30 ? 1.15 : 1.0;
+  const qualityFactor = Math.pow(Math.max(1, overall - 54), 2.85) * 62;
+  const repFactor = 0.5 + Math.max(0, clubReputation - 55) * 0.0205;
+  const experienceFactor = idade <= 19 ? 0.42 : idade <= 22 ? 0.68 : idade >= 30 ? 1.12 : 1.0;
 
-  const raw = (18000 + qualityFactor) * repFactor * experienceFactor;
+  const raw = (12000 + qualityFactor) * repFactor * experienceFactor;
   if (raw >= 200000) return Math.round(raw / 10000) * 10000;
   if (raw >= 50000) return Math.round(raw / 5000) * 5000;
   return Math.max(15000, Math.round(raw / 1000) * 1000);
@@ -422,7 +424,8 @@ export interface AutoReplacementRecord {
  */
 export function autoReplaceUnavailableStarters(
   club: Club,
-  players: Player[]
+  players: Player[],
+  competitionId?: string
 ): { tactics: ClubTactics; replacements: AutoReplacementRecord[] } {
   const byId = new Map(players.map((p) => [p.id, p]));
   const currentStarters = [...club.tatica.titularesIds];
@@ -431,7 +434,8 @@ export function autoReplaceUnavailableStarters(
   const nextStarters = [...currentStarters];
   const starterSet = new Set(nextStarters);
 
-  const isAvailable = (p: Player) => p.lesionadoRodadas <= 0 && p.suspensoRodadas <= 0;
+  const isAvailable = (p: Player) =>
+    p.lesionadoRodadas <= 0 && !isPlayerSuspendedForCompetition(p, competitionId);
 
   for (let i = 0; i < nextStarters.length; i++) {
     const outId = nextStarters[i];
@@ -462,7 +466,7 @@ export function autoReplaceUnavailableStarters(
       inPlayerId: bestIn.id,
       inPlayerNome: bestIn.nome,
       posicao: targetPos,
-      reason: outPlayer.suspensoRodadas > 0 ? 'SUSPENSO' : 'LESIONADO',
+      reason: isPlayerSuspendedForCompetition(outPlayer, competitionId) ? 'SUSPENSO' : 'LESIONADO',
     });
   }
 

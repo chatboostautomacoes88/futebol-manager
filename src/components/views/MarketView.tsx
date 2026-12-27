@@ -24,6 +24,7 @@ import {
   PlayerPosition,
   PlayerTransferRequest,
 } from '../../types';
+import { isTransferEmbargoActive } from '../../engine/financeEngine';
 import {
   formatCurrencyBRL,
   formatCurrencyEUR,
@@ -281,12 +282,31 @@ export function MarketView({
         <div className="flex items-center justify-between sm:justify-end gap-4 text-xs tabular-nums shrink-0">
           <div>
             <span className="text-slate-400">Caixa: </span>
-            <span className="font-mono font-bold text-emerald-400 whitespace-nowrap">
+            <span
+              className={`font-mono font-bold whitespace-nowrap ${
+                userClub.orcamentoAtual < 0 ? 'text-rose-400' : 'text-emerald-400'
+              }`}
+            >
               {formatCurrencyBRL(userClub.orcamentoAtual, true)}
             </span>
           </div>
         </div>
       </section>
+
+      {isTransferEmbargoActive(userClub.orcamentoAtual) && (
+        <section className="bg-rose-950/35 border border-rose-500/45 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-rose-200">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-semibold text-rose-100">
+              Bloqueio de Contratações Ativo:
+            </span>{' '}
+            o caixa está negativo ({formatCurrencyBRL(userClub.orcamentoAtual, true)}). A diretoria
+            suspendeu compras e contratações de livres até o saldo voltar ao positivo. Use as abas{' '}
+            <strong className="text-white">Elenco &amp; Contratos</strong> e{' '}
+            <strong className="text-white">Propostas</strong> para vender atletas.
+          </div>
+        </section>
+      )}
 
       {/* Transfer Window Status Strip */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
@@ -734,20 +754,36 @@ export function MarketView({
                         {tab === 'scout' ? (
                           <button
                             type="button"
+                            disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
                             onClick={() => setNegotiatingPlayer(player)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                            title={
+                              isTransferEmbargoActive(userClub.orcamentoAtual)
+                                ? 'Contratações bloqueadas: regularize o caixa negativo'
+                                : undefined
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
                           >
                             <Handshake className="w-3.5 h-3.5" />
-                            Fazer Proposta
+                            {isTransferEmbargoActive(userClub.orcamentoAtual)
+                              ? 'Bloqueado'
+                              : 'Fazer Proposta'}
                           </button>
                         ) : tab === 'free' ? (
                           <button
                             type="button"
+                            disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
                             onClick={() => setNegotiatingPlayer(player)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer"
+                            title={
+                              isTransferEmbargoActive(userClub.orcamentoAtual)
+                                ? 'Contratações bloqueadas: regularize o caixa negativo'
+                                : undefined
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 transition-colors cursor-pointer"
                           >
                             <UserCheck className="w-3.5 h-3.5" />
-                            Negociar Contrato
+                            {isTransferEmbargoActive(userClub.orcamentoAtual)
+                              ? 'Bloqueado'
+                              : 'Negociar Contrato'}
                           </button>
                         ) : (
                           <div className="inline-flex items-center gap-1.5">
@@ -930,15 +966,20 @@ export function MarketView({
                 <div className="flex justify-end pt-2">
                   <button
                     type="button"
+                    disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
                     onClick={() => {
                       const target = inspectedPlayer;
                       setInspectedPlayerId(null);
                       setNegotiatingPlayer(target);
                     }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-semibold text-xs cursor-pointer"
                   >
                     <Handshake className="w-3.5 h-3.5" />
-                    {isFreeAgentPlayer(inspectedPlayer) ? 'Negociar Contrato' : 'Fazer Proposta'}
+                    {isTransferEmbargoActive(userClub.orcamentoAtual)
+                      ? 'Contratações Bloqueadas (Caixa Negativo)'
+                      : isFreeAgentPlayer(inspectedPlayer)
+                        ? 'Negociar Contrato'
+                        : 'Fazer Proposta'}
                   </button>
                 </div>
               ) : (

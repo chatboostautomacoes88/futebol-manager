@@ -1,4 +1,6 @@
 import { Club, Player, PlayerPosition } from '../types';
+import { computeClubMonthlyPayroll } from './financeEngine';
+import { computeClubStrength } from './teamStrength';
 
 export const EUR_TO_BRL_RATE = 6.0;
 
@@ -171,6 +173,9 @@ export interface ClubSquadSummary {
   mediaIdade: number;
   mediaMoral: number;
   mediaEnergia: number;
+  folhaJogadores: number;
+  comissaoTecnica: number;
+  /** Folha mensal total debitada no fechamento (jogadores + comissão técnica) — fonte única de verdade */
   folhaMensal: number;
   valorElenco: number;
   contagemPorPosicao: Record<PlayerPosition, number>;
@@ -194,6 +199,8 @@ export function computeClubSquadSummary(club: Club, clubPlayers: Player[]): Club
       mediaIdade: 0,
       mediaMoral: 0,
       mediaEnergia: 0,
+      folhaJogadores: 0,
+      comissaoTecnica: 0,
       folhaMensal: 0,
       valorElenco: 0,
       contagemPorPosicao,
@@ -204,7 +211,6 @@ export function computeClubSquadSummary(club: Club, clubPlayers: Player[]): Club
   let sumAge = 0;
   let sumMorale = 0;
   let sumStamina = 0;
-  let folhaMensal = 0;
   let valorElenco = 0;
 
   for (const p of clubPlayers) {
@@ -212,25 +218,23 @@ export function computeClubSquadSummary(club: Club, clubPlayers: Player[]): Club
     sumAge += p.idade;
     sumMorale += p.atributos.moral;
     sumStamina += p.atributos.energia;
-    folhaMensal += p.salarioMensal;
     valorElenco += p.valorMercado;
     contagemPorPosicao[p.posicao]++;
   }
 
-  const starters = clubPlayers.filter((p) => club.tatica.titularesIds.includes(p.id));
-  const mediaTitulares =
-    starters.length > 0
-      ? Math.round((starters.reduce((acc, p) => acc + p.overall, 0) / starters.length) * 10) / 10
-      : Math.round((sumOvr / count) * 10) / 10;
+  const payroll = computeClubMonthlyPayroll(club, clubPlayers);
+  const strength = computeClubStrength(club, clubPlayers);
 
   return {
     totalJogadores: count,
-    mediaOverall: Math.round((sumOvr / count) * 10) / 10,
-    mediaTitulares,
+    mediaOverall: strength.forcaElenco,
+    mediaTitulares: strength.forcaTitular,
     mediaIdade: Math.round((sumAge / count) * 10) / 10,
     mediaMoral: Math.round(sumMorale / count),
     mediaEnergia: Math.round(sumStamina / count),
-    folhaMensal,
+    folhaJogadores: payroll.folhaJogadores,
+    comissaoTecnica: payroll.comissaoTecnica,
+    folhaMensal: payroll.folhaTotalMensal,
     valorElenco,
     contagemPorPosicao,
   };

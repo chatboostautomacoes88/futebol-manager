@@ -41,6 +41,16 @@ export interface PlayerAttributes {
   energia: number; // 1 - 100
 }
 
+export interface PlayerCompetitionStats {
+  jogos: number;
+  gols: number;
+  assistencias: number;
+  cartoesAmarelos: number;
+  cartoesVermelhos: number;
+  notaMedia: number;
+  amarelosAcumulados?: number; // 0..2 nesta competição; zera ao atingir 3 (1 jogo de suspensão)
+}
+
 export interface PlayerSeasonStats {
   jogos: number;
   gols: number;
@@ -49,6 +59,8 @@ export interface PlayerSeasonStats {
   cartoesVermelhos: number;
   notaMedia: number;
   amarelosAcumulados?: number; // 0..2; zera ao atingir 3 (1 jogo de suspensão)
+  /** Estatísticas discriminadas por competitionId na temporada atual */
+  porCompeticao?: Record<string, PlayerCompetitionStats>;
 }
 
 export type GameDifficulty = 'FACIL' | 'DIFICIL';
@@ -131,12 +143,24 @@ export interface NewsItem {
   data: string;
   titulo: string;
   resumo: string;
-  tipo: 'CONTRATACAO' | 'VENDA' | 'CLUBE' | 'PROPOSTA' | 'PATROCINIO' | 'RENOVACAO' | 'INSATISFACAO';
+  tipo:
+    | 'CONTRATACAO'
+    | 'VENDA'
+    | 'CLUBE'
+    | 'PROPOSTA'
+    | 'PATROCINIO'
+    | 'RENOVACAO'
+    | 'INSATISFACAO'
+    | 'FINANCEIRO'
+    | 'LESAO'
+    | 'SUSPENSAO';
   playerId?: string;
   clubId?: string;
   fromClubId?: string;
   valor?: number;
 }
+
+export type PlayerInjurySeverity = 'LEVE' | 'MODERADA' | 'GRAVE';
 
 export interface Player {
   id: string;
@@ -158,7 +182,12 @@ export interface Player {
   contratoAteAno: number;
   listadoTransferencia: boolean;
   lesionadoRodadas: number;
+  lesaoGravidade?: PlayerInjurySeverity;
+  lesaoDescricao?: string;
+  lesaoRetornoData?: string; // ISO YYYY-MM-DD estimado
   suspensoRodadas: number;
+  /** Jogos de suspensão restantes discriminados por competitionId */
+  suspensoPorCompeticao?: Record<string, number>;
   estatisticas: PlayerSeasonStats;
   photoUrl?: string;
   papelElenco?: SquadRolePromise;
@@ -325,12 +354,39 @@ export interface StandingRow {
   ultimosJogos: ('V' | 'E' | 'D')[];
 }
 
+export type FinancialTransactionCategory =
+  | 'ORCAMENTO_INICIAL'
+  | 'BILHETERIA'
+  | 'TRANSFERENCIA'
+  | 'SALARIOS'
+  | 'PATROCINIO'
+  | 'PREMIACAO'
+  | 'OPERACIONAL'
+  | 'MANUTENCAO';
+
 export interface FinancialTransaction {
   id: string;
   data: string;
   descricao: string;
-  categoria: 'BILHETERIA' | 'TRANSFERENCIA' | 'SALARIOS' | 'PATROCINIO' | 'PREMIACAO' | 'MANUTENCAO';
+  categoria: FinancialTransactionCategory;
   valor: number; // positivo = receita, negativo = despesa
+}
+
+export type FinancialCrisisLevel = 'SAUDAVEL' | 'ALERTA' | 'CRITICO' | 'RISCO_DEMISSAO';
+
+export interface ClubFinancialState {
+  /** Último mês (YYYY-MM) cujo fechamento mensal (folha + custos operacionais) já foi debitado */
+  ultimoMesFechado?: string;
+  /** Quantos fechamentos mensais consecutivos terminaram com caixa negativo */
+  mesesCaixaNegativoConsecutivos: number;
+  /** Bloqueio imediato de novas contratações quando o caixa está negativo */
+  bloqueioContratacoes: boolean;
+  /** Nível de gravidade financeira monitorado pela diretoria */
+  nivelCrise: FinancialCrisisLevel;
+  /** Índice 0..100 de risco de demissão por insolvência financeira (integra com confiança da diretoria) */
+  riscoDemissaoFinanceira: number;
+  /** Data ISO do último comunicado oficial da diretoria sobre crise financeira */
+  ultimoAlertaDiretoriaEm?: string;
 }
 
 export interface SeasonState {
@@ -390,6 +446,7 @@ export interface CareerSave {
   patrocinioAtivo?: ActiveSponsorContract | null;
   ofertasPatrocinio?: SponsorOffer[];
   pedidosTransferencia?: PlayerTransferRequest[];
+  financasEstado?: ClubFinancialState;
 }
 
 /**

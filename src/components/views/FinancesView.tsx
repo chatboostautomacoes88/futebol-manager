@@ -24,6 +24,12 @@ import {
   canRenewActiveSponsor,
   isSponsorContractExpired,
 } from '../../engine/sponsorshipEngine';
+import {
+  computeClubMonthlyOperatingCosts,
+  estimateAverageHomeMatchday,
+  getFinancialCategoryLabel,
+  syncClubFinancialHealth,
+} from '../../engine/financeEngine';
 
 interface FinancesViewProps {
   career: CareerSave;
@@ -55,10 +61,10 @@ export function FinancesView({
     return positions.map((pos) => {
       const group = userPlayers.filter((p) => p.posicao === pos);
       const total = group.reduce((acc, p) => acc + p.salarioMensal, 0);
-      const pct = summary.folhaMensal > 0 ? Math.round((total / summary.folhaMensal) * 100) : 0;
+      const pct = summary.folhaJogadores > 0 ? Math.round((total / summary.folhaJogadores) * 100) : 0;
       return { pos, count: group.length, total, pct };
     });
-  }, [userPlayers, summary.folhaMensal]);
+  }, [userPlayers, summary.folhaJogadores]);
 
   const topEarners = useMemo(() => {
     return [...userPlayers]
@@ -81,21 +87,23 @@ export function FinancesView({
       activeSponsor,
       userClub,
       currentDate,
-      career.dificuldade ?? 'FACIL'
+      career.dificuldade ?? 'FACIL',
+      career
     );
-  }, [activeSponsor, canRenew, userClub, currentDate, career.dificuldade]);
+  }, [activeSponsor, canRenew, userClub, currentDate, career]);
 
   const sponsorOffers = useMemo(() => {
     return [...(career.ofertasPatrocinio ?? [])].sort((a, b) => b.valorAnualBRL - a.valorAnualBRL);
   }, [career.ofertasPatrocinio]);
 
-  // Estimativa realista de renda por jogo em casa baseada em capacidade e reputação
-  const estimatedAttendance = Math.round(
-    userClub.capacidade * (0.35 + (userClub.reputacao / 100) * 0.45)
+  // Fonte única de verdade (financeEngine): bilheteria líquida média, custos operacionais e saúde financeira
+  const avgMatchday = useMemo(() => estimateAverageHomeMatchday(userClub), [userClub]);
+  const monthlyOps = useMemo(() => computeClubMonthlyOperatingCosts(userClub), [userClub]);
+  const financialHealth = useMemo(
+    () => syncClubFinancialHealth(userClub.orcamentoAtual, career.financasEstado, currentDate),
+    [userClub.orcamentoAtual, career.financasEstado, currentDate]
   );
-  const avgTicketPrice = userClub.divisao === 'A' ? 68 : 42;
-  const estimatedMatchdayRevenue = estimatedAttendance * avgTicketPrice;
-  const annualPayroll = summary.folhaMensal * 12;
+  const totalFixedMonthlyOutflow = summary.folhaMensal + monthlyOps.totalMensal;
 
   const confirmNetImpact = confirmOffer ? confirmOffer.luvasAssinaturaBRL - currentBreakFee : 0;
   const canAffordSwitch =
@@ -103,13 +111,50 @@ export function FinancesView({
 
   return (
     <div className="space-y-6">
+      {/* Financial Crisis / Board Embargo Banner */}
+      {financialHealth.nivelCrise !== 'SAUDAVEL' && (
+        <section className="bg-rose-950/35 border border-rose-500/45 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-rose-200">
+                {financialHealth.nivelCrise === 'RISCO_DEMISSAO'
+                  ? 'Risco Iminente de Demissão — Insolvência Financeira'
+                  : financialHealth.nivelCrise === 'CRITICO'
+                    ? 'Crise Financeira — Alerta Crítico da Diretoria'
+                    : 'Alerta da Diretoria — Caixa Negativo'}
+              </div>
+              <p className="text-xs text-rose-200/80 leading-relaxed">
+                Novas contratações estão <strong className="text-white">bloqueadas</strong> até o
+                saldo voltar ao positivo. Venda jogadores ou reduza a folha salarial para evitar
+                demissão.
+              </p>
+            </div>
+          </div>
+          <div className="flex sm:flex-col items-center sm:items-end gap-3 sm:gap-1 shrink-0 font-mono text-xs tabular-nums">
+            <span className="text-rose-300 font-semibold">
+              {financialHealth.mesesCaixaNegativoConsecutivos > 0
+                ? `${financialHealth.mesesCaixaNegativoConsecutivos} mês(es) no vermelho`
+                : 'Déficit em curso'}
+            </span>
+            <span className="text-[11px] text-rose-400">
+              Risco de demissão: {financialHealth.riscoDemissaoFinanceira}%
+            </span>
+          </div>
+        </section>
+      )}
+
       {/* KPI Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
           <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
             Saldo em Caixa
           </div>
-          <div className="font-mono text-lg sm:text-2xl font-bold text-emerald-400 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
+          <div
+            className={`font-mono text-lg sm:text-2xl font-bold mt-1.5 tabular-nums tracking-tight whitespace-nowrap ${
+              userClub.orcamentoAtual < 0 ? 'text-rose-400' : 'text-emerald-400'
+            }`}
+          >
             {formatCurrencyBRL(userClub.orcamentoAtual, true)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
@@ -119,13 +164,13 @@ export function FinancesView({
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
           <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
-            Folha Mensal
+            Custo Fixo / Mês
           </div>
-          <div className="font-mono text-lg sm:text-2xl font-bold text-slate-100 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
-            {formatCurrencyBRL(summary.folhaMensal, true)}
+          <div className="font-mono text-lg sm:text-2xl font-bold text-rose-300 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
+            -{formatCurrencyBRL(totalFixedMonthlyOutflow, true)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
-            Anual: {formatCurrencyBRL(annualPayroll, true)}
+            Folha {formatCurrencyBRL(summary.folhaMensal, true)} · Ops {formatCurrencyBRL(monthlyOps.totalMensal, true)}
           </div>
         </div>
 
@@ -147,13 +192,13 @@ export function FinancesView({
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
           <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
-            Bilheteria / Jogo
+            Bilheteria Líq. / Jogo
           </div>
           <div className="font-mono text-lg sm:text-2xl font-bold text-slate-100 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
-            {formatCurrencyBRL(estimatedMatchdayRevenue, true)}
+            {formatCurrencyBRL(avgMatchday.rendaLiquida, true)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
-            ~{formatNumberBR(estimatedAttendance)} pagantes
+            ~{formatNumberBR(avgMatchday.publico)} pag. · R$ {avgMatchday.precoMedioIngresso}
           </div>
         </div>
       </section>
@@ -273,7 +318,7 @@ export function FinancesView({
                   Nenhum Patrocinador Master ativo no momento
                 </div>
                 <p className="text-xs text-slate-400 mt-1">
-                  Busque propostas de empresas de tecnologia, IA, casas de apostas e multinacionais (de R$ 30M a R$ 300M/ano conforme a reputação do clube).
+                  Busque propostas de empresas de tecnologia, IA, casas de apostas e multinacionais com valores proporcionais à reputação, divisão e desempenho do clube.
                 </p>
               </div>
               <button
@@ -419,10 +464,10 @@ export function FinancesView({
       {/* Breakdown & Top Earners */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <section className="lg:col-span-6 bg-[#121824] border border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-100">Folha Salarial por Setor</h2>
-            <span className="font-mono text-xs text-slate-400 tabular-nums">
-              {formatCurrencyBRL(summary.folhaMensal)}/mês
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-100">Despesas Mensais Fixas</h2>
+            <span className="font-mono text-xs text-rose-300 font-semibold tabular-nums">
+              -{formatCurrencyBRL(totalFixedMonthlyOutflow)}/mês
             </span>
           </div>
 
@@ -450,6 +495,27 @@ export function FinancesView({
                 </div>
               </div>
             ))}
+          </div>
+
+          <div className="pt-3 border-t border-slate-800/80 space-y-2 text-xs tabular-nums">
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Comissão técnica &amp; staff</span>
+              <span className="font-mono font-semibold text-slate-200">
+                {formatCurrencyBRL(summary.comissaoTecnica, true)}/mês
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Estádio, CT e estrutura operacional</span>
+              <span className="font-mono font-semibold text-slate-200">
+                {formatCurrencyBRL(monthlyOps.totalMensal, true)}/mês
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400 text-[11px] pt-1 border-t border-slate-800/60">
+              <span>Projeção anual (folha + operacional)</span>
+              <span className="font-mono font-semibold text-rose-300">
+                -{formatCurrencyBRL(totalFixedMonthlyOutflow * 12, true)}/ano
+              </span>
+            </div>
           </div>
         </section>
 
@@ -521,7 +587,7 @@ export function FinancesView({
                       {formatDateBR(tx.data)}
                     </td>
                     <td className="py-2.5 px-2 font-mono text-xs text-slate-400 whitespace-nowrap">
-                      {tx.categoria}
+                      {getFinancialCategoryLabel(tx.categoria)}
                     </td>
                     <td className="py-2.5 px-2 text-slate-200">{tx.descricao}</td>
                     <td

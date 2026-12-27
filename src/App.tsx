@@ -42,6 +42,11 @@ import {
   generateMarketSponsorOffers,
   isSponsorContractExpired,
 } from './engine/sponsorshipEngine';
+import {
+  isTransferEmbargoActive,
+  normalizeLegacyCareerFinances,
+  syncClubFinancialHealth,
+} from './engine/financeEngine';
 import { formatCurrencyBRL, formatDateBR, sanitizeImageUrl } from './engine/formatters';
 import { parseCareerJson } from './engine/storage';
 import {
@@ -430,7 +435,8 @@ export default function App() {
         showToast(res.error ?? 'Não foi possível carregar a carreira.');
         return;
       }
-      const overlaid = applyGlobalPackMetadataToCareer(res.career, customDb);
+      const migratedCareer = normalizeLegacyCareerFinances(res.career);
+      const overlaid = applyGlobalPackMetadataToCareer(migratedCareer, customDb);
       skipNextAutoSaveRef.current = true;
       setCareer(overlaid.career);
       setCareerIdInUrl(overlaid.career.id);
@@ -683,11 +689,17 @@ export default function App() {
       return o;
     });
 
+    const nextUserCashAfterOffer = userClub.orcamentoAtual + offer.valorBRL;
     setCareer({
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: updatedClubs,
       jogadores: updatedPlayers,
+      financasEstado: syncClubFinancialHealth(
+        nextUserCashAfterOffer,
+        career.financasEstado,
+        career.temporada.dataAtual
+      ),
       propostasRecebidas: nextOffers,
       financasHistorico: [
         ...career.financasHistorico,
@@ -1002,14 +1014,20 @@ export default function App() {
       valor: offer.valorAnualBRL,
     };
 
+    const nextUserCashAfterSponsor = userClub.orcamentoAtual + cashDelta;
     const nextCareer: CareerSave = {
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: career.clubes.map((c) =>
-        c.id === userClub.id ? { ...c, orcamentoAtual: Math.max(0, c.orcamentoAtual + cashDelta) } : c
+        c.id === userClub.id ? { ...c, orcamentoAtual: nextUserCashAfterSponsor } : c
       ),
       patrocinioAtivo: activated,
       ofertasPatrocinio: (career.ofertasPatrocinio ?? []).filter((o) => o.id !== offer.id),
+      financasEstado: syncClubFinancialHealth(
+        nextUserCashAfterSponsor,
+        career.financasEstado,
+        currentDate
+      ),
       financasHistorico: [...career.financasHistorico, ...newTransactions],
       noticias: [newsItem, ...(career.noticias ?? [])].slice(0, 40),
     };
@@ -1040,7 +1058,8 @@ export default function App() {
       active,
       userClub,
       currentDate,
-      career.dificuldade ?? 'FACIL'
+      career.dificuldade ?? 'FACIL',
+      career
     );
 
     const monthAlreadyPaid = active.ultimoMesPago === currentMonthKey;
@@ -1084,13 +1103,19 @@ export default function App() {
       valor: renewalOffer.valorAnualBRL,
     };
 
+    const nextUserCashAfterRenew = userClub.orcamentoAtual + cashDelta;
     const nextCareer: CareerSave = {
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: career.clubes.map((c) =>
-        c.id === userClub.id ? { ...c, orcamentoAtual: c.orcamentoAtual + cashDelta } : c
+        c.id === userClub.id ? { ...c, orcamentoAtual: nextUserCashAfterRenew } : c
       ),
       patrocinioAtivo: activated,
+      financasEstado: syncClubFinancialHealth(
+        nextUserCashAfterRenew,
+        career.financasEstado,
+        currentDate
+      ),
       financasHistorico: [...career.financasHistorico, ...newTransactions],
       noticias: [newsItem, ...(career.noticias ?? [])].slice(0, 40),
     };
@@ -1120,7 +1145,8 @@ export default function App() {
       [],
       career.temporada.dataAtual,
       career.dificuldade ?? 'FACIL',
-      4
+      4,
+      career
     );
     if (fresh.length === 0) {
       showToast('Nenhuma nova empresa apresentou proposta hoje.');
@@ -1228,6 +1254,13 @@ export default function App() {
     const player = career.jogadores.find((p) => p.id === payload.playerId);
     if (!player || player.clubId === userClub.id) {
       showToast('Este jogador já pertence ao seu clube ou não foi encontrado.');
+      return false;
+    }
+
+    if (isTransferEmbargoActive(userClub.orcamentoAtual)) {
+      showToast(
+        'Contratações bloqueadas pela diretoria: regularize o caixa negativo vendendo atletas ou reduzindo a folha.'
+      );
       return false;
     }
 
@@ -1514,11 +1547,17 @@ export default function App() {
       valor: saleValue,
     };
 
+    const nextUserCashAfterSale = userClub.orcamentoAtual + saleValue;
     setCareer({
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: updatedClubs,
       jogadores: updatedPlayers,
+      financasEstado: syncClubFinancialHealth(
+        nextUserCashAfterSale,
+        career.financasEstado,
+        career.temporada.dataAtual
+      ),
       financasHistorico: [
         ...career.financasHistorico,
         {
@@ -1991,6 +2030,16 @@ export default function App() {
             <SquadTacticsView
               club={userClub}
               players={userPlayers}
+              competitions={career.temporada.competicoes}
+              nextCompetitionId={
+                career.temporada.partidas
+                  .filter(
+                    (f) =>
+                      f.status === 'AGENDADO' &&
+                      (f.homeClubId === userClub.id || f.awayClubId === userClub.id)
+                  )
+                  .sort((a, b) => a.data.localeCompare(b.data))[0]?.competitionId
+              }
               isCustomSquad={career.elencosCustomizadosIds.includes(userClub.id)}
               isAdmin={cloud.isAdmin}
               onUpdateTactics={handleUpdateTactics}

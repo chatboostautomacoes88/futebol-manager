@@ -31,6 +31,7 @@ import {
   POSITION_ORDER,
 } from '../../engine/formatters';
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
+import { computeScopedLeaders } from '../../engine/competitionStats';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge, CompetitionTrophyIcon } from '../CompetitionBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
@@ -61,6 +62,7 @@ export function CompetitionsView({
 
   const [activeCompId, setActiveCompId] = useState<string>(defaultComp.id);
   const [activeTab, setActiveTab] = useState<CompetitionTab>('standings');
+  const [statsScope, setStatsScope] = useState<'COMP' | 'ALL'>('COMP');
   const [selectedRound, setSelectedRound] = useState<number>(defaultComp.rodadaAtual || 1);
   const [selectedPhase, setSelectedPhase] = useState<string>('ALL');
   const [expandedFixtureId, setExpandedFixtureId] = useState<string | null>(null);
@@ -119,6 +121,7 @@ export function CompetitionsView({
     setSelectedRound(Math.max(1, Math.min(activeComp.totalRodadas, activeComp.rodadaAtual || 1)));
     setExpandedFixtureId(null);
     setSelectedPhase('ALL');
+    setStatsScope('COMP');
     if (isPureKnockout && activeTab === 'standings') {
       setActiveTab('knockout');
     } else if (!isPureKnockout && activeTab === 'knockout' && !hasKnockoutPhase) {
@@ -225,45 +228,19 @@ export function CompetitionsView({
     return computeClubSquadSummary(inspectedClub, inspectedPlayers);
   }, [inspectedClub, inspectedPlayers]);
 
-  const compPlayers = useMemo(() => {
-    const clubIdSet = new Set(activeComp.clubIds);
-    return career.jogadores.filter((p) => clubIdSet.has(p.clubId));
-  }, [career.jogadores, activeComp.clubIds]);
+  const scopedLeaders = useMemo(() => {
+    const scope = statsScope === 'ALL' ? 'ALL' : activeComp.id;
+    return computeScopedLeaders(career, scope, {
+      clubIdsFilter: statsScope === 'ALL' ? undefined : new Set(activeComp.clubIds),
+      scorersLimit: 15,
+      assistersLimit: 10,
+      cardsLimit: 10,
+    });
+  }, [career, statsScope, activeComp.id, activeComp.clubIds]);
 
-  const topScorers = useMemo(() => {
-    return [...compPlayers]
-      .filter((p) => p.estatisticas.gols > 0)
-      .sort(
-        (a, b) =>
-          b.estatisticas.gols - a.estatisticas.gols ||
-          b.estatisticas.assistencias - a.estatisticas.assistencias ||
-          a.estatisticas.jogos - b.estatisticas.jogos
-      )
-      .slice(0, 15);
-  }, [compPlayers]);
-
-  const topAssisters = useMemo(() => {
-    return [...compPlayers]
-      .filter((p) => p.estatisticas.assistencias > 0)
-      .sort(
-        (a, b) =>
-          b.estatisticas.assistencias - a.estatisticas.assistencias ||
-          b.estatisticas.gols - a.estatisticas.gols
-      )
-      .slice(0, 10);
-  }, [compPlayers]);
-
-  const topCards = useMemo(() => {
-    return [...compPlayers]
-      .filter((p) => p.estatisticas.cartoesAmarelos > 0 || p.estatisticas.cartoesVermelhos > 0)
-      .sort(
-        (a, b) =>
-          b.estatisticas.cartoesVermelhos * 3 +
-          b.estatisticas.cartoesAmarelos -
-          (a.estatisticas.cartoesVermelhos * 3 + a.estatisticas.cartoesAmarelos)
-      )
-      .slice(0, 10);
-  }, [compPlayers]);
+  const topScorers = scopedLeaders.topScorers;
+  const topAssisters = scopedLeaders.topAssisters;
+  const topCards = scopedLeaders.topCards;
 
   const historyList = career.historicoTemporadas ?? [];
   const championClub = activeComp.campeaoClubId
@@ -1138,171 +1115,256 @@ export function CompetitionsView({
       {/* ==================== TAB 2: ARTILHARIA & LÍDERES ==================== */}
       {activeTab === 'scorers' && (
         <div className="space-y-6">
+          {/* Seletor explícito: Somente esta competição vs Soma de Todas as Competições */}
+          <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-200">
+                Recorte das estatísticas
+              </div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                {statsScope === 'COMP'
+                  ? `Exibindo somente partidas disputadas em ${activeComp.nome} (máx. ${scopedLeaders.maxClubMatchesInScope} jogo(s) por clube até agora).`
+                  : `Soma acumulada de todas as competições da temporada ${career.temporada.ano} (Estadual + Série A/B + Copa do Brasil + Internacionais).`}
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 shrink-0 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setStatsScope('COMP')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  statsScope === 'COMP'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {activeComp.nomeCurto}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatsScope('ALL')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  statsScope === 'ALL'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Todas as competições (Soma)
+              </button>
+            </div>
+          </section>
+
           <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-100">
-                Artilharia — {activeComp.nome}
+                {statsScope === 'COMP'
+                  ? `Artilharia — ${activeComp.nome}`
+                  : `Artilharia — Todas as competições (Soma ${career.temporada.ano})`}
               </h2>
-              <span className="text-xs text-slate-500">Clubes Brasileiros (Top 15)</span>
+              <span className="text-xs text-slate-400">
+                {statsScope === 'COMP' ? 'Somente esta competição · Top 15' : 'Soma da temporada · Top 15'}
+              </span>
             </div>
 
             {topScorers.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
-                Nenhum gol registrado ainda para os clubes desta competição.
+                {statsScope === 'COMP'
+                  ? `Nenhum gol registrado ainda em ${activeComp.nome}.`
+                  : 'Nenhum gol registrado ainda na temporada.'}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-800/80 text-xs text-slate-400">
-                      <th className="py-3 pl-5 pr-2 font-medium w-10">#</th>
-                      <th className="py-3 px-2 font-medium">Jogador</th>
-                      <th className="py-3 px-2 font-medium">Clube</th>
-                      <th className="py-3 px-2 font-medium">Pos</th>
-                      <th className="py-3 px-2 font-medium text-right">Jogos</th>
-                      <th className="py-3 px-2 font-medium text-right">Assist.</th>
-                      <th className="py-3 px-2 font-medium text-right">Média</th>
-                      <th className="py-3 pl-2 pr-5 font-medium text-right">Gols</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {topScorers.map((p, idx) => {
-                      const c = clubMap.get(p.clubId);
-                      const isUserPlayer = p.clubId === userClub.id;
-                      const avg =
-                        p.estatisticas.jogos > 0
-                          ? (p.estatisticas.gols / p.estatisticas.jogos).toFixed(2)
-                          : '0.00';
-                      return (
-                        <tr
-                          key={p.id}
-                          className={isUserPlayer ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'}
-                        >
-                          <td className="py-2.5 pl-5 pr-2 font-mono text-xs text-slate-400 tabular-nums">
-                            {idx + 1}
-                          </td>
-                          <td className="py-2.5 px-2 font-medium text-slate-100 whitespace-nowrap">
-                            <div className="flex items-center gap-2">
-                              <PlayerAvatar player={p} club={c} size="xs" />
-                              <span>{p.nome}</span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-2">
-                            {c && (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-800/80 text-xs text-slate-400">
+                        <th className="py-3 pl-4 sm:pl-5 pr-2 font-medium w-9" title="Posição no ranking">#</th>
+                        <th className="py-3 px-2 font-medium">Jogador</th>
+                        <th className="py-3 px-2 font-medium">Clube</th>
+                        <th className="py-3 px-2 font-medium" title="Posição em campo">Pos</th>
+                        <th className="py-3 px-2 font-medium text-right" title="Jogos disputados neste recorte">Jogos</th>
+                        <th className="py-3 px-2 font-medium text-right" title="Assistências para gol">Assist.</th>
+                        <th className="py-3 px-2 font-medium text-right" title="Média de gols por jogo (Gols ÷ Jogos)">G/J</th>
+                        <th className="py-3 px-2 font-medium text-right" title="Nota média nas partidas (4,0 a 10,0)">Nota</th>
+                        <th className="py-3 pl-2 pr-4 sm:pr-5 font-medium text-right" title="Total de gols marcados">Gols</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {topScorers.map((row, idx) => {
+                        const p = row.player;
+                        const s = row.stats;
+                        const c = clubMap.get(p.clubId);
+                        const isUserPlayer = p.clubId === userClub.id;
+                        return (
+                          <tr
+                            key={p.id}
+                            className={isUserPlayer ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'}
+                          >
+                            <td className="py-2.5 pl-4 sm:pl-5 pr-2 font-mono text-xs text-slate-400 tabular-nums">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2.5 px-2 font-medium text-slate-100 whitespace-nowrap">
                               <div className="flex items-center gap-2">
-                                <ClubBadge club={c} size="xs" />
-                                <span
-                                  className={`text-xs whitespace-nowrap ${
-                                    isUserPlayer ? 'text-emerald-300 font-semibold' : 'text-slate-300'
-                                  }`}
-                                >
-                                  {c.nome}
-                                </span>
+                                <PlayerAvatar player={p} club={c} size="xs" />
+                                <span>{p.nome}</span>
                               </div>
-                            )}
-                          </td>
-                          <td className={`py-2.5 px-2 font-mono text-xs font-bold ${getPositionTextColor(p.posicao)}`}>
-                            {p.posicao}
-                          </td>
-                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                            {p.estatisticas.jogos}
-                          </td>
-                          <td className="py-2.5 px-2 text-right font-mono text-sky-400 tabular-nums">
-                            {p.estatisticas.assistencias}
-                          </td>
-                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                            {avg}
-                          </td>
-                          <td className="py-2.5 pl-2 pr-5 text-right font-mono text-base font-bold text-emerald-400 tabular-nums">
-                            {p.estatisticas.gols}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              {c && (
+                                <div className="flex items-center gap-2">
+                                  <ClubBadge club={c} size="xs" />
+                                  <span
+                                    className={`text-xs whitespace-nowrap ${
+                                      isUserPlayer ? 'text-emerald-300 font-semibold' : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {c.nome}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+                            <td className={`py-2.5 px-2 font-mono text-xs font-bold ${getPositionTextColor(p.posicao)}`}>
+                              {p.posicao}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                              {s.jogos}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono text-sky-400 tabular-nums">
+                              {s.assistencias}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
+                              {row.golsPorJogo.toFixed(2).replace('.', ',')}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                              {s.notaMedia > 0 ? s.notaMedia.toFixed(2).replace('.', ',') : '—'}
+                            </td>
+                            <td className="py-2.5 pl-2 pr-4 sm:pr-5 text-right font-mono text-base font-bold text-emerald-400 tabular-nums">
+                              {s.gols}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="px-4 sm:px-5 py-2.5 border-t border-slate-800/70 bg-[#0E1420] text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-1">
+                  <span><strong className="text-slate-300">Jogos</strong> = partidas no recorte</span>
+                  <span>·</span>
+                  <span><strong className="text-slate-300">Assist.</strong> = assistências</span>
+                  <span>·</span>
+                  <span><strong className="text-slate-300">G/J</strong> = média de gols por jogo</span>
+                  <span>·</span>
+                  <span><strong className="text-slate-300">Nota</strong> = nota média nas partidas (4,0–10,0)</span>
+                </div>
+              </>
             )}
           </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-100">Líderes em Assistências</h3>
-                <span className="text-xs text-slate-500">Top 10</span>
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">Líderes em Assistências</h3>
+                  <div className="text-[11px] text-slate-500">
+                    {statsScope === 'COMP' ? activeComp.nomeCurto : 'Todas as competições (Soma)'}
+                  </div>
+                </div>
+                <span className="text-xs text-slate-500">Assist. · A/J · Jogos</span>
               </div>
               {topAssisters.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
-                  Nenhuma assistência registrada ainda.
+                  Nenhuma assistência registrada ainda neste recorte.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-800/60">
-                  {topAssisters.map((p, idx) => {
-                    const c = clubMap.get(p.clubId);
-                    return (
-                      <div key={p.id} className="px-5 py-2.5 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="font-mono text-slate-500 w-4 tabular-nums">{idx + 1}</span>
-                          <PlayerAvatar player={p} club={c} size="xs" />
-                          <div className="min-w-0">
-                            <div className="font-medium text-slate-100 truncate">{p.nome}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {c?.nome} · {p.posicao}
+                <>
+                  <div className="divide-y divide-slate-800/60">
+                    {topAssisters.map((row, idx) => {
+                      const p = row.player;
+                      const s = row.stats;
+                      const c = clubMap.get(p.clubId);
+                      return (
+                        <div key={p.id} className="px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="font-mono text-slate-500 w-4 tabular-nums">{idx + 1}</span>
+                            <PlayerAvatar player={p} club={c} size="xs" />
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-100 truncate">{p.nome}</div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {c?.nome} · {p.posicao}
+                              </div>
                             </div>
                           </div>
+                          <div className="text-right font-mono tabular-nums shrink-0 flex items-baseline gap-2">
+                            <span className="text-sm font-bold text-sky-400">
+                              {s.assistencias}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              {row.assistenciasPorJogo.toFixed(2).replace('.', ',')} A/J
+                            </span>
+                            <span className="text-slate-500 text-[11px]">
+                              ({s.jogos}j)
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-right font-mono tabular-nums shrink-0">
-                          <span className="text-sm font-bold text-sky-400">
-                            {p.estatisticas.assistencias}
-                          </span>
-                          <span className="text-slate-500 text-[11px] ml-1">
-                            ({p.estatisticas.jogos}j)
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                  <div className="px-4 sm:px-5 py-2 border-t border-slate-800/70 bg-[#0E1420] text-[11px] text-slate-400">
+                    <strong className="text-slate-300">A/J</strong> = assistências por jogo · <strong className="text-slate-300">(j)</strong> = jogos no recorte
+                  </div>
+                </>
               )}
             </section>
 
             <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-100">Disciplina &amp; Cartões</h3>
-                <span className="text-xs text-slate-500">CA / CV</span>
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">Disciplina &amp; Cartões</h3>
+                  <div className="text-[11px] text-slate-500">
+                    {statsScope === 'COMP' ? activeComp.nomeCurto : 'Todas as competições (Soma)'}
+                  </div>
+                </div>
+                <span className="text-xs text-slate-500">Jogos · CA · CV</span>
               </div>
               {topCards.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
-                  Nenhum cartão aplicado ainda nesta competição.
+                  Nenhum cartão aplicado ainda neste recorte.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-800/60">
-                  {topCards.map((p, idx) => {
-                    const c = clubMap.get(p.clubId);
-                    return (
-                      <div key={p.id} className="px-5 py-2.5 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="font-mono text-slate-500 w-4 tabular-nums">{idx + 1}</span>
-                          <PlayerAvatar player={p} club={c} size="xs" />
-                          <div className="min-w-0">
-                            <div className="font-medium text-slate-100 truncate">{p.nome}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {c?.nome} · {p.posicao}
+                <>
+                  <div className="divide-y divide-slate-800/60">
+                    {topCards.map((row, idx) => {
+                      const p = row.player;
+                      const s = row.stats;
+                      const c = clubMap.get(p.clubId);
+                      return (
+                        <div key={p.id} className="px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="font-mono text-slate-500 w-4 tabular-nums">{idx + 1}</span>
+                            <PlayerAvatar player={p} club={c} size="xs" />
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-100 truncate">{p.nome}</div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {c?.nome} · {p.posicao}
+                              </div>
                             </div>
                           </div>
+                          <div className="flex items-center gap-2.5 font-mono tabular-nums shrink-0">
+                            <span className="text-slate-500 text-[11px]">({s.jogos}j)</span>
+                            <span className="text-amber-400 font-semibold">
+                              {s.cartoesAmarelos} CA
+                            </span>
+                            <span className="text-rose-400 font-semibold">
+                              {s.cartoesVermelhos} CV
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
-                          <span className="text-amber-400 font-semibold">
-                            {p.estatisticas.cartoesAmarelos} CA
-                          </span>
-                          <span className="text-rose-400 font-semibold">
-                            {p.estatisticas.cartoesVermelhos} CV
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                  <div className="px-4 sm:px-5 py-2 border-t border-slate-800/70 bg-[#0E1420] text-[11px] text-slate-400">
+                    <strong className="text-slate-300">CA</strong> = cartões amarelos · <strong className="text-slate-300">CV</strong> = cartões vermelhos (3º CA na competição = 1 jogo de gancho)
+                  </div>
+                </>
               )}
             </section>
           </div>
@@ -1504,7 +1566,8 @@ export function CompetitionsView({
                       {inspectedClub.nomeCompleto}
                     </h3>
                     <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                      {inspectedClub.estadio} ({formatNumberBR(inspectedClub.capacidade)}) · OVR Médio{' '}
+                      {inspectedClub.estadio} ({formatNumberBR(inspectedClub.capacidade)}) · XI Titular{' '}
+                      {inspectedSummary.mediaTitulares.toFixed(1)} · Elenco{' '}
                       {inspectedSummary.mediaOverall.toFixed(1)}
                     </div>
                   </div>
