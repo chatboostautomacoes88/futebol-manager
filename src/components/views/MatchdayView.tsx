@@ -2,14 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Award,
   Calendar,
   CheckCircle2,
   FastForward,
+  HeartPulse,
   MapPin,
   Pause,
   Play,
   ShieldAlert,
   SlidersHorizontal,
+  TrendingDown,
+  TrendingUp,
   Users,
   Volume2,
   VolumeX,
@@ -29,6 +33,10 @@ import {
 import {
   LiveMatchState,
   MAX_SUBSTITUTIONS,
+  MAX_SUB_WINDOWS,
+  buildPostMatchReport,
+  canMakeLiveSubstitution,
+  computeTeamMatchPower,
   createLiveMatchState,
   makeLiveSubstitution,
   simulateFullMatch,
@@ -56,6 +64,7 @@ import { soundEngine } from '../../engine/soundEffects';
 import { useSoundSettings } from '../../hooks/useSoundSettings';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge } from '../CompetitionBadge';
+import { GlossaryTerm } from '../GlossaryTerm';
 import { PlayerAvatar } from '../PlayerAvatar';
 
 interface MatchdayViewProps {
@@ -93,6 +102,7 @@ export function MatchdayView({
   const [speed, setSpeed] = useState<SpeedOption>(2);
   const [halfTimePaused, setHalfTimePaused] = useState(false);
   const [selectedOutId, setSelectedOutId] = useState<string | null>(null);
+  const [narrationFilter, setNarrationFilter] = useState<'ALL' | 'KEY'>('ALL');
   const { muted: soundMuted, volume: soundVolume, toggleMute, setVolume } = useSoundSettings();
 
   const seenEventIdsRef = useRef<Set<string>>(new Set());
@@ -383,6 +393,7 @@ export function MatchdayView({
     setLiveMatch(initial);
     setHalfTimePaused(false);
     setSelectedOutId(null);
+    setNarrationFilter('ALL');
     setIsPlaying(true);
   };
 
@@ -407,6 +418,7 @@ export function MatchdayView({
     setIsPlaying(false);
     setHalfTimePaused(false);
     setSelectedOutId(null);
+    setNarrationFilter('ALL');
 
     const userGoals = userSide === 'home' ? finalState.homeGols : finalState.awayGols;
     const oppGoals = userSide === 'home' ? finalState.awayGols : finalState.homeGols;
@@ -464,8 +476,7 @@ export function MatchdayView({
 
   const handleInstantAutoSub = (outPlayerId: string) => {
     if (!liveMatch) return;
-    const team = liveMatch[userSide];
-    if (team.substitutionsUsed >= MAX_SUBSTITUTIONS) return;
+    if (!canMakeLiveSubstitution(liveMatch, userSide).allowed) return;
     const outPlayer = liveMatch.playersById[outPlayerId];
     if (!outPlayer) return;
     const bestIn = findBestLiveBenchReplacement(liveMatch, outPlayer);
@@ -495,6 +506,7 @@ export function MatchdayView({
     setIsPlaying(false);
     setHalfTimePaused(false);
     setSelectedOutId(null);
+    setNarrationFilter('ALL');
     onCommitMatchResult(finished);
   };
 
@@ -822,10 +834,12 @@ export function MatchdayView({
                 </span>
               </div>
               <div className="px-5 py-1.5 border-b border-slate-800/50 bg-[#0F1522] flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-500">
-                <span>Pos · Jogador</span>
+                <span>
+                  <GlossaryTerm term="Pos" /> · Jogador
+                </span>
                 <div className="flex items-center gap-3">
                   <span>Energia</span>
-                  <span>OVR</span>
+                  <GlossaryTerm term="OVR" />
                 </div>
               </div>
               <div className="divide-y divide-slate-800/50">
@@ -898,8 +912,29 @@ export function MatchdayView({
     (id) => Boolean(userLiveTeam.injuredIds[id])
   );
 
-  const subsRemaining = MAX_SUBSTITUTIONS - userLiveTeam.substitutionsUsed;
-  const reversedEvents = [...liveMatch.eventos].reverse();
+  const subAvailability = canMakeLiveSubstitution(liveMatch, userSide);
+  const canSubNow = subAvailability.allowed;
+
+  const userLivePower = computeTeamMatchPower(
+    userLiveTeam,
+    liveMatch.playersById,
+    liveMatch.liveEnergy,
+    userSide === 'home',
+    userClub.reputacao
+  );
+  const userTacticalChangesCount = liveMatch.eventos.filter(
+    (e) => e.tipo === 'TATICA' && e.clubId === userClub.id
+  ).length;
+
+  const postMatchReport = liveMatch.finalizado
+    ? buildPostMatchReport(liveMatch, career, userClub.id)
+    : null;
+
+  const filteredEvents =
+    narrationFilter === 'KEY'
+      ? liveMatch.eventos.filter((ev) => ev.tipo !== 'LANCE' && ev.tipo !== 'MARCO')
+      : liveMatch.eventos;
+  const reversedEvents = [...filteredEvents].reverse();
 
   const homeGoalEvents = liveMatch.eventos.filter(
     (e) =>
@@ -911,25 +946,6 @@ export function MatchdayView({
       e.clubId === liveMatch.away.clubId &&
       (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI' || e.tipo === 'GOL_CONTRA')
   );
-
-  // Notas finais do time do usuário
-  const userMatchParticipants = Array.from(
-    new Set([
-      ...userLiveTeam.onPitchIds,
-      ...userLiveTeam.subbedOutIds,
-      ...userLiveTeam.sentOffIds,
-    ])
-  )
-    .map((id) => ({
-      player: liveMatch.playersById[id],
-      rating: liveMatch.ratings[id] ?? 6.3,
-      minutes: liveMatch.minutesPlayed[id] ?? 0,
-      energy: Math.round(liveMatch.liveEnergy[id] ?? 75),
-      injured: userLiveTeam.injuredIds[id],
-      sentOff: userLiveTeam.sentOffIds.includes(id),
-    }))
-    .filter((item): item is typeof item & { player: Player } => Boolean(item.player))
-    .sort((a, b) => b.rating - a.rating);
 
   const renderEventLabel = (ev: MatchEvent) => {
     switch (ev.tipo) {
@@ -950,12 +966,16 @@ export function MatchdayView({
         };
       case 'SUBSTITUICAO':
         return { tag: 'TROCA', cls: 'text-sky-400 font-semibold' };
+      case 'TATICA':
+        return { tag: 'TÁTICA', cls: 'text-indigo-400 font-semibold' };
       case 'DEFESA_DIFICIL':
         return { tag: 'DEFESA', cls: 'text-cyan-400 font-semibold' };
       case 'PENALTI_DISPUTA':
         return { tag: 'PÊNALTIS', cls: 'text-amber-400 font-bold' };
+      case 'MARCO':
+        return { tag: 'APITO', cls: 'text-slate-300 font-semibold' };
       default:
-        return { tag: 'LANCE', cls: 'text-slate-400' };
+        return { tag: 'LANCE', cls: 'text-slate-400 font-medium' };
     }
   };
 
@@ -1196,7 +1216,7 @@ export function MatchdayView({
             <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
             <span>{liveMatch.requiresUserAttention}</span>
           </div>
-          {injuredUserOnPitchId && subsRemaining > 0 && userBenchPlayers.length > 0 && (
+          {injuredUserOnPitchId && canSubNow && userBenchPlayers.length > 0 && (
             <button
               type="button"
               onClick={() => handleInstantAutoSub(injuredUserOnPitchId)}
@@ -1215,60 +1235,95 @@ export function MatchdayView({
         <div className="xl:col-span-7 space-y-5">
           {/* Match Statistics Panel */}
           <section className="bg-[#121824] border border-slate-800 rounded-xl p-5 space-y-3.5">
-            <h3 className="text-sm font-semibold text-slate-100">Estatísticas da Partida</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">Estatísticas da Partida</h3>
+              <span className="text-[11px] text-slate-500 font-mono">
+                {liveMatch.home.clubSigla} vs {liveMatch.away.clubSigla}
+              </span>
+            </div>
             {(
               [
                 {
-                  label: 'Posse de Bola',
+                  key: 'posse',
+                  label: <span>Posse de Bola</span>,
                   home: liveMatch.stats.posseHome,
                   away: liveMatch.stats.posseAway,
-                  suffix: '%',
+                  homeText: `${liveMatch.stats.posseHome}%`,
+                  awayText: `${liveMatch.stats.posseAway}%`,
                 },
                 {
-                  label: 'Finalizações',
+                  key: 'xg',
+                  label: (
+                    <span>
+                      Gols Esperados (<GlossaryTerm term="xG" />)
+                    </span>
+                  ),
+                  home: liveMatch.stats.xgHome ?? 0,
+                  away: liveMatch.stats.xgAway ?? 0,
+                  homeText: (liveMatch.stats.xgHome ?? 0).toFixed(2),
+                  awayText: (liveMatch.stats.xgAway ?? 0).toFixed(2),
+                },
+                {
+                  key: 'finalizacoes',
+                  label: <span>Finalizações</span>,
                   home: liveMatch.stats.finalizacoesHome,
                   away: liveMatch.stats.finalizacoesAway,
+                  homeText: String(liveMatch.stats.finalizacoesHome),
+                  awayText: String(liveMatch.stats.finalizacoesAway),
                 },
                 {
-                  label: 'Chutes no Alvo',
+                  key: 'chutesNoAlvo',
+                  label: <span>Chutes no Alvo</span>,
                   home: liveMatch.stats.chutesNoAlvoHome,
                   away: liveMatch.stats.chutesNoAlvoAway,
+                  homeText: String(liveMatch.stats.chutesNoAlvoHome),
+                  awayText: String(liveMatch.stats.chutesNoAlvoAway),
                 },
                 {
-                  label: 'Escanteios',
+                  key: 'escanteios',
+                  label: <span>Escanteios</span>,
                   home: liveMatch.stats.escanteiosHome,
                   away: liveMatch.stats.escanteiosAway,
+                  homeText: String(liveMatch.stats.escanteiosHome),
+                  awayText: String(liveMatch.stats.escanteiosAway),
                 },
                 {
-                  label: 'Faltas Cometidas',
+                  key: 'faltas',
+                  label: <span>Faltas Cometidas</span>,
                   home: liveMatch.stats.faltasHome,
                   away: liveMatch.stats.faltasAway,
+                  homeText: String(liveMatch.stats.faltasHome),
+                  awayText: String(liveMatch.stats.faltasAway),
                 },
                 {
-                  label: 'Cartões Amarelos',
+                  key: 'amarelos',
+                  label: <span>Cartões Amarelos</span>,
                   home: liveMatch.stats.cartoesAmarelosHome,
                   away: liveMatch.stats.cartoesAmarelosAway,
+                  homeText: String(liveMatch.stats.cartoesAmarelosHome),
+                  awayText: String(liveMatch.stats.cartoesAmarelosAway),
                 },
                 {
-                  label: 'Cartões Vermelhos',
+                  key: 'vermelhos',
+                  label: <span>Cartões Vermelhos</span>,
                   home: liveMatch.stats.cartoesVermelhosHome,
                   away: liveMatch.stats.cartoesVermelhosAway,
+                  homeText: String(liveMatch.stats.cartoesVermelhosHome),
+                  awayText: String(liveMatch.stats.cartoesVermelhosAway),
                 },
-              ] as const
+              ]
             ).map((row) => {
               const total = row.home + row.away;
               const homePct = total > 0 ? Math.round((row.home / total) * 100) : 50;
               return (
-                <div key={row.label} className="space-y-1">
+                <div key={row.key} className="space-y-1">
                   <div className="flex items-center justify-between text-xs tabular-nums">
-                    <span className="font-mono font-semibold text-slate-100 w-12">
-                      {row.home}
-                      {'suffix' in row ? row.suffix : ''}
+                    <span className="font-mono font-semibold text-slate-100 w-14">
+                      {row.homeText}
                     </span>
                     <span className="text-slate-400">{row.label}</span>
-                    <span className="font-mono font-semibold text-slate-100 w-12 text-right">
-                      {row.away}
-                      {'suffix' in row ? row.suffix : ''}
+                    <span className="font-mono font-semibold text-slate-100 w-14 text-right">
+                      {row.awayText}
                     </span>
                   </div>
                   <div className="h-1.5 bg-[#0B0F17] rounded-full overflow-hidden flex gap-0.5">
@@ -1288,11 +1343,37 @@ export function MatchdayView({
 
           {/* Live Narration Feed */}
           <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-100">Narração Lance a Lance</h3>
-              <span className="font-mono text-xs text-slate-500 tabular-nums">
-                {liveMatch.eventos.length} evento(s)
-              </span>
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-sm font-semibold text-slate-100">Narração Lance a Lance</h3>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  {reversedEvents.length} lance(s)
+                </span>
+              </div>
+              <div className="flex items-center gap-1 p-0.5 bg-[#0B0F17] rounded-lg border border-slate-800 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setNarrationFilter('ALL')}
+                  className={`px-2 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                    narrationFilter === 'ALL'
+                      ? 'bg-slate-800 text-emerald-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Todos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNarrationFilter('KEY')}
+                  className={`px-2 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+                    narrationFilter === 'KEY'
+                      ? 'bg-slate-800 text-emerald-400'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Decisivos
+                </button>
+              </div>
             </div>
 
             <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-800/60">
@@ -1300,19 +1381,23 @@ export function MatchdayView({
                 <div className="p-8 text-center text-xs text-slate-500">
                   {liveMatch.minuto === 0
                     ? 'Aguardando o apito inicial...'
-                    : 'Partida estudada no meio-campo — nenhum lance decisivo registrado até o momento.'}
+                    : 'Partida estudada no meio-campo — nenhum lance registrado neste filtro até o momento.'}
                 </div>
               ) : (
                 reversedEvents.map((ev) => {
                   const meta = renderEventLabel(ev);
-                  const isUserEvent = ev.clubId === userClub.id;
+                  const isUserEvent = ev.clubId === userClub.id && ev.tipo !== 'MARCO';
                   return (
                     <div
                       key={ev.id}
                       className={`px-5 py-3 flex items-start gap-3 text-xs ${
                         ev.tipo === 'GOL' || ev.tipo === 'GOL_PENALTI'
                           ? 'bg-emerald-500/8'
-                          : ''
+                          : ev.tipo === 'TATICA'
+                            ? 'bg-indigo-500/8'
+                            : ev.tipo === 'MARCO'
+                              ? 'bg-slate-800/30'
+                              : ''
                       }`}
                     >
                       <span className="font-mono font-bold text-slate-400 w-8 shrink-0 tabular-nums">
@@ -1335,18 +1420,22 @@ export function MatchdayView({
           </section>
         </div>
 
-        {/* Right (5 cols): Live Tactics & 5 Substitutions OR Full-Time Ratings */}
+        {/* Right (5 cols): Live Tactics & 5 Substitutions (3 Windows) OR Full Post-Match Report */}
         <div className="xl:col-span-5 space-y-5">
           {!liveMatch.finalizado ? (
             <>
               {/* Live Tactics Editor */}
               <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 space-y-3.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
                     <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
                     Tática em Tempo Real ({userClub.sigla})
                   </h3>
-                  <span className="text-[11px] text-slate-500">Efeito imediato</span>
+                  <span className="text-[11px] text-slate-400">
+                    {userTacticalChangesCount > 0
+                      ? `${userTacticalChangesCount} ajuste(s) no jogo`
+                      : 'Efeito imediato no motor'}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-5 gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
@@ -1416,44 +1505,104 @@ export function MatchdayView({
                     </select>
                   </div>
                 </div>
+
+                {/* Live Engine Tactical Effect Readout */}
+                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-800/70 text-center">
+                  <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 uppercase tracking-wider">Ataque</div>
+                    <div className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+                      {userLivePower.attack.toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 uppercase tracking-wider">Meio</div>
+                    <div className="font-mono text-xs font-bold text-sky-400 tabular-nums">
+                      {userLivePower.midfield.toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 uppercase tracking-wider">Defesa</div>
+                    <div className="font-mono text-xs font-bold text-indigo-300 tabular-nums">
+                      {userLivePower.defense.toFixed(1)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 uppercase tracking-wider">Desgaste</div>
+                    <div
+                      className={`font-mono text-xs font-bold tabular-nums ${
+                        userLivePower.staminaDrainFactor >= 1.2
+                          ? 'text-rose-400'
+                          : userLivePower.staminaDrainFactor <= 0.88
+                            ? 'text-emerald-400'
+                            : 'text-amber-300'
+                      }`}
+                    >
+                      {Math.round(userLivePower.staminaDrainFactor * 100)}%
+                    </div>
+                  </div>
+                </div>
               </section>
 
-              {/* Live Substitutions Panel (up to 5) */}
+              {/* Live Substitutions Panel (up to 5 subs in 3 windows + free halftime) */}
               <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2 whitespace-nowrap">
-                    <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-400" />
-                    Substituições ({userLiveTeam.substitutionsUsed}/{MAX_SUBSTITUTIONS})
-                  </h3>
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    {subsRemaining > 0
-                      ? selectedOutPlayer
-                        ? `Escolha quem entra por ${selectedOutPlayer.nome.split(' ')[0]}`
-                        : 'Clique no jogador ou em ⚡ p/ troca rápida'
-                      : 'Limite atingido'}
-                  </span>
+                <div className="px-4 py-3 border-b border-slate-800/80 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2 whitespace-nowrap">
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-400" />
+                      Substituições ({userLiveTeam.substitutionsUsed}/{MAX_SUBSTITUTIONS})
+                    </h3>
+                    <span
+                      className={`font-mono text-[11px] font-semibold tabular-nums ${
+                        subAvailability.windowsRemaining === 0 && !subAvailability.isSameOpenWindow && !subAvailability.isHalftimeFree
+                          ? 'text-rose-400'
+                          : 'text-sky-400'
+                      }`}
+                    >
+                      Janelas: {subAvailability.windowsUsed}/{MAX_SUB_WINDOWS}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {!canSubNow ? (
+                      <span className="text-amber-400 font-medium">{subAvailability.reason}.</span>
+                    ) : subAvailability.isHalftimeFree ? (
+                      <span className="text-emerald-400">
+                        Intervalo: substituições feitas agora não gastam janela.
+                      </span>
+                    ) : subAvailability.isSameOpenWindow ? (
+                      <span className="text-sky-300">
+                        Janela aberta aos {liveMatch.minuto}&apos; — faça mais trocas agora sem gastar outra janela.
+                      </span>
+                    ) : selectedOutPlayer ? (
+                      <span className="text-amber-300">
+                        Escolha no banco quem entra por {selectedOutPlayer.nome.split(' ')[0]}
+                      </span>
+                    ) : (
+                      <span>
+                        Clique em um titular ou em ⚡ p/ troca rápida (5 trocas em até 3 janelas + intervalo livre).
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Players on Pitch */}
-                <div className="divide-y divide-slate-800/50 max-h-[260px] overflow-y-auto">
+                <div className="divide-y divide-slate-800/50 max-h-[250px] overflow-y-auto">
                   {userOnPitchPlayers.map((p) => {
                     const en = Math.round(liveMatch.liveEnergy[p.id] ?? p.atributos.energia);
                     const rating = liveMatch.ratings[p.id] ?? 6.3;
                     const isSelectedOut = selectedOutId === p.id;
                     const isInjured = Boolean(userLiveTeam.injuredIds[p.id]);
                     const hasYellow = (userLiveTeam.yellowCards[p.id] ?? 0) > 0;
-                    const bestAutoIn =
-                      subsRemaining > 0 ? findBestLiveBenchReplacement(liveMatch, p) : null;
+                    const bestAutoIn = canSubNow ? findBestLiveBenchReplacement(liveMatch, p) : null;
 
                     return (
                       <div
                         key={p.id}
                         onClick={() => {
-                          if (subsRemaining <= 0) return;
+                          if (!canSubNow) return;
                           setSelectedOutId(isSelectedOut ? null : p.id);
                         }}
                         className={`px-4 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
-                          subsRemaining > 0 ? 'cursor-pointer' : 'cursor-default'
+                          canSubNow ? 'cursor-pointer' : 'cursor-default'
                         } ${
                           isSelectedOut
                             ? 'bg-amber-500/18'
@@ -1469,10 +1618,14 @@ export function MatchdayView({
                           <PlayerAvatar player={p} club={userClub} size="xs" />
                           <span className="font-medium text-slate-100 truncate">{p.nome}</span>
                           {hasYellow && (
-                            <span className="font-mono text-[10px] font-bold text-amber-400 shrink-0">CA</span>
+                            <span className="font-mono text-[10px] font-bold text-amber-400 shrink-0">
+                              <GlossaryTerm term="CA" />
+                            </span>
                           )}
                           {isInjured && (
-                            <span className="font-mono text-[10px] font-bold text-rose-400 shrink-0">LES</span>
+                            <span className="font-mono text-[10px] font-bold text-rose-400 shrink-0">
+                              <GlossaryTerm term="LES" />
+                            </span>
                           )}
                         </div>
                         <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums">
@@ -1480,14 +1633,15 @@ export function MatchdayView({
                             {en}%
                           </span>
                           <span className="text-slate-300 w-6 text-right">{rating.toFixed(1)}</span>
-                          {subsRemaining > 0 && bestAutoIn && (
+                          {canSubNow && bestAutoIn && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleInstantAutoSub(p.id);
                               }}
-                              title={`Troca rápida em 1 clique: entra ${bestAutoIn.nome} (${bestAutoIn.posicao}, OVR ${bestAutoIn.overall})`}
+                              title={`Troca rápida em 1 clique: entra ${bestAutoIn.nome} (${bestAutoIn.posicao}, Overall ${bestAutoIn.overall})`}
+                              aria-label={`Substituir ${p.nome} por ${bestAutoIn.nome}`}
                               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-sans text-[10px] font-semibold transition-colors cursor-pointer ${
                                 isInjured || en < 65
                                   ? 'bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/45 text-amber-200'
@@ -1512,7 +1666,7 @@ export function MatchdayView({
                     </span>
                   )}
                 </div>
-                <div className="divide-y divide-slate-800/50 max-h-[270px] overflow-y-auto">
+                <div className="divide-y divide-slate-800/50 max-h-[260px] overflow-y-auto">
                   {userBenchPlayers.map((p) => {
                     const en = Math.round(liveMatch.liveEnergy[p.id] ?? p.atributos.energia);
                     const isNaturalFit = Boolean(
@@ -1523,7 +1677,7 @@ export function MatchdayView({
                         !isNaturalFit &&
                         p.posicoesSecundarias.includes(selectedOutPlayer.posicao)
                     );
-                    const canEnter = Boolean(selectedOutId && subsRemaining > 0);
+                    const canEnter = Boolean(selectedOutId && canSubNow);
 
                     return (
                       <div
@@ -1581,73 +1735,295 @@ export function MatchdayView({
               </section>
             </>
           ) : (
-            /* Full-Time Squad Ratings */
-            <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-100">
-                  Notas da Partida — {userClub.nome}
-                </h3>
-                <span className="text-xs text-slate-400">Energia final</span>
-              </div>
-              <div className="divide-y divide-slate-800/60">
-                {userMatchParticipants.map((item, idx) => (
-                  <div
-                    key={item.player.id}
-                    className={`px-5 py-2.5 flex items-center justify-between text-xs ${
-                      idx === 0 ? 'bg-emerald-500/8' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className={`font-mono font-bold w-7 ${getPositionTextColor(item.player.posicao)}`}>
-                        {item.player.posicao}
+            postMatchReport && (
+              /* Comprehensive Post-Match Report */
+              <div className="space-y-4">
+                {/* 1. Melhor em Campo (MVP) */}
+                {postMatchReport.mvp && (
+                  <section className="bg-gradient-to-br from-emerald-950/45 via-[#121824] to-[#121824] border border-emerald-500/35 rounded-xl p-4">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-400">
+                        <Award className="w-4 h-4" />
+                        Melhor em Campo
                       </span>
-                      <PlayerAvatar player={item.player} club={userClub} size="sm" />
-                      <div className="min-w-0">
-                        <div className="font-medium text-slate-100 truncate">
-                          {item.player.nome}
-                          {idx === 0 && (
-                            <span className="ml-1.5 text-[10px] text-emerald-400 font-semibold">
-                              · Destaque
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {postMatchReport.mvp.clubNome}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <PlayerAvatar
+                          player={postMatchReport.mvp.player}
+                          club={postMatchReport.mvp.clubId === homeClub.id ? homeClub : awayClub}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-100 truncate">
+                            {postMatchReport.mvp.player.nome}
+                          </div>
+                          <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                            <span className={`font-mono font-bold ${getPositionTextColor(postMatchReport.mvp.player.posicao)}`}>
+                              {postMatchReport.mvp.player.posicao}
                             </span>
-                          )}
-                          {item.injured && (
-                            <span className="ml-1.5 text-[10px] text-rose-400 font-semibold">
-                              · Lesão {item.injured === 'GRAVE' ? 'Grave' : 'Leve'}
-                            </span>
-                          )}
-                          {item.sentOff && (
-                            <span className="ml-1.5 text-[10px] text-rose-400 font-semibold">
-                              · Expulso
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {item.minutes}&apos; jogados
+                            <span>· {postMatchReport.mvp.minutes}&apos; em campo</span>
+                            {postMatchReport.mvp.gols > 0 && (
+                              <span className="text-emerald-400 font-semibold">
+                                · {postMatchReport.mvp.gols} gol(s)
+                              </span>
+                            )}
+                            {postMatchReport.mvp.assistencias > 0 && (
+                              <span className="text-sky-400 font-semibold">
+                                · {postMatchReport.mvp.assistencias} assist.
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
+                      <div className="shrink-0 text-right">
+                        <div className="font-mono text-2xl font-extrabold text-emerald-400 tabular-nums leading-none">
+                          {postMatchReport.mvp.rating.toFixed(1)}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">Nota</div>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-4 shrink-0 font-mono tabular-nums">
-                      <span className={item.energy < 55 ? 'text-amber-400' : 'text-sky-400'}>
-                        {item.energy}%
-                      </span>
-                      <span
-                        className={`text-sm font-bold w-8 text-right ${
-                          item.rating >= 7.5
-                            ? 'text-emerald-400'
-                            : item.rating >= 6.5
-                              ? 'text-sky-400'
-                              : item.rating < 5.8
+                  </section>
+                )}
+
+                {/* 2. Impacto no Elenco (Energia, Moral, Desfalques) + Decisões do Técnico */}
+                <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      Relatório Pós-Jogo — {userClub.sigla}
+                    </h3>
+                    <span
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                        postMatchReport.userResult === 'WIN'
+                          ? 'text-emerald-400'
+                          : postMatchReport.userResult === 'LOSS'
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                      }`}
+                    >
+                      {postMatchReport.userResult === 'WIN'
+                        ? 'Vitória'
+                        : postMatchReport.userResult === 'LOSS'
+                          ? 'Derrota'
+                          : 'Empate'}
+                    </span>
+                  </div>
+
+                  {/* Energy & Morale Impact KPIs */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg p-3">
+                      <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                        <span>Energia média</span>
+                        <HeartPulse className="w-3.5 h-3.5 text-sky-400" />
+                      </div>
+                      <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+                        <span className="text-xs text-slate-500">
+                          {postMatchReport.avgEnergyBefore}% →
+                        </span>
+                        <span className="text-base font-bold text-sky-400">
+                          {postMatchReport.avgEnergyAfter}%
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            postMatchReport.avgEnergyDelta < 0 ? 'text-amber-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          ({postMatchReport.avgEnergyDelta > 0 ? '+' : ''}
+                          {postMatchReport.avgEnergyDelta}%)
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg p-3">
+                      <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                        <span>Moral média</span>
+                        {postMatchReport.avgMoraleDelta >= 0 ? (
+                          <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <TrendingDown className="w-3.5 h-3.5 text-rose-400" />
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+                        <span className="text-xs text-slate-500">
+                          {postMatchReport.avgMoraleBefore}% →
+                        </span>
+                        <span className="text-base font-bold text-slate-100">
+                          {postMatchReport.avgMoraleAfter}%
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            postMatchReport.avgMoraleDelta > 0
+                              ? 'text-emerald-400'
+                              : postMatchReport.avgMoraleDelta < 0
                                 ? 'text-rose-400'
-                                : 'text-slate-200'
-                        }`}
-                      >
-                        {item.rating.toFixed(1)}
-                      </span>
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          ({postMatchReport.avgMoraleDelta > 0 ? '+' : ''}
+                          {postMatchReport.avgMoraleDelta}%)
+                        </span>
+                      </div>
                     </div>
                   </div>
-                ))}
+
+                  {/* New Injuries / Suspensions generated in this match */}
+                  {(postMatchReport.newInjuries.length > 0 ||
+                    postMatchReport.newSuspensions.length > 0) && (
+                    <div className="bg-rose-950/35 border border-rose-800/60 rounded-lg p-3 space-y-1 text-xs">
+                      <div className="font-semibold text-rose-300 flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        Ocorrências Médicas e Disciplinares
+                      </div>
+                      {postMatchReport.newInjuries.map((inj, idx) => (
+                        <div key={`inj-${idx}`} className="text-rose-200/90">
+                          • {inj.playerName}: lesão {inj.severity === 'GRAVE' ? 'grave' : 'leve'} (avaliada no Departamento Médico).
+                        </div>
+                      ))}
+                      {postMatchReport.newSuspensions.map((susp, idx) => (
+                        <div key={`susp-${idx}`} className="text-amber-200/90">
+                          • {susp.playerName}: suspenso por {susp.rounds} jogo(s) ({susp.reason}).
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Manager Decisions Summary */}
+                  <div className="pt-2.5 border-t border-slate-800/70 space-y-2 text-xs">
+                    <div className="flex items-center justify-between text-slate-300">
+                      <span className="font-semibold">Decisões do Técnico</span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {postMatchReport.substitutionsUsed}/{postMatchReport.maxSubstitutions} trocas ·{' '}
+                        {postMatchReport.subWindowsUsed}/{postMatchReport.maxSubWindows} janelas
+                      </span>
+                    </div>
+                    {postMatchReport.substitutionsList.length === 0 &&
+                    postMatchReport.tacticalChangesList.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        Nenhuma substituição ou ajuste tático realizado durante os 90 minutos.
+                      </p>
+                    ) : (
+                      <div className="space-y-1 text-[11px] text-slate-300">
+                        {postMatchReport.substitutionsList.map((sub, i) => (
+                          <div key={`sub-sum-${i}`} className="flex items-start gap-2">
+                            <span className="font-mono text-sky-400 w-7 shrink-0 tabular-nums">
+                              {sub.minute}&apos;
+                            </span>
+                            <span className="text-slate-300">
+                              Entra <strong className="text-slate-100">{sub.inName}</strong> · Sai{' '}
+                              <span className="text-slate-400">{sub.outName}</span>
+                            </span>
+                          </div>
+                        ))}
+                        {postMatchReport.tacticalChangesList.map((tac, i) => (
+                          <div key={`tac-sum-${i}`} className="flex items-start gap-2">
+                            <span className="font-mono text-indigo-400 w-7 shrink-0 tabular-nums">
+                              {tac.minute}&apos;
+                            </span>
+                            <span className="text-slate-300">{tac.description}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </section>
+
+                {/* 3. Full Squad Ratings & Individual Energy/Morale Impact */}
+                <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      Notas e Impacto Individual
+                    </h3>
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      <GlossaryTerm term="ENE" /> · <GlossaryTerm term="MOR" /> · Nota
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-800/60 max-h-[420px] overflow-y-auto">
+                    {postMatchReport.userPlayers.map((item, idx) => (
+                      <div
+                        key={item.player.id}
+                        className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                          idx === 0 ? 'bg-emerald-500/8' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`font-mono font-bold w-7 shrink-0 ${getPositionTextColor(item.player.posicao)}`}>
+                            {item.player.posicao}
+                          </span>
+                          <PlayerAvatar player={item.player} club={userClub} size="xs" />
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-100 truncate flex flex-wrap items-center gap-x-1.5">
+                              <span className="truncate">{item.player.nome}</span>
+                              {item.cameOffBench && (
+                                <span className="text-[10px] text-sky-400 font-semibold">Banco</span>
+                              )}
+                              {item.gols > 0 && (
+                                <span className="text-[10px] text-emerald-400 font-mono font-bold">
+                                  {item.gols}G
+                                </span>
+                              )}
+                              {item.assistencias > 0 && (
+                                <span className="text-[10px] text-cyan-400 font-mono font-bold">
+                                  {item.assistencias}A
+                                </span>
+                              )}
+                              {item.amarelos > 0 && !item.sentOff && (
+                                <span className="text-[10px] text-amber-400 font-mono font-bold">
+                                  <GlossaryTerm term="CA" />
+                                </span>
+                              )}
+                              {item.sentOff && (
+                                <span className="text-[10px] text-rose-400 font-mono font-bold">
+                                  <GlossaryTerm term="CV" />
+                                </span>
+                              )}
+                              {item.injured && (
+                                <span className="text-[10px] text-rose-400 font-semibold">
+                                  <GlossaryTerm term="LES" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-mono tabular-nums">
+                              {item.minutes}&apos; · ENE {item.beforeEnergy}→{item.afterEnergy}% · MOR{' '}
+                              {item.beforeMorale}→{item.afterMorale}%
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums">
+                          <span
+                            className={`text-[11px] ${
+                              item.moraleDelta > 0
+                                ? 'text-emerald-400'
+                                : item.moraleDelta < 0
+                                  ? 'text-rose-400'
+                                  : 'text-slate-500'
+                            }`}
+                            title={`Variação de moral: ${item.beforeMorale}% → ${item.afterMorale}%`}
+                          >
+                            {item.moraleDelta > 0 ? `+${item.moraleDelta}` : item.moraleDelta}
+                          </span>
+                          <span
+                            className={`text-sm font-bold w-8 text-right ${
+                              item.rating >= 7.5
+                                ? 'text-emerald-400'
+                                : item.rating >= 6.5
+                                  ? 'text-sky-400'
+                                  : item.rating < 5.8
+                                    ? 'text-rose-400'
+                                    : 'text-slate-200'
+                            }`}
+                          >
+                            {item.rating.toFixed(1)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               </div>
-            </section>
+            )
           )}
         </div>
       </div>

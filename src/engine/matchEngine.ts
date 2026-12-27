@@ -47,8 +47,11 @@ import {
   serveCompetitionSuspension,
 } from './playerCondition';
 import { formatDateBR } from './formatters';
+import { buildPostMatchVariedNews, upsertNewsItems } from './newsFeed';
+import { processWeeklyDevelopmentTick } from './developmentEngine';
 
 export const MAX_SUBSTITUTIONS = 5;
+export const MAX_SUB_WINDOWS = 3;
 
 export interface LiveTeamState {
   clubId: string;
@@ -68,6 +71,19 @@ export interface LiveTeamState {
   injuredIds: Record<string, 'LEVE' | 'GRAVE'>; // lesionados durante o jogo
   yellowCards: Record<string, number>;
   substitutionsUsed: number;
+  subWindowsUsed: number; // regra oficial: até 3 janelas com bola rolando (intervalo não conta)
+  lastSubWindowMinute: number | null; // permite múltiplas trocas na mesma janela/parada
+}
+
+export interface SubstitutionAvailability {
+  allowed: boolean;
+  reason?: string;
+  subsRemaining: number;
+  windowsUsed: number;
+  windowsRemaining: number;
+  isHalftimeFree: boolean;
+  isSameOpenWindow: boolean;
+  usesNewWindow: boolean;
 }
 
 export interface LiveMatchState {
@@ -101,7 +117,7 @@ export interface LiveMatchState {
   difficulty?: GameDifficulty;
 }
 
-interface TeamPowerProfile {
+export interface TeamPowerProfile {
   attack: number;
   midfield: number;
   defense: number;
@@ -261,8 +277,30 @@ export function computeTeamMatchPower(
     defense *= 1.025;
   }
 
-  // Modificadores de Mentalidade
+  // Modificadores estruturais de Formação (efeito real no motor ao alternar esquema em campo)
   let possessionMult = 1.0;
+  if (team.tatica.formacao === '5-3-2') {
+    defense *= 1.055;
+    attack *= 0.96;
+    possessionMult *= 0.95;
+  } else if (team.tatica.formacao === '4-3-3') {
+    attack *= 1.045;
+    defense *= 0.975;
+    possessionMult *= 1.02;
+  } else if (team.tatica.formacao === '3-5-2') {
+    midfield *= 1.055;
+    defense *= 0.975;
+    possessionMult *= 1.05;
+  } else if (team.tatica.formacao === '4-2-3-1') {
+    midfield *= 1.03;
+    attack *= 1.02;
+    possessionMult *= 1.03;
+  } else if (team.tatica.formacao === '4-4-2') {
+    attack *= 1.025;
+    defense *= 1.02;
+  }
+
+  // Modificadores de Mentalidade
   if (team.tatica.mentalidade === 'Retranca') {
     defense *= 1.13;
     attack *= 0.86;
@@ -469,6 +507,8 @@ export function createLiveMatchState(
       injuredIds: {},
       yellowCards: {},
       substitutionsUsed: 0,
+      subWindowsUsed: 0,
+      lastSubWindowMinute: null,
     },
     away: {
       clubId: awayClub.id,
@@ -488,6 +528,8 @@ export function createLiveMatchState(
       injuredIds: {},
       yellowCards: {},
       substitutionsUsed: 0,
+      subWindowsUsed: 0,
+      lastSubWindowMinute: null,
     },
     playersById,
     liveEnergy,
@@ -500,6 +542,8 @@ export function createLiveMatchState(
       finalizacoesAway: 0,
       chutesNoAlvoHome: 0,
       chutesNoAlvoAway: 0,
+      xgHome: 0,
+      xgAway: 0,
       faltasHome: 0,
       faltasAway: 0,
       escanteiosHome: 0,
@@ -519,7 +563,87 @@ export function createLiveMatchState(
 }
 
 /**
- * Executa uma substituição durante a partida (até 5 substituições por equipe).
+ * Avalia se uma equipe pode realizar substituição segundo a regra oficial FIFA/CBF:
+ * até 5 trocas distribuídas em no máximo 3 janelas com bola rolando (intervalo aos 45' não gasta janela,
+ * e múltiplas substituições na mesma parada/minuto compartilham a mesma janela).
+ */
+export function canMakeLiveSubstitution(
+  state: LiveMatchState,
+  side: 'home' | 'away'
+): SubstitutionAvailability {
+  const team = state[side];
+  const subsRemaining = Math.max(0, MAX_SUBSTITUTIONS - team.substitutionsUsed);
+  const windowsUsed = team.subWindowsUsed ?? 0;
+  const windowsRemaining = Math.max(0, MAX_SUB_WINDOWS - windowsUsed);
+  const isPreMatchOrHalftimeFree = state.minuto === 0 || state.minuto === 45;
+  const isSameOpenWindow =
+    !isPreMatchOrHalftimeFree &&
+    team.lastSubWindowMinute !== null &&
+    team.lastSubWindowMinute === state.minuto;
+  const usesNewWindow = !isPreMatchOrHalftimeFree && !isSameOpenWindow;
+
+  if (state.finalizado) {
+    return {
+      allowed: false,
+      reason: 'Partida encerrada',
+      subsRemaining,
+      windowsUsed,
+      windowsRemaining,
+      isHalftimeFree: false,
+      isSameOpenWindow: false,
+      usesNewWindow: false,
+    };
+  }
+  if (subsRemaining <= 0) {
+    return {
+      allowed: false,
+      reason: 'Limite de 5 substituições atingido',
+      subsRemaining,
+      windowsUsed,
+      windowsRemaining,
+      isHalftimeFree: state.minuto === 45,
+      isSameOpenWindow,
+      usesNewWindow,
+    };
+  }
+  if (team.benchIds.length === 0) {
+    return {
+      allowed: false,
+      reason: 'Sem reservas disponíveis',
+      subsRemaining,
+      windowsUsed,
+      windowsRemaining,
+      isHalftimeFree: state.minuto === 45,
+      isSameOpenWindow,
+      usesNewWindow,
+    };
+  }
+  if (usesNewWindow && windowsRemaining <= 0) {
+    return {
+      allowed: false,
+      reason: 'Todas as 3 janelas de substituição foram utilizadas',
+      subsRemaining,
+      windowsUsed,
+      windowsRemaining,
+      isHalftimeFree: false,
+      isSameOpenWindow: false,
+      usesNewWindow: true,
+    };
+  }
+
+  return {
+    allowed: true,
+    subsRemaining,
+    windowsUsed,
+    windowsRemaining,
+    isHalftimeFree: state.minuto === 45,
+    isSameOpenWindow,
+    usesNewWindow,
+  };
+}
+
+/**
+ * Executa uma substituição durante a partida respeitando 5 trocas e 3 janelas (intervalo livre).
  */
 export function makeLiveSubstitution(
   state: LiveMatchState,
@@ -527,18 +651,33 @@ export function makeLiveSubstitution(
   outPlayerId: string,
   inPlayerId: string
 ): LiveMatchState {
+  const availability = canMakeLiveSubstitution(state, side);
+  if (!availability.allowed) return state;
+
   const team = state[side];
-  if (team.substitutionsUsed >= MAX_SUBSTITUTIONS) return state;
   if (!team.onPitchIds.includes(outPlayerId) || !team.benchIds.includes(inPlayerId)) return state;
 
   const outPlayer = state.playersById[outPlayerId];
   const inPlayer = state.playersById[inPlayerId];
   if (!outPlayer || !inPlayer) return state;
 
+  const nextWindowsUsed = availability.usesNewWindow
+    ? (team.subWindowsUsed ?? 0) + 1
+    : team.subWindowsUsed ?? 0;
+  const nextLastWindowMin =
+    state.minuto > 0 && state.minuto !== 45 ? state.minuto : team.lastSubWindowMinute ?? null;
+
+  const windowTag =
+    state.minuto === 45
+      ? 'Intervalo — janela livre'
+      : state.minuto === 0
+        ? 'Pré-jogo'
+        : `Janela ${nextWindowsUsed}/${MAX_SUB_WINDOWS}`;
+
   const newOnPitch = team.onPitchIds.map((id) => (id === outPlayerId ? inPlayerId : id));
   const newBench = team.benchIds.filter((id) => id !== inPlayerId);
   const subEvent: MatchEvent = {
-    id: `ev-sub-${state.minuto}-${outPlayerId}-${inPlayerId}`,
+    id: `ev-sub-${state.minuto}-${outPlayerId}-${inPlayerId}-${state.eventos.length}`,
     minuto: Math.max(1, state.minuto),
     tipo: 'SUBSTITUICAO',
     clubId: team.clubId,
@@ -546,7 +685,7 @@ export function makeLiveSubstitution(
     playerNome: inPlayer.nome,
     subOutPlayerId: outPlayer.id,
     subOutPlayerNome: outPlayer.nome,
-    descricao: `Substituição no ${team.clubNome}: entra ${inPlayer.nome} (${inPlayer.posicao}) no lugar de ${outPlayer.nome}.`,
+    descricao: `Substituição no ${team.clubNome} (${windowTag}): entra ${inPlayer.nome} (${inPlayer.posicao}) no lugar de ${outPlayer.nome}.`,
   };
 
   const updatedTeam: LiveTeamState = {
@@ -555,6 +694,8 @@ export function makeLiveSubstitution(
     benchIds: newBench,
     subbedOutIds: [...team.subbedOutIds, outPlayerId],
     substitutionsUsed: team.substitutionsUsed + 1,
+    subWindowsUsed: nextWindowsUsed,
+    lastSubWindowMinute: nextLastWindowMin,
   };
 
   return {
@@ -566,22 +707,76 @@ export function makeLiveSubstitution(
 }
 
 /**
- * Atualiza a tática de um time durante a partida ao vivo.
+ * Atualiza a tática de um time durante a partida ao vivo e registra o ajuste na narração.
  */
 export function updateLiveTactics(
   state: LiveMatchState,
   side: 'home' | 'away',
   patch: Partial<LiveTeamState['tatica']>
 ): LiveMatchState {
+  const team = state[side];
+  const prevTactics = team.tatica;
+  const nextTactics = {
+    ...prevTactics,
+    ...patch,
+  };
+
+  const changes: string[] = [];
+  if (nextTactics.formacao !== prevTactics.formacao) {
+    changes.push(`formação ${prevTactics.formacao} → ${nextTactics.formacao}`);
+  }
+  if (nextTactics.mentalidade !== prevTactics.mentalidade) {
+    changes.push(`mentalidade ${nextTactics.mentalidade}`);
+  }
+  if (nextTactics.estiloPasse !== prevTactics.estiloPasse) {
+    changes.push(`passe ${nextTactics.estiloPasse}`);
+  }
+  if (nextTactics.marcacao !== prevTactics.marcacao) {
+    changes.push(`marcação ${nextTactics.marcacao}`);
+  }
+  if (changes.length === 0) return state;
+
+  let nextEventos = state.eventos;
+  if (state.minuto > 0 && !state.finalizado) {
+    const summaryText = `Ajuste tático no ${team.clubNome}: ${nextTactics.formacao} · ${nextTactics.mentalidade} · Passe ${nextTactics.estiloPasse} · Marcação ${nextTactics.marcacao} (${changes.join(', ')}).`;
+    const lastEvent = state.eventos[state.eventos.length - 1];
+    // Agrupa edições feitas no mesmo minuto pausado para evitar poluir o feed
+    if (
+      lastEvent &&
+      lastEvent.tipo === 'TATICA' &&
+      lastEvent.clubId === team.clubId &&
+      lastEvent.minuto === state.minuto
+    ) {
+      nextEventos = [
+        ...state.eventos.slice(0, -1),
+        {
+          ...lastEvent,
+          descricao: `Ajuste tático no ${team.clubNome}: ${nextTactics.formacao} · ${nextTactics.mentalidade} · Passe ${nextTactics.estiloPasse} · Marcação ${nextTactics.marcacao}.`,
+        },
+      ];
+    } else {
+      nextEventos = [
+        ...state.eventos,
+        {
+          id: `ev-tac-${state.minuto}-${team.clubId}-${state.eventos.length}`,
+          minuto: state.minuto,
+          tipo: 'TATICA',
+          clubId: team.clubId,
+          playerId: team.clubId,
+          playerNome: team.clubNome,
+          descricao: summaryText,
+        },
+      ];
+    }
+  }
+
   return {
     ...state,
     [side]: {
-      ...state[side],
-      tatica: {
-        ...state[side].tatica,
-        ...patch,
-      },
+      ...team,
+      tatica: nextTactics,
     },
+    eventos: nextEventos,
   };
 }
 
@@ -590,9 +785,10 @@ function tryAiAutoSubstitution(
   side: 'home' | 'away',
   forcedPlayerId?: string
 ): LiveMatchState {
-  const team = state[side];
-  if (team.substitutionsUsed >= MAX_SUBSTITUTIONS || team.benchIds.length === 0) return state;
+  const availability = canMakeLiveSubstitution(state, side);
+  if (!availability.allowed) return state;
 
+  const team = state[side];
   let outId = forcedPlayerId;
   if (!outId) {
     // Escolhe jogador de linha mais cansado ou amarelado
@@ -675,6 +871,29 @@ export function simulateNextMinute(
     },
     requiresUserAttention: null,
   };
+
+  // Marcos de início de 1º e 2º tempo na narração
+  if (nextMinute === 1) {
+    state.eventos.push({
+      id: `ev-marco-start-${state.fixtureId}`,
+      minuto: 1,
+      tipo: 'MARCO',
+      clubId: state.home.clubId,
+      playerId: state.home.clubId,
+      playerNome: state.home.clubNome,
+      descricao: `Apito inicial em ${state.estadio}! Bola rolando para ${state.home.clubNome} x ${state.away.clubNome}.`,
+    });
+  } else if (nextMinute === 46) {
+    state.eventos.push({
+      id: `ev-marco-2h-${state.fixtureId}`,
+      minuto: 46,
+      tipo: 'MARCO',
+      clubId: state.home.clubId,
+      playerId: state.home.clubId,
+      playerNome: state.home.clubNome,
+      descricao: `Começa o 2º tempo! Bola rolando para os 45 minutos decisivos (${state.home.clubSigla} ${state.homeGols} x ${state.awayGols} ${state.away.clubSigla}).`,
+    });
+  }
 
   let homePower = computeTeamMatchPower(
     state.home,
@@ -780,13 +999,28 @@ export function simulateNextMinute(
       });
       const shooter = pickWeighted(attackers, shooterWeights);
 
-      // Incrementa finalização
+      // Incrementa finalização e calcula xG calibrado com a probabilidade real do motor
       if (attackingSide === 'home') state.stats.finalizacoesHome++;
       else state.stats.finalizacoesAway++;
 
-      // Chance de ir no alvo (base ~38%, ajustado por ataque vs defesa)
       const qualityDiff = (atkPower.attack - defPower.defense) / 120;
       const onTargetProb = clamp(0.37 + qualityDiff + (shooter.atributos.ataque - 68) / 260, 0.20, 0.62);
+      const gkFactor = (defPower.goalkeeper - 70) / 240;
+      const goalProb = clamp(0.275 + qualityDiff * 0.7 - gkFactor, 0.12, 0.44);
+
+      const openPlayShotXg = clamp(onTargetProb * goalProb * 1.05, 0.03, 0.52);
+      const addXg = (deltaXg: number) => {
+        if (attackingSide === 'home') {
+          state.stats.xgHome = Math.round(((state.stats.xgHome ?? 0) + deltaXg) * 100) / 100;
+        } else {
+          state.stats.xgAway = Math.round(((state.stats.xgAway ?? 0) + deltaXg) * 100) / 100;
+        }
+      };
+      addXg(openPlayShotXg);
+
+      const lastEventMinute =
+        state.eventos.length > 0 ? state.eventos[state.eventos.length - 1].minuto : -10;
+      const canEmitFlavorChance = nextMinute - lastEventMinute >= 4;
 
       if (Math.random() < onTargetProb) {
         if (attackingSide === 'home') state.stats.chutesNoAlvoHome++;
@@ -800,13 +1034,15 @@ export function simulateNextMinute(
           state.playersById[defTeam.onPitchIds[0]];
 
         // Chance de gol quando vai no alvo (~27% base -> ~2.4 a 2.7 gols por jogo em média)
-        const gkFactor = (defPower.goalkeeper - 70) / 240;
-        const goalProb = clamp(0.275 + qualityDiff * 0.7 - gkFactor, 0.12, 0.44);
-
         if (Math.random() < goalProb) {
           // GOL!
           const isPenalty = Math.random() < 0.09;
           const isOwnGoal = !isPenalty && Math.random() < 0.03;
+
+          if (isPenalty) {
+            // Ajusta xG desse chute para o valor real de cobrança de pênalti (0.76)
+            addXg(Math.max(0, 0.76 - openPlayShotXg));
+          }
 
           if (attackingSide === 'home') state.homeGols++;
           else state.awayGols++;
@@ -827,7 +1063,7 @@ export function simulateNextMinute(
               descricao: `Gol contra! ${unlucky.nome} tenta cortar o cruzamento e manda contra a própria meta. Gol do ${atkTeam.clubNome}!`,
             });
           } else {
-            // Assistente (72% dos gols de bola rolando têm assistência)
+            // Assistente (74% dos gols de bola rolando têm assistência)
             let assister: Player | undefined;
             if (!isPenalty && Math.random() < 0.74) {
               const possibleAssisters = attackers.filter((p) => p.id !== shooter.id && p.posicao !== 'GOL');
@@ -882,7 +1118,7 @@ export function simulateNextMinute(
             if (attackingSide === 'home') state.stats.escanteiosHome++;
             else state.stats.escanteiosAway++;
           }
-          if (defGk && Math.random() < 0.26) {
+          if (defGk && (Math.random() < 0.28 || (canEmitFlavorChance && Math.random() < 0.45))) {
             state.eventos.push({
               id: `ev-save-${nextMinute}-${defGk.id}-${state.eventos.length}`,
               minuto: nextMinute,
@@ -894,10 +1130,33 @@ export function simulateNextMinute(
             });
           }
         }
-      } else if (Math.random() < 0.28) {
-        // Desvio para escanteio
-        if (attackingSide === 'home') state.stats.escanteiosHome++;
-        else state.stats.escanteiosAway++;
+      } else {
+        const wonCorner = Math.random() < 0.28;
+        if (wonCorner) {
+          if (attackingSide === 'home') state.stats.escanteiosHome++;
+          else state.stats.escanteiosAway++;
+        }
+        // Comentário de lance de perigo / trave / pressão sem poluir o feed
+        if (canEmitFlavorChance && Math.random() < 0.36) {
+          const roll = Math.random();
+          const desc =
+            roll < 0.22
+              ? `NA TRAVE! ${shooter.nome} (${atkTeam.clubNome}) solta a bomba de fora da área e carimba o poste!`
+              : wonCorner
+                ? `Pressão do ${atkTeam.clubNome}: chute de ${shooter.nome} desvia na zaga e sai em escanteio.`
+                : roll < 0.62
+                  ? `Quase! ${shooter.nome} aparece livre na entrada da área e finaliza tirando tinta da trave.`
+                  : `Boa chegada do ${atkTeam.clubNome}! ${shooter.nome} arrisca de primeira, mas a bola sobe demais.`;
+          state.eventos.push({
+            id: `ev-chance-${nextMinute}-${shooter.id}-${state.eventos.length}`,
+            minuto: nextMinute,
+            tipo: 'LANCE',
+            clubId: atkTeam.clubId,
+            playerId: shooter.id,
+            playerNome: shooter.nome,
+            descricao: desc,
+          });
+        }
       }
     }
   }
@@ -1048,19 +1307,36 @@ export function simulateNextMinute(
   checkInjury('home');
   checkInjury('away');
 
-  // 6. Substituições automáticas da IA (entre 58' e 84')
+  // 6. Substituições automáticas da IA (respeitando até 5 trocas em 3 janelas + intervalo livre)
   const checkAiSub = (side: 'home' | 'away') => {
     const team = state[side];
     if (team.clubId === userClubId) return;
     if (team.substitutionsUsed >= MAX_SUBSTITUTIONS) return;
-    if (nextMinute === 60 || nextMinute === 68 || nextMinute === 75 || nextMinute === 82) {
-      if (Math.random() < 0.8) {
+    if (nextMinute === 60 || nextMinute === 72 || nextMinute === 82) {
+      if (Math.random() < 0.85) {
         state = tryAiAutoSubstitution(state, side);
+        // Possibilidade de troca dupla na mesma janela (como no futebol real)
+        if (nextMinute >= 72 && Math.random() < 0.45) {
+          state = tryAiAutoSubstitution(state, side);
+        }
       }
     }
   };
   checkAiSub('home');
   checkAiSub('away');
+
+  // Marco de intervalo ao fim do minuto 45
+  if (nextMinute === 45) {
+    state.eventos.push({
+      id: `ev-marco-ht-${state.fixtureId}`,
+      minuto: 45,
+      tipo: 'MARCO',
+      clubId: state.home.clubId,
+      playerId: state.home.clubId,
+      playerNome: state.home.clubNome,
+      descricao: `Fim do 1º tempo! ${state.home.clubNome} ${state.homeGols} x ${state.awayGols} ${state.away.clubNome}. Intervalo livre para ajustes táticos e substituições sem gastar janela.`,
+    });
+  }
 
   // 7. Ajuste fino de notas no apito final (90')
   if (nextMinute >= 90) {
@@ -1087,6 +1363,16 @@ export function simulateNextMinute(
       }
       state.ratings[id] = Math.round(clamp((state.ratings[id] ?? 6.3) + delta, 4.0, 10.0) * 10) / 10;
     }
+
+    state.eventos.push({
+      id: `ev-marco-ft-${state.fixtureId}`,
+      minuto: 90,
+      tipo: 'MARCO',
+      clubId: state.home.clubId,
+      playerId: state.home.clubId,
+      playerNome: state.home.clubNome,
+      descricao: `Fim de jogo em ${state.estadio}! Placar final: ${state.home.clubNome} ${state.homeGols} x ${state.awayGols} ${state.away.clubNome}.`,
+    });
 
     // Disputa de pênaltis automática em caso de empate no mata-mata (jogo único ou agregado ida/volta)
     if (state.isKnockoutDecider) {
@@ -1567,6 +1853,7 @@ export function commitMatchdayToCareer(
         amarelos: delta.amarelos,
         vermelhos: delta.vermelhos,
         rating: delta.rating,
+        minutes: delta.minutes,
       },
       legacyCompStatsIndex?.get(p.id)
     );
@@ -1598,9 +1885,10 @@ export function commitMatchdayToCareer(
               : 'Lesão leve';
         newConditionNews.push({
           id: `news-inj-${p.id}-${delta.matchDate}-${Date.now()}`,
+          eventKey: `injury:${p.id}:${delta.matchDate}`,
           data: delta.matchDate,
           tipo: 'LESAO',
-          titulo: `DM: ${p.nome} sofre ${details.descricao.toLowerCase()}`,
+          titulo: `Departamento Médico: ${p.nome} sofre ${details.descricao.toLowerCase()}`,
           resumo: `${gravLabel} diagnosticada após a partida. Desfalque estimado em ${details.rodadas} jogo(s) (retorno previsto para ${formatDateBR(details.retornoData)}).`,
           playerId: p.id,
           clubId: p.clubId,
@@ -1617,6 +1905,7 @@ export function commitMatchdayToCareer(
           : 'acúmulo de 3 cartões amarelos';
       newConditionNews.push({
         id: `news-susp-${p.id}-${delta.matchDate}-${Date.now()}`,
+        eventKey: `suspension:${p.id}:${delta.competitionId}:${delta.matchDate}`,
         data: delta.matchDate,
         tipo: 'SUSPENSAO',
         titulo: `Suspensão: ${p.nome} fora na ${compName}`,
@@ -1626,16 +1915,8 @@ export function commitMatchdayToCareer(
       });
     }
 
-    // Energia pós-jogo: preserva o desgaste real da partida (independente se o usuário avançou dia a dia ou pulou para o jogo)
-    const drainDuringMatch = Math.max(0, p.atributos.energia - delta.newEnergy);
-    const effectivePreMatchEnergy = clamp(
-      p.atributos.energia + computeRestDayEnergyGain(p, restDaysBeforeMatch),
-      15,
-      100
-    );
-    const postMatchEnergy = clamp(effectivePreMatchEnergy - drainDuringMatch, 15, 100);
-    const overnightGain = Math.min(3, Math.round(computeRestDayEnergyGain(p, 1) * 0.5));
-    const finalEnergy = clamp(postMatchEnergy + overnightGain, 15, 100);
+    // Energia pós-jogo via fonte única de verdade (mesmo cálculo exibido no Relatório Pós-Jogo)
+    const finalEnergy = computePostMatchPlayerEnergy(p, delta.newEnergy, restDaysBeforeMatch);
 
     const nextMorale = moraleCtx
       ? computeRealisticMorale(p, moraleCtx, {
@@ -1782,9 +2063,67 @@ export function commitMatchdayToCareer(
 
   // Avança data atual para 1 dia após o jogo disputado
   const nextDate = addDaysISO(userMatchResult.data, 1);
+
+  // Gera notícias variadas estritamente baseadas nos fatos reais simulados na rodada
+  const updatedUserClub = healedClubs.find((c) => c.id === career.clubIdUsuario);
+  const updatedUserFixture = updatedFixtures.find((f) => f.id === userMatchResult.fixtureId);
+  let postMatchVariedNews: NewsItem[] = [];
+  if (updatedUserClub && updatedUserFixture) {
+    const prevGoalsMap = new Map<string, number>();
+    for (const p of career.jogadores) {
+      prevGoalsMap.set(p.id, p.estatisticas.gols);
+    }
+    const userLeagueComp = career.temporada.competicoes.find(
+      (c) => c.tipo === 'LEAGUE' && c.divisao === updatedUserClub.divisao
+    );
+    const previousLeagueLeaderId = userLeagueComp
+      ? career.temporada.classificacoes[userLeagueComp.id]?.[0]?.clubId
+      : undefined;
+
+    const roundFixtureIds = new Set(resultsByFixtureId.keys());
+    const roundFixtures = updatedFixtures.filter((f) => roundFixtureIds.has(f.id));
+    const playerClubById = new Map(updatedPlayers.map((p) => [p.id, p.clubId]));
+    const playerMatchStats = new Map<
+      string,
+      {
+        clubId: string;
+        competitionId: string;
+        gols: number;
+        assistencias: number;
+        rating: number;
+        minutes: number;
+      }
+    >();
+    for (const [pid, d] of playerMatchDelta.entries()) {
+      playerMatchStats.set(pid, {
+        clubId: playerClubById.get(pid) ?? '',
+        competitionId: d.competitionId,
+        gols: d.gols,
+        assistencias: d.assistencias,
+        rating: d.rating,
+        minutes: d.minutes,
+      });
+    }
+
+    postMatchVariedNews = buildPostMatchVariedNews({
+      userClub: updatedUserClub,
+      userFixture: updatedUserFixture,
+      roundFixtures,
+      allUpdatedFixtures: updatedFixtures,
+      updatedClubs: healedClubs,
+      updatedPlayers,
+      updatedStandings,
+      competitions: updatedCompetitions,
+      playerMatchStats,
+      previousSeasonGoalsByPlayer: prevGoalsMap,
+      previousLeagueLeaderId,
+    });
+  }
+
+  const allMatchNews = [...newConditionNews, ...postMatchVariedNews];
   const mergedNews =
-    newConditionNews.length > 0
-      ? [...newConditionNews, ...(career.noticias ?? [])].slice(0, 60)
+    allMatchNews.length > 0
+      ? upsertNewsItems(career.noticias, allMatchNews, 60)
       : career.noticias;
 
   const preAdvanceCareer: CareerSave = {
@@ -1805,7 +2144,334 @@ export function commitMatchdayToCareer(
     },
   };
 
-  // Avança fases de mata-mata e processa janelas de transferências + propostas por jogadores listados
+  // Avança fases de mata-mata, processa janelas de transferências e dispara evolução semanal de treino
   const afterTournaments = advanceAllTournaments(preAdvanceCareer);
-  return processMarketInterestTick(afterTournaments, afterTournaments.temporada.dataAtual);
+  const afterMarket = processMarketInterestTick(
+    afterTournaments,
+    afterTournaments.temporada.dataAtual
+  );
+  return processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
+}
+
+/**
+ * Fonte única de verdade para energia pós-jogo de um atleta que atuou na partida.
+ * Utilizada tanto no Relatório Pós-Jogo quanto na gravação definitiva em commitMatchdayToCareer.
+ */
+export function computePostMatchPlayerEnergy(
+  player: Player,
+  matchEndingEnergy: number,
+  restDaysBeforeMatch: number
+): number {
+  const drainDuringMatch = Math.max(0, player.atributos.energia - matchEndingEnergy);
+  const effectivePreMatchEnergy = clamp(
+    player.atributos.energia + computeRestDayEnergyGain(player, restDaysBeforeMatch),
+    15,
+    100
+  );
+  const postMatchEnergy = clamp(effectivePreMatchEnergy - drainDuringMatch, 15, 100);
+  const overnightGain = Math.min(3, Math.round(computeRestDayEnergyGain(player, 1) * 0.5));
+  return clamp(postMatchEnergy + overnightGain, 15, 100);
+}
+
+export interface PostMatchPlayerImpact {
+  player: Player;
+  clubId: string;
+  clubNome: string;
+  clubSigla: string;
+  rating: number;
+  minutes: number;
+  gols: number;
+  assistencias: number;
+  amarelos: number;
+  vermelhos: number;
+  injured?: 'LEVE' | 'GRAVE';
+  sentOff: boolean;
+  cameOffBench: boolean;
+  subbedOut: boolean;
+  beforeEnergy: number;
+  afterEnergy: number;
+  energyDelta: number;
+  beforeMorale: number;
+  afterMorale: number;
+  moraleDelta: number;
+  newSuspensionRounds: number;
+}
+
+export interface PostMatchReport {
+  mvp: {
+    player: Player;
+    clubId: string;
+    clubNome: string;
+    clubSigla: string;
+    rating: number;
+    gols: number;
+    assistencias: number;
+    minutes: number;
+    isUserClub: boolean;
+  } | null;
+  userResult: 'WIN' | 'DRAW' | 'LOSS';
+  userPlayers: PostMatchPlayerImpact[];
+  avgEnergyBefore: number;
+  avgEnergyAfter: number;
+  avgEnergyDelta: number;
+  avgMoraleBefore: number;
+  avgMoraleAfter: number;
+  avgMoraleDelta: number;
+  substitutionsUsed: number;
+  maxSubstitutions: number;
+  subWindowsUsed: number;
+  maxSubWindows: number;
+  substitutionsList: Array<{ minute: number; inName: string; outName: string }>;
+  tacticalChangesList: Array<{ minute: number; description: string }>;
+  newInjuries: Array<{ playerName: string; severity: 'LEVE' | 'GRAVE' }>;
+  newSuspensions: Array<{ playerName: string; rounds: number; reason: string }>;
+}
+
+/**
+ * Monta o Relatório Pós-Jogo completo com fonte única de verdade para notas, MVP,
+ * decisões do treinador e impacto real em energia e moral (idêntico ao aplicado ao avançar a rodada).
+ */
+export function buildPostMatchReport(
+  liveMatch: LiveMatchState,
+  career: CareerSave,
+  userClubId: string
+): PostMatchReport {
+  const userSide: 'home' | 'away' = liveMatch.home.clubId === userClubId ? 'home' : 'away';
+  const userTeam = liveMatch[userSide];
+  const userGoals = userSide === 'home' ? liveMatch.homeGols : liveMatch.awayGols;
+  const oppGoals = userSide === 'home' ? liveMatch.awayGols : liveMatch.homeGols;
+  const userResult: 'WIN' | 'DRAW' | 'LOSS' =
+    userGoals > oppGoals ? 'WIN' : userGoals < oppGoals ? 'LOSS' : 'DRAW';
+
+  // 1. Melhor em Campo (MVP) entre os dois times
+  const allCandidates: Array<{
+    player: Player;
+    clubId: string;
+    clubNome: string;
+    clubSigla: string;
+    rating: number;
+    gols: number;
+    assistencias: number;
+    minutes: number;
+    isUserClub: boolean;
+  }> = [];
+
+  for (const team of [liveMatch.home, liveMatch.away]) {
+    const ids = Array.from(new Set([...team.onPitchIds, ...team.subbedOutIds, ...team.sentOffIds]));
+    for (const id of ids) {
+      const p = liveMatch.playersById[id];
+      const mins = liveMatch.minutesPlayed[id] ?? 0;
+      if (!p || mins <= 0) continue;
+      const gols = liveMatch.eventos.filter(
+        (e) => (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI') && e.playerId === id
+      ).length;
+      const assistencias = liveMatch.eventos.filter(
+        (e) => (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI') && e.assistPlayerId === id
+      ).length;
+      allCandidates.push({
+        player: p,
+        clubId: team.clubId,
+        clubNome: team.clubNome,
+        clubSigla: team.clubSigla,
+        rating: liveMatch.ratings[id] ?? 6.3,
+        gols,
+        assistencias,
+        minutes: mins,
+        isUserClub: team.clubId === userClubId,
+      });
+    }
+  }
+
+  allCandidates.sort((a, b) => {
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    if (b.gols !== a.gols) return b.gols - a.gols;
+    if (b.assistencias !== a.assistencias) return b.assistencias - a.assistencias;
+    return b.minutes - a.minutes;
+  });
+  const mvp = allCandidates[0] ?? null;
+
+  // 2. Contexto de moral/energia idêntico ao commitMatchdayToCareer
+  const userClub = career.clubes.find((c) => c.id === userClubId);
+  const careerSquad = career.jogadores.filter((p) => p.clubId === userClubId);
+  const careerPlayerById = new Map(careerSquad.map((p) => [p.id, p]));
+  const starterSet = new Set(userClub?.tatica.titularesIds ?? []);
+  const starters = careerSquad.filter((p) => starterSet.has(p.id));
+  const avgStarterOvr =
+    starters.length > 0
+      ? starters.reduce((s, p) => s + p.overall, 0) / starters.length
+      : careerSquad.length > 0
+        ? careerSquad.reduce((s, p) => s + p.overall, 0) / careerSquad.length
+        : 72;
+  const avgSquadSalary =
+    careerSquad.length > 0
+      ? careerSquad.reduce((s, p) => s + p.salarioMensal, 0) / careerSquad.length
+      : 200_000;
+
+  const restDaysBeforeMatch = diffDaysISO(career.temporada.dataAtual, liveMatch.data);
+  const moraleCtx = userClub
+    ? {
+        club: userClub,
+        avgStarterOvr,
+        avgSquadSalary,
+        seasonYear: career.temporada.ano,
+        teamResult: userResult,
+      }
+    : null;
+
+  const subbedInIds = new Set(
+    liveMatch.eventos
+      .filter((e) => e.tipo === 'SUBSTITUICAO' && e.clubId === userClubId)
+      .map((e) => e.playerId)
+  );
+
+  const needsLegacyBackfill = careerSquad.some(
+    (p) => p.estatisticas.jogos > 0 && !p.estatisticas.porCompeticao
+  );
+  const legacyCompStatsIndex = needsLegacyBackfill
+    ? buildEffectiveCompetitionStatsIndex(career).byPlayerId
+    : null;
+
+  const userParticipantIds = Array.from(
+    new Set([...userTeam.onPitchIds, ...userTeam.subbedOutIds, ...userTeam.sentOffIds])
+  );
+
+  const newInjuries: Array<{ playerName: string; severity: 'LEVE' | 'GRAVE' }> = [];
+  const newSuspensions: Array<{ playerName: string; rounds: number; reason: string }> = [];
+
+  const userPlayers: PostMatchPlayerImpact[] = userParticipantIds
+    .map((id): PostMatchPlayerImpact | null => {
+      const basePlayer = careerPlayerById.get(id) ?? liveMatch.playersById[id];
+      if (!basePlayer) return null;
+      const minutes = liveMatch.minutesPlayed[id] ?? 0;
+      const rating = liveMatch.ratings[id] ?? 6.3;
+      const gols = liveMatch.eventos.filter(
+        (e) => (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI') && e.playerId === id
+      ).length;
+      const assistencias = liveMatch.eventos.filter(
+        (e) => (e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI') && e.assistPlayerId === id
+      ).length;
+      const amarelos = userTeam.yellowCards[id] ?? 0;
+      const vermelhos = userTeam.sentOffIds.includes(id) ? 1 : 0;
+      const isDirectRed = (userTeam.directRedSentOffIds ?? []).includes(id);
+      const injured = userTeam.injuredIds[id];
+      const matchEndingEnergy = clamp(Math.round(liveMatch.liveEnergy[id] ?? 75), 15, 100);
+
+      const beforeEnergy = basePlayer.atributos.energia;
+      const afterEnergy =
+        minutes > 0
+          ? computePostMatchPlayerEnergy(basePlayer, matchEndingEnergy, restDaysBeforeMatch)
+          : beforeEnergy;
+
+      const beforeMorale = basePlayer.atributos.moral;
+      const afterMorale = moraleCtx
+        ? computeRealisticMorale(basePlayer, moraleCtx, {
+            played: minutes > 0,
+            minutes,
+            gols,
+            assistencias,
+            vermelhos,
+            rating,
+            injuredThisMatch: Boolean(injured),
+          })
+        : beforeMorale;
+
+      const { yellowSuspension } = applyMatchToPlayerStats(
+        basePlayer.estatisticas,
+        liveMatch.competitionId,
+        { gols, assistencias, amarelos, vermelhos, rating },
+        legacyCompStatsIndex?.get(id)
+      );
+      const redSuspension = isDirectRed ? 2 : vermelhos > 0 ? 1 : 0;
+      const newSuspensionRounds = Math.max(redSuspension, yellowSuspension);
+
+      if (injured) {
+        newInjuries.push({ playerName: basePlayer.nome, severity: injured });
+      }
+      if (newSuspensionRounds > 0) {
+        newSuspensions.push({
+          playerName: basePlayer.nome,
+          rounds: newSuspensionRounds,
+          reason: isDirectRed
+            ? 'vermelho direto'
+            : vermelhos > 0
+              ? '2º cartão amarelo'
+              : '3º amarelo acumulado',
+        });
+      }
+
+      return {
+        player: basePlayer,
+        clubId: userTeam.clubId,
+        clubNome: userTeam.clubNome,
+        clubSigla: userTeam.clubSigla,
+        rating,
+        minutes,
+        gols,
+        assistencias,
+        amarelos,
+        vermelhos,
+        injured,
+        sentOff: vermelhos > 0,
+        cameOffBench: subbedInIds.has(id),
+        subbedOut: userTeam.subbedOutIds.includes(id),
+        beforeEnergy,
+        afterEnergy,
+        energyDelta: afterEnergy - beforeEnergy,
+        beforeMorale,
+        afterMorale,
+        moraleDelta: afterMorale - beforeMorale,
+        newSuspensionRounds,
+      };
+    })
+    .filter((item): item is PostMatchPlayerImpact => Boolean(item))
+    .sort((a, b) => b.rating - a.rating || b.minutes - a.minutes);
+
+  const count = Math.max(1, userPlayers.length);
+  const avgEnergyBefore = Math.round(
+    userPlayers.reduce((sum, p) => sum + p.beforeEnergy, 0) / count
+  );
+  const avgEnergyAfter = Math.round(
+    userPlayers.reduce((sum, p) => sum + p.afterEnergy, 0) / count
+  );
+  const avgMoraleBefore = Math.round(
+    userPlayers.reduce((sum, p) => sum + p.beforeMorale, 0) / count
+  );
+  const avgMoraleAfter = Math.round(
+    userPlayers.reduce((sum, p) => sum + p.afterMorale, 0) / count
+  );
+
+  const substitutionsList = liveMatch.eventos
+    .filter((e) => e.tipo === 'SUBSTITUICAO' && e.clubId === userClubId)
+    .map((e) => ({
+      minute: e.minuto,
+      inName: e.playerNome,
+      outName: e.subOutPlayerNome ?? 'Titular',
+    }));
+
+  const tacticalChangesList = liveMatch.eventos
+    .filter((e) => e.tipo === 'TATICA' && e.clubId === userClubId)
+    .map((e) => ({
+      minute: e.minuto,
+      description: e.descricao,
+    }));
+
+  return {
+    mvp,
+    userResult,
+    userPlayers,
+    avgEnergyBefore,
+    avgEnergyAfter,
+    avgEnergyDelta: avgEnergyAfter - avgEnergyBefore,
+    avgMoraleBefore,
+    avgMoraleAfter,
+    avgMoraleDelta: avgMoraleAfter - avgMoraleBefore,
+    substitutionsUsed: userTeam.substitutionsUsed,
+    maxSubstitutions: MAX_SUBSTITUTIONS,
+    subWindowsUsed: userTeam.subWindowsUsed ?? 0,
+    maxSubWindows: MAX_SUB_WINDOWS,
+    substitutionsList,
+    tacticalChangesList,
+    newInjuries,
+    newSuspensions,
+  };
 }

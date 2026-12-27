@@ -10,8 +10,10 @@ import {
   FinancialTransactionCategory,
   NewsItem,
   Player,
+  TransferObligation,
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
+import { upsertNewsItems } from './newsFeed';
 
 const MONTH_NAMES_PT = [
   'Jan',
@@ -141,10 +143,33 @@ export function inferCompetitionCategoryFromId(competitionId: string): Competiti
  * soma dos salários do elenco + comissão técnica proporcional ao porte do clube.
  */
 export function computeClubMonthlyPayroll(
-  club: Pick<Club, 'divisao' | 'reputacao'>,
-  clubPlayers: Player[]
+  club: Pick<Club, 'divisao' | 'reputacao'> & { id?: string },
+  clubPlayers: Player[],
+  allPlayers?: Player[]
 ): ClubPayrollBreakdown {
-  const folhaJogadores = clubPlayers.reduce((sum, p) => sum + (p.salarioMensal || 0), 0);
+  const clubId = club.id;
+  const folhaJogadoresAtivos = clubPlayers.reduce((sum, p) => {
+    const base = p.salarioMensal || 0;
+    if (clubId && p.emprestimo && p.emprestimo.clubeDestinoId === clubId) {
+      const pct = clamp(p.emprestimo.salarioPercentualClubeDestino, 0, 100) / 100;
+      return sum + Math.round(base * pct);
+    }
+    return sum + base;
+  }, 0);
+
+  // Parcela residual de salário paga pelo clube de origem em jogadores emprestados para fora
+  const folhaEmprestadosSaida =
+    clubId && allPlayers
+      ? allPlayers.reduce((sum, p) => {
+          if (p.emprestimo && p.emprestimo.clubeOrigemId === clubId && p.clubId !== clubId) {
+            const pctOrigem = clamp(100 - p.emprestimo.salarioPercentualClubeDestino, 0, 100) / 100;
+            return sum + Math.round((p.salarioMensal || 0) * pctOrigem);
+          }
+          return sum;
+        }, 0)
+      : 0;
+
+  const folhaJogadores = folhaJogadoresAtivos + folhaEmprestadosSaida;
   const minStaff = club.divisao === 'A' ? 320_000 : 120_000;
   const repStaffRatio = 0.1 + clamp((club.reputacao - 60) / 35, 0, 1) * 0.04; // 10% a 14%
   const comissaoTecnica =
@@ -482,7 +507,7 @@ export function processMonthlyFinancesTick(
   }
 
   const userPlayers = playersByClub.get(userClub.id) ?? [];
-  const userPayroll = computeClubMonthlyPayroll(userClub, userPlayers);
+  const userPayroll = computeClubMonthlyPayroll(userClub, userPlayers, career.jogadores);
   const userOps = computeClubMonthlyOperatingCosts(userClub);
 
   let nextUserBudget = userClub.orcamentoAtual;
@@ -490,6 +515,10 @@ export function processMonthlyFinancesTick(
   let lastBoardAlertDate = existingState.ultimoAlertaDiretoriaEm;
   const newTransactions: FinancialTransaction[] = [];
   const newNews: NewsItem[] = [];
+  let activeObligations: TransferObligation[] = (career.obrigacoesTransferencia ?? []).map((ob) => ({
+    ...ob,
+  }));
+  const clubCreditsFromInstallments = new Map<string, number>();
 
   for (const closedMonthKey of monthsToClose) {
     const monthLabel = formatMonthKeyPT(closedMonthKey);
@@ -520,6 +549,45 @@ export function processMonthlyFinancesTick(
       });
     }
 
+    // 2b. Débito de parcelas mensais de transferências contratadas
+    activeObligations = activeObligations
+      .map((ob) => {
+        if (
+          ob.tipo !== 'PARCELA' ||
+          (ob.parcelasRestantes ?? 0) <= 0 ||
+          ob.valorRestanteBRL <= 0 ||
+          ob.ultimoMesCobrado === closedMonthKey
+        ) {
+          return ob;
+        }
+        const remainingCount = ob.parcelasRestantes ?? 1;
+        const installmentValue =
+          remainingCount <= 1
+            ? ob.valorRestanteBRL
+            : Math.min(ob.valorRestanteBRL, ob.parcelaMensalBRL ?? Math.round(ob.valorRestanteBRL / remainingCount));
+
+        nextUserBudget -= installmentValue;
+        clubCreditsFromInstallments.set(
+          ob.otherClubId,
+          (clubCreditsFromInstallments.get(ob.otherClubId) ?? 0) + installmentValue
+        );
+        newTransactions.push({
+          id: `tx-parcela-${ob.id}-${closedMonthKey}`,
+          data: txDate,
+          descricao: `Parcela transferência — ${ob.playerNome} (${ob.otherClubNome}) · ${monthLabel}`,
+          categoria: 'TRANSFERENCIA',
+          valor: -installmentValue,
+        });
+
+        return {
+          ...ob,
+          valorRestanteBRL: Math.max(0, ob.valorRestanteBRL - installmentValue),
+          parcelasRestantes: Math.max(0, remainingCount - 1),
+          ultimoMesCobrado: closedMonthKey,
+        };
+      })
+      .filter((ob) => ob.tipo !== 'PARCELA' || (ob.valorRestanteBRL > 0 && (ob.parcelasRestantes ?? 0) > 0));
+
     // 3. Consequências de caixa negativo no fechamento mensal
     if (nextUserBudget < 0) {
       consecutiveRed += 1;
@@ -528,6 +596,7 @@ export function processMonthlyFinancesTick(
       if (consecutiveRed === 1) {
         newNews.push({
           id: `news-fin-warn-${stamp}`,
+          eventKey: `finance:${closedMonthKey}`,
           data: txDate,
           titulo: `Diretoria alerta: ${userClub.nome} fechou ${monthLabel} no vermelho`,
           resumo: `Caixa atual em ${formatCurrencyBRL(nextUserBudget, true)}. Novas contratações foram bloqueadas até o saldo voltar ao positivo. Venda atletas ou reduza a folha.`,
@@ -538,6 +607,7 @@ export function processMonthlyFinancesTick(
       } else if (consecutiveRed === 2) {
         newNews.push({
           id: `news-fin-crit-${stamp}`,
+          eventKey: `finance:${closedMonthKey}`,
           data: txDate,
           titulo: `Crise financeira no ${userClub.nome}: 2º mês seguido com caixa negativo`,
           resumo: `Déficit de ${formatCurrencyBRL(nextUserBudget, true)}. Embargo de transferências mantido e diretoria exige recuperação imediata sob risco de demissão.`,
@@ -548,6 +618,7 @@ export function processMonthlyFinancesTick(
       } else {
         newNews.push({
           id: `news-fin-sack-${stamp}`,
+          eventKey: `finance:${closedMonthKey}`,
           data: txDate,
           titulo: `RISCO DE DEMISSÃO: ${userClub.nome} completa ${consecutiveRed} meses no vermelho`,
           resumo: `Saldo em ${formatCurrencyBRL(nextUserBudget, true)}. A diretoria avalia demissão por insolvência financeira caso o clube não reequilibre o caixa urgentemente.`,
@@ -560,6 +631,7 @@ export function processMonthlyFinancesTick(
       if (consecutiveRed > 0) {
         newNews.push({
           id: `news-fin-ok-${stamp}`,
+          eventKey: `finance:${closedMonthKey}`,
           data: txDate,
           titulo: `${userClub.nome} reequilibra as contas e encerra bloqueio de contratações`,
           resumo: `Fechamento de ${monthLabel} positivo (${formatCurrencyBRL(nextUserBudget, true)} em caixa). O clube volta a poder contratar no mercado.`,
@@ -581,13 +653,14 @@ export function processMonthlyFinancesTick(
     if (c.ehClubeAuxiliar) return c;
 
     const squad = playersByClub.get(c.id) ?? [];
-    const payroll = computeClubMonthlyPayroll(c, squad).folhaTotalMensal;
+    const payroll = computeClubMonthlyPayroll(c, squad, career.jogadores).folhaTotalMensal;
     const ops = computeClubMonthlyOperatingCosts(c).totalMensal;
+    const installmentCredit = clubCreditsFromInstallments.get(c.id) ?? 0;
     // Estimativa de receita mensal de patrocínio/comercial dos rivais IA (proporcional à reputação/divisão)
     const repNorm = clamp((c.reputacao - 56) / 39, 0, 1);
     const aiMonthlySponsor =
       ((5_000_000 + Math.pow(repNorm, 1.85) * 115_000_000) * (c.divisao === 'A' ? 1.0 : 0.45)) / 12;
-    const netDelta = Math.round((aiMonthlySponsor - payroll - ops) * monthsCount);
+    const netDelta = Math.round((aiMonthlySponsor - payroll - ops) * monthsCount) + installmentCredit;
     // Evita que clubes IA fiquem travados em dívidas irreais no mercado
     const minAiFloor = -Math.round(c.orcamentoInicial * 0.25);
     return {
@@ -611,8 +684,9 @@ export function processMonthlyFinancesTick(
     clubes: updatedClubs,
     financasEstado: nextFinancialState,
     financasHistorico: [...career.financasHistorico, ...newTransactions],
+    obrigacoesTransferencia: activeObligations,
     noticias:
-      newNews.length > 0 ? [...newNews, ...(career.noticias ?? [])].slice(0, 40) : career.noticias,
+      newNews.length > 0 ? upsertNewsItems(career.noticias, newNews, 50) : career.noticias,
   };
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   Check,
@@ -35,6 +35,8 @@ import { computeScopedLeaders } from '../../engine/competitionStats';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge, CompetitionTrophyIcon } from '../CompetitionBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
+import { ScrollableTabs } from '../ScrollableTabs';
+import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 
 interface CompetitionsViewProps {
   career: CareerSave;
@@ -66,6 +68,8 @@ export function CompetitionsView({
   const [selectedRound, setSelectedRound] = useState<number>(defaultComp.rodadaAtual || 1);
   const [selectedPhase, setSelectedPhase] = useState<string>('ALL');
   const [expandedFixtureId, setExpandedFixtureId] = useState<string | null>(null);
+  const [expandedStandingClubId, setExpandedStandingClubId] = useState<string | null>(null);
+  const [expandedScorerId, setExpandedScorerId] = useState<string | null>(null);
   const [inspectedClubId, setInspectedClubId] = useState<string | null>(null);
   const [editingLogo, setEditingLogo] = useState(false);
   const [logoDraft, setLogoDraft] = useState('');
@@ -543,76 +547,82 @@ export function CompetitionsView({
         </div>
 
         {/* Sub-Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto border-t border-slate-800/80 pt-3">
-          {!isPureKnockout && (
+        <ScrollableTabs
+          fadeBgClass="from-[#121824]"
+          className="border-t border-slate-800/80 pt-3"
+          ariaLabel="Abas da competição"
+        >
+          <div className="flex items-center gap-1 min-w-max">
+            {!isPureKnockout && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('standings')}
+                className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'standings'
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                }`}
+              >
+                {isGroupStageComp ? 'Fase de Grupos' : 'Classificação'}
+              </button>
+            )}
+
+            {hasKnockoutPhase && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('knockout')}
+                className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'knockout'
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                }`}
+              >
+                Chaveamento &amp; Mata-Mata
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setActiveTab('standings')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'standings'
+              onClick={() => setActiveTab('scorers')}
+              className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'scorers'
                   ? 'bg-slate-800 text-slate-100'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
               }`}
             >
-              {isGroupStageComp ? 'Fase de Grupos' : 'Classificação'}
+              Artilharia &amp; Líderes
             </button>
-          )}
 
-          {hasKnockoutPhase && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('knockout')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'knockout'
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-              }`}
-            >
-              Chaveamento &amp; Mata-Mata
-            </button>
-          )}
+            {(activeComp.tipo === 'LEAGUE' || isGroupStageComp || isSingleTableEstadual) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('matches')}
+                className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'matches'
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                }`}
+              >
+                Jogos da Rodada
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('scorers')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'scorers'
-                ? 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-            }`}
-          >
-            Artilharia &amp; Líderes
-          </button>
-
-          {(activeComp.tipo === 'LEAGUE' || isGroupStageComp || isSingleTableEstadual) && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('matches')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'matches'
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-              }`}
-            >
-              Jogos da Rodada
-            </button>
-          )}
-
-          {historyList.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'history'
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-              }`}
-            >
-              <History className="w-3.5 h-3.5 text-emerald-400" />
-              Histórico ({historyList.length})
-            </button>
-          )}
-        </div>
+            {historyList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-slate-800 text-slate-100'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                }`}
+              >
+                <History className="w-3.5 h-3.5 text-emerald-400" />
+                Histórico ({historyList.length})
+              </button>
+            )}
+          </div>
+        </ScrollableTabs>
       </section>
 
       {/* Champion Banner if competition is concluded */}
@@ -655,13 +665,23 @@ export function CompetitionsView({
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="border-b border-slate-800/80 text-slate-400">
-                          <th className="py-2.5 pl-4 pr-2 font-medium w-8">#</th>
-                          <th className="py-2.5 px-2 font-medium">Clube</th>
-                          <th className="py-2.5 px-2 font-medium text-right">P</th>
-                          <th className="py-2.5 px-2 font-medium text-right">J</th>
-                          <th className="py-2.5 px-2 font-medium text-right">V</th>
-                          <th className="py-2.5 px-2 font-medium text-right">SG</th>
-                          <th className="py-2.5 pl-2 pr-4 font-medium text-right">%</th>
+                          <th className="py-2.5 pl-3 sm:pl-4 pr-1.5 sm:pr-2 font-medium w-7 sm:w-8">#</th>
+                          <th className="py-2.5 px-1.5 sm:px-2 font-medium">Clube</th>
+                          <th className="py-2.5 px-1.5 sm:px-2 font-medium text-right">
+                            <GlossaryTerm term="P" />
+                          </th>
+                          <th className="py-2.5 px-1.5 sm:px-2 font-medium text-right">
+                            <GlossaryTerm term="J" />
+                          </th>
+                          <th className="py-2.5 px-1.5 sm:px-2 font-medium text-right">
+                            <GlossaryTerm term="V" />
+                          </th>
+                          <th className="py-2.5 pl-1.5 pr-3 sm:px-2 font-medium text-right">
+                            <GlossaryTerm term="SG" />
+                          </th>
+                          <th className="py-2.5 pl-2 pr-4 font-medium text-right hidden sm:table-cell">
+                            <GlossaryTerm term="%" />
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
@@ -678,13 +698,13 @@ export function CompetitionsView({
                                 isUser ? 'bg-emerald-500/12' : 'hover:bg-slate-800/35'
                               }`}
                             >
-                              <td className="py-2.5 pl-4 pr-2 font-mono font-bold tabular-nums">
+                              <td className="py-2.5 pl-3 sm:pl-4 pr-1.5 sm:pr-2 font-mono font-bold tabular-nums">
                                 <span className={qualifies ? 'text-emerald-400' : 'text-slate-500'}>
                                   {row.posicao}
                                 </span>
                               </td>
-                              <td className="py-2.5 px-2">
-                                <div className="flex items-center gap-2 min-w-0">
+                              <td className="py-2.5 px-1.5 sm:px-2 max-w-[145px] sm:max-w-none">
+                                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                                   <ClubBadge club={club} size="xs" />
                                   <span
                                     className={`truncate ${
@@ -693,24 +713,24 @@ export function CompetitionsView({
                                   >
                                     {club.nome}
                                   </span>
-                                  <span className="text-[10px] text-slate-500 shrink-0">
+                                  <span className="text-[10px] text-slate-500 shrink-0 hidden sm:inline">
                                     {club.estado}
                                   </span>
                                 </div>
                               </td>
-                              <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-100 tabular-nums">
+                              <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono font-bold text-slate-100 tabular-nums">
                                 {row.pontos}
                               </td>
-                              <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                              <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono text-slate-400 tabular-nums">
                                 {row.jogos}
                               </td>
-                              <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
+                              <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono text-slate-300 tabular-nums">
                                 {row.vitorias}
                               </td>
-                              <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
+                              <td className="py-2.5 pl-1.5 pr-3 sm:px-2 text-right font-mono text-slate-300 tabular-nums">
                                 {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
                               </td>
-                              <td className="py-2.5 pl-2 pr-4 text-right font-mono text-slate-400 tabular-nums">
+                              <td className="py-2.5 pl-2 pr-4 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
                                 {Math.round(row.aproveitamento)}%
                               </td>
                             </tr>
@@ -724,10 +744,13 @@ export function CompetitionsView({
           </div>
         ) : (
           <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-100">{activeComp.nome}</h2>
-              <span className="text-xs text-slate-500">
-                Clique em qualquer clube para inspecionar seu elenco
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-100 leading-snug">{activeComp.nome}</h2>
+              <span className="text-[11px] sm:text-xs text-slate-500">
+                <span className="sm:hidden">Toque na linha para ver E, D, GP, GC e elenco</span>
+                <span className="hidden sm:inline">
+                  Clique em qualquer clube para inspecionar seu elenco
+                </span>
               </span>
             </div>
 
@@ -735,20 +758,41 @@ export function CompetitionsView({
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-slate-800/80 text-xs text-slate-400">
-                    <th className="py-3 pl-5 pr-2 font-medium w-12">#</th>
-                    <th className="py-3 px-2 font-medium">Clube</th>
-                    <th className="py-3 px-2 font-medium text-right">P</th>
-                    <th className="py-3 px-2 font-medium text-right">J</th>
-                    <th className="py-3 px-2 font-medium text-right">V</th>
-                    <th className="py-3 px-2 font-medium text-right">E</th>
-                    <th className="py-3 px-2 font-medium text-right">D</th>
-                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">GP</th>
-                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">GC</th>
-                    <th className="py-3 px-2 font-medium text-right">SG</th>
-                    <th className="py-3 px-2 font-medium text-right hidden md:table-cell">%</th>
+                    <th className="py-3 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-medium w-9 sm:w-12">#</th>
+                    <th className="py-3 px-1.5 sm:px-2 font-medium">Clube</th>
+                    <th className="py-3 px-1.5 sm:px-2 font-medium text-right">
+                      <GlossaryTerm term="P" />
+                    </th>
+                    <th className="py-3 px-1.5 sm:px-2 font-medium text-right">
+                      <GlossaryTerm term="J" />
+                    </th>
+                    <th className="py-3 px-1.5 sm:px-2 font-medium text-right">
+                      <GlossaryTerm term="V" />
+                    </th>
+                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">
+                      <GlossaryTerm term="E" />
+                    </th>
+                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">
+                      <GlossaryTerm term="D" />
+                    </th>
+                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">
+                      <GlossaryTerm term="GP" />
+                    </th>
+                    <th className="py-3 px-2 font-medium text-right hidden sm:table-cell">
+                      <GlossaryTerm term="GC" />
+                    </th>
+                    <th className="py-3 px-1.5 sm:px-2 font-medium text-right">
+                      <GlossaryTerm term="SG" />
+                    </th>
+                    <th className="py-3 px-2 font-medium text-right hidden md:table-cell">
+                      <GlossaryTerm term="%" />
+                    </th>
                     <th className="py-3 px-2 font-medium text-center hidden lg:table-cell">Últ. 5</th>
                     <th className="py-3 px-2 font-medium hidden xl:table-cell">Zona</th>
-                    <th className="py-3 pl-2 pr-5 font-medium text-right">Elenco</th>
+                    <th className="py-3 pl-2 pr-5 font-medium text-right hidden sm:table-cell">Elenco</th>
+                    <th className="py-3 pl-1 pr-3 font-medium text-right sm:hidden w-8">
+                      <span className="sr-only">Detalhes</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -757,124 +801,215 @@ export function CompetitionsView({
                     if (!club) return null;
                     const isUser = club.id === userClub.id;
                     const zone = getZoneMarker(row.posicao);
+                    const isExpanded = expandedStandingClubId === row.clubId;
                     return (
-                      <tr
-                        key={row.clubId}
-                        onClick={() => setInspectedClubId(club.id)}
-                        className={`cursor-pointer transition-colors ${
-                          isUser ? 'bg-emerald-500/12' : 'hover:bg-slate-800/35'
-                        }`}
-                      >
-                        <td className="py-2.5 pl-5 pr-2 font-mono text-xs font-bold tabular-nums">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`w-1 h-4 rounded-full shrink-0 ${
-                                zone?.dotClass ?? 'bg-slate-700/60'
-                              }`}
-                            />
-                            <span className={zone?.colorClass ?? 'text-slate-400'}>
-                              {row.posicao}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-2">
-                          <div className="flex items-center gap-2.5">
-                            <ClubBadge club={club} size="xs" />
-                            <span
-                              className={`whitespace-nowrap ${
-                                isUser ? 'font-bold text-emerald-300' : 'font-medium text-slate-100'
-                              }`}
-                            >
-                              {club.nome}
-                            </span>
-                            <span className="text-[11px] text-slate-500 hidden sm:inline">
-                              {club.estado}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-100 tabular-nums">
-                          {row.pontos}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                          {row.jogos}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
-                          {row.vitorias}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                          {row.empates}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                          {row.derrotas}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
-                          {row.golsPro}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
-                          {row.golsContra}
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-right font-mono tabular-nums ${
-                            row.saldoGols > 0
-                              ? 'text-emerald-400'
-                              : row.saldoGols < 0
-                                ? 'text-rose-400'
-                                : 'text-slate-400'
-                          }`}
-                        >
-                          {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums hidden md:table-cell">
-                          {Math.round(row.aproveitamento)}%
-                        </td>
-                        <td className="py-2.5 px-2 hidden lg:table-cell">
-                          <div className="flex items-center justify-center gap-1 font-mono text-[10px] font-bold">
-                            {row.ultimosJogos.length === 0 ? (
-                              <span className="text-slate-600">—</span>
-                            ) : (
-                              row.ultimosJogos.map((res, i) => (
-                                <span
-                                  key={i}
-                                  className={`w-4 h-4 rounded flex items-center justify-center ${
-                                    res === 'V'
-                                      ? 'bg-emerald-500/20 text-emerald-400'
-                                      : res === 'D'
-                                        ? 'bg-rose-500/20 text-rose-400'
-                                        : 'bg-slate-700/60 text-slate-300'
-                                  }`}
-                                >
-                                  {res}
-                                </span>
-                              ))
-                            )}
-                          </div>
-                        </td>
-                        <td
-                          className={`py-2.5 px-2 text-xs hidden xl:table-cell whitespace-nowrap ${
-                            zone?.colorClass ?? 'text-slate-600'
-                          }`}
-                        >
-                          {zone?.label ?? '—'}
-                        </td>
-                        <td className="py-2.5 pl-2 pr-5 text-right">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
+                      <Fragment key={row.clubId}>
+                        <tr
+                          onClick={() => {
+                            if (window.innerWidth < 640) {
+                              setExpandedStandingClubId(isExpanded ? null : row.clubId);
+                            } else {
                               setInspectedClubId(club.id);
-                            }}
-                            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-emerald-400 cursor-pointer"
+                            }
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            isUser ? 'bg-emerald-500/12' : 'hover:bg-slate-800/35'
+                          }`}
+                        >
+                          <td className="py-2.5 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-mono text-xs font-bold tabular-nums">
+                            <div className="flex items-center gap-1.5 sm:gap-2">
+                              <span
+                                className={`w-1 h-4 rounded-full shrink-0 ${
+                                  zone?.dotClass ?? 'bg-slate-700/60'
+                                }`}
+                              />
+                              <span className={zone?.colorClass ?? 'text-slate-400'}>
+                                {row.posicao}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-1.5 sm:px-2 max-w-[135px] sm:max-w-none">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <ClubBadge club={club} size="xs" />
+                              <span
+                                className={`truncate sm:whitespace-nowrap ${
+                                  isUser ? 'font-bold text-emerald-300' : 'font-medium text-slate-100'
+                                }`}
+                              >
+                                {club.nome}
+                              </span>
+                              <span className="text-[11px] text-slate-500 hidden sm:inline">
+                                {club.estado}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono font-bold text-slate-100 tabular-nums">
+                            {row.pontos}
+                          </td>
+                          <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono text-slate-400 tabular-nums">
+                            {row.jogos}
+                          </td>
+                          <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono text-slate-300 tabular-nums">
+                            {row.vitorias}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
+                            {row.empates}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
+                            {row.derrotas}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
+                            {row.golsPro}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden sm:table-cell">
+                            {row.golsContra}
+                          </td>
+                          <td
+                            className={`py-2.5 px-1.5 sm:px-2 text-right font-mono tabular-nums ${
+                              row.saldoGols > 0
+                                ? 'text-emerald-400'
+                                : row.saldoGols < 0
+                                  ? 'text-rose-400'
+                                  : 'text-slate-400'
+                            }`}
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                            Ver
-                          </button>
-                        </td>
-                      </tr>
+                            {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums hidden md:table-cell">
+                            {Math.round(row.aproveitamento)}%
+                          </td>
+                          <td className="py-2.5 px-2 hidden lg:table-cell">
+                            <div className="flex items-center justify-center gap-1 font-mono text-[10px] font-bold">
+                              {row.ultimosJogos.length === 0 ? (
+                                <span className="text-slate-600">—</span>
+                              ) : (
+                                row.ultimosJogos.map((res, i) => (
+                                  <span
+                                    key={i}
+                                    className={`w-4 h-4 rounded flex items-center justify-center ${
+                                      res === 'V'
+                                        ? 'bg-emerald-500/20 text-emerald-400'
+                                        : res === 'D'
+                                          ? 'bg-rose-500/20 text-rose-400'
+                                          : 'bg-slate-700/60 text-slate-300'
+                                    }`}
+                                  >
+                                    {res}
+                                  </span>
+                                ))
+                              )}
+                            </div>
+                          </td>
+                          <td
+                            className={`py-2.5 px-2 text-xs hidden xl:table-cell whitespace-nowrap ${
+                              zone?.colorClass ?? 'text-slate-600'
+                            }`}
+                          >
+                            {zone?.label ?? '—'}
+                          </td>
+                          <td className="py-2.5 pl-2 pr-5 text-right hidden sm:table-cell">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setInspectedClubId(club.id);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-emerald-400 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Ver
+                            </button>
+                          </td>
+                          <td className="py-2.5 pl-1 pr-3 text-right sm:hidden text-slate-500">
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 inline" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 inline" />
+                            )}
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr className="sm:hidden bg-[#0E1420]">
+                            <td colSpan={7} className="px-3.5 py-3 space-y-2.5">
+                              <div className="grid grid-cols-5 gap-2 text-center font-mono text-[11px] tabular-nums">
+                                <div className="bg-[#121824] rounded-lg py-1.5 border border-slate-800/80">
+                                  <div className="text-[10px] text-slate-500 font-sans">Emp.</div>
+                                  <div className="text-slate-200 font-semibold">{row.empates}</div>
+                                </div>
+                                <div className="bg-[#121824] rounded-lg py-1.5 border border-slate-800/80">
+                                  <div className="text-[10px] text-slate-500 font-sans">Der.</div>
+                                  <div className="text-slate-200 font-semibold">{row.derrotas}</div>
+                                </div>
+                                <div className="bg-[#121824] rounded-lg py-1.5 border border-slate-800/80">
+                                  <div className="text-[10px] text-slate-500 font-sans">GP</div>
+                                  <div className="text-slate-200 font-semibold">{row.golsPro}</div>
+                                </div>
+                                <div className="bg-[#121824] rounded-lg py-1.5 border border-slate-800/80">
+                                  <div className="text-[10px] text-slate-500 font-sans">GC</div>
+                                  <div className="text-slate-200 font-semibold">{row.golsContra}</div>
+                                </div>
+                                <div className="bg-[#121824] rounded-lg py-1.5 border border-slate-800/80">
+                                  <div className="text-[10px] text-slate-500 font-sans">%</div>
+                                  <div className="text-slate-200 font-semibold">
+                                    {Math.round(row.aproveitamento)}%
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-2">
+                                  {zone && (
+                                    <span className={`text-[11px] font-semibold ${zone.colorClass}`}>
+                                      {zone.label}
+                                    </span>
+                                  )}
+                                  {row.ultimosJogos.length > 0 && (
+                                    <div className="flex items-center gap-1 font-mono text-[10px] font-bold">
+                                      {row.ultimosJogos.map((res, i) => (
+                                        <span
+                                          key={i}
+                                          className={`w-4 h-4 rounded flex items-center justify-center ${
+                                            res === 'V'
+                                              ? 'bg-emerald-500/20 text-emerald-400'
+                                              : res === 'D'
+                                                ? 'bg-rose-500/20 text-rose-400'
+                                                : 'bg-slate-700/60 text-slate-300'
+                                          }`}
+                                        >
+                                          {res}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectedClubId(club.id)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold text-xs cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  Ver Elenco
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
               </table>
             </div>
+
+            <AcronymLegend
+              items={[
+                { term: 'P', meaning: 'Pontos' },
+                { term: 'J', meaning: 'Jogos' },
+                { term: 'V/E/D', meaning: 'Vitórias / Empates / Derrotas' },
+                { term: 'GP/GC', meaning: 'Gols Pró / Contra' },
+                { term: 'SG', meaning: 'Saldo de Gols' },
+                { term: '%', meaning: 'Aproveitamento' },
+              ]}
+            />
 
             <div className="px-5 py-3 border-t border-slate-800/80 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-400">
               {activeComp.divisao === 'A' ? (
@@ -921,38 +1056,40 @@ export function CompetitionsView({
       {activeTab === 'knockout' && (
         <div className="space-y-4">
           {availablePhases.length > 0 && (
-            <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setSelectedPhase('ALL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    selectedPhase === 'ALL'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                  }`}
-                >
-                  Todas as Fases ({knockoutFixtures.length} jogos)
-                </button>
-                {availablePhases.map((ph) => (
+            <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 space-y-2">
+              <ScrollableTabs fadeBgClass="from-[#121824]" ariaLabel="Fases do mata-mata">
+                <div className="flex items-center gap-1 min-w-max">
                   <button
-                    key={ph}
                     type="button"
-                    onClick={() => setSelectedPhase(ph)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                      selectedPhase === ph
+                    onClick={() => setSelectedPhase('ALL')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      selectedPhase === 'ALL'
                         ? 'bg-emerald-500 text-slate-950'
                         : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
                     }`}
                   >
-                    {ph}
+                    Todas as Fases ({knockoutFixtures.length} jogos)
                   </button>
-                ))}
-              </div>
+                  {availablePhases.map((ph) => (
+                    <button
+                      key={ph}
+                      type="button"
+                      onClick={() => setSelectedPhase(ph)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedPhase === ph
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                      }`}
+                    >
+                      {ph}
+                    </button>
+                  ))}
+                </div>
+              </ScrollableTabs>
               {activeComp.categoria === 'COPA_BRASIL' && (
-                <span className="text-[11px] text-emerald-400">
+                <div className="text-[11px] text-emerald-400">
                   Premiação crescente por fase até R$ 45M ao campeão
-                </span>
+                </div>
               )}
             </section>
           )}
@@ -1127,11 +1264,11 @@ export function CompetitionsView({
                   : `Soma acumulada de todas as competições da temporada ${career.temporada.ano} (Estadual + Série A/B + Copa do Brasil + Internacionais).`}
               </div>
             </div>
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 shrink-0 self-start sm:self-auto">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 shrink-0 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setStatsScope('COMP')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   statsScope === 'COMP'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-400 hover:text-slate-200'
@@ -1142,7 +1279,7 @@ export function CompetitionsView({
               <button
                 type="button"
                 onClick={() => setStatsScope('ALL')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   statsScope === 'ALL'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-400 hover:text-slate-200'
@@ -1155,7 +1292,7 @@ export function CompetitionsView({
 
           <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-semibold text-slate-100 leading-snug">
                 {statsScope === 'COMP'
                   ? `Artilharia — ${activeComp.nome}`
                   : `Artilharia — Todas as competições (Soma ${career.temporada.ano})`}
@@ -1177,15 +1314,16 @@ export function CompetitionsView({
                   <table className="w-full text-left border-collapse text-xs sm:text-sm">
                     <thead>
                       <tr className="border-b border-slate-800/80 text-xs text-slate-400">
-                        <th className="py-3 pl-4 sm:pl-5 pr-2 font-medium w-9" title="Posição no ranking">#</th>
-                        <th className="py-3 px-2 font-medium">Jogador</th>
-                        <th className="py-3 px-2 font-medium">Clube</th>
-                        <th className="py-3 px-2 font-medium" title="Posição em campo">Pos</th>
-                        <th className="py-3 px-2 font-medium text-right" title="Jogos disputados neste recorte">Jogos</th>
-                        <th className="py-3 px-2 font-medium text-right" title="Assistências para gol">Assist.</th>
-                        <th className="py-3 px-2 font-medium text-right" title="Média de gols por jogo (Gols ÷ Jogos)">G/J</th>
-                        <th className="py-3 px-2 font-medium text-right" title="Nota média nas partidas (4,0 a 10,0)">Nota</th>
-                        <th className="py-3 pl-2 pr-4 sm:pr-5 font-medium text-right" title="Total de gols marcados">Gols</th>
+                        <th className="py-3 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-medium w-8 sm:w-9" title="Posição no ranking">#</th>
+                        <th className="py-3 px-1.5 sm:px-2 font-medium">Jogador</th>
+                        <th className="py-3 px-2 font-medium hidden md:table-cell">Clube</th>
+                        <th className="py-3 px-2 font-medium hidden sm:table-cell" title="Posição em campo">Pos</th>
+                        <th className="py-3 px-1.5 sm:px-2 font-medium text-right" title="Jogos disputados neste recorte">J</th>
+                        <th className="py-3 px-2 font-medium text-right hidden md:table-cell" title="Assistências para gol">Assist.</th>
+                        <th className="py-3 px-1.5 sm:px-2 font-medium text-right" title="Média de gols por jogo (Gols ÷ Jogos)">G/J</th>
+                        <th className="py-3 px-2 font-medium text-right hidden lg:table-cell" title="Nota média nas partidas (4,0 a 10,0)">Nota</th>
+                        <th className="py-3 pl-1.5 pr-3 sm:pr-5 font-medium text-right" title="Total de gols marcados">Gols</th>
+                        <th className="py-3 pr-3 md:hidden w-7"><span className="sr-only">Mais</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
@@ -1194,53 +1332,93 @@ export function CompetitionsView({
                         const s = row.stats;
                         const c = clubMap.get(p.clubId);
                         const isUserPlayer = p.clubId === userClub.id;
+                        const isExp = expandedScorerId === p.id;
                         return (
-                          <tr
-                            key={p.id}
-                            className={isUserPlayer ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'}
-                          >
-                            <td className="py-2.5 pl-4 sm:pl-5 pr-2 font-mono text-xs text-slate-400 tabular-nums">
-                              {idx + 1}
-                            </td>
-                            <td className="py-2.5 px-2 font-medium text-slate-100 whitespace-nowrap">
-                              <div className="flex items-center gap-2">
-                                <PlayerAvatar player={p} club={c} size="xs" />
-                                <span>{p.nome}</span>
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-2">
-                              {c && (
-                                <div className="flex items-center gap-2">
-                                  <ClubBadge club={c} size="xs" />
-                                  <span
-                                    className={`text-xs whitespace-nowrap ${
-                                      isUserPlayer ? 'text-emerald-300 font-semibold' : 'text-slate-300'
-                                    }`}
-                                  >
-                                    {c.nome}
-                                  </span>
+                          <Fragment key={p.id}>
+                            <tr
+                              onClick={() => {
+                                if (window.innerWidth < 768) {
+                                  setExpandedScorerId(isExp ? null : p.id);
+                                }
+                              }}
+                              className={`${isUserPlayer ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'} md:cursor-default cursor-pointer`}
+                            >
+                              <td className="py-2.5 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-mono text-xs text-slate-400 tabular-nums">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-1.5 sm:px-2 font-medium text-slate-100 max-w-[165px] sm:max-w-none">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <PlayerAvatar player={p} club={c} size="xs" />
+                                  <div className="min-w-0">
+                                    <div className="truncate">{p.nome}</div>
+                                    <div className="md:hidden text-[10px] text-slate-400 truncate">
+                                      <span className={`font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
+                                        {p.posicao}
+                                      </span>
+                                      {c ? ` · ${c.sigla}` : ''}
+                                    </div>
+                                  </div>
                                 </div>
-                              )}
-                            </td>
-                            <td className={`py-2.5 px-2 font-mono text-xs font-bold ${getPositionTextColor(p.posicao)}`}>
-                              {p.posicao}
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                              {s.jogos}
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-mono text-sky-400 tabular-nums">
-                              {s.assistencias}
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums">
-                              {row.golsPorJogo.toFixed(2).replace('.', ',')}
-                            </td>
-                            <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                              {s.notaMedia > 0 ? s.notaMedia.toFixed(2).replace('.', ',') : '—'}
-                            </td>
-                            <td className="py-2.5 pl-2 pr-4 sm:pr-5 text-right font-mono text-base font-bold text-emerald-400 tabular-nums">
-                              {s.gols}
-                            </td>
-                          </tr>
+                              </td>
+                              <td className="py-2.5 px-2 hidden md:table-cell">
+                                {c && (
+                                  <div className="flex items-center gap-2">
+                                    <ClubBadge club={c} size="xs" />
+                                    <span
+                                      className={`text-xs whitespace-nowrap ${
+                                        isUserPlayer ? 'text-emerald-300 font-semibold' : 'text-slate-300'
+                                      }`}
+                                    >
+                                      {c.nome}
+                                    </span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className={`py-2.5 px-2 font-mono text-xs font-bold hidden sm:table-cell ${getPositionTextColor(p.posicao)}`}>
+                                {p.posicao}
+                              </td>
+                              <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono text-slate-400 tabular-nums">
+                                {s.jogos}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono text-sky-400 tabular-nums hidden md:table-cell">
+                                {s.assistencias}
+                              </td>
+                              <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono text-slate-300 tabular-nums">
+                                {row.golsPorJogo.toFixed(2).replace('.', ',')}
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden lg:table-cell">
+                                {s.notaMedia > 0 ? s.notaMedia.toFixed(2).replace('.', ',') : '—'}
+                              </td>
+                              <td className="py-2.5 pl-1.5 pr-3 sm:pr-5 text-right font-mono text-base font-bold text-emerald-400 tabular-nums">
+                                {s.gols}
+                              </td>
+                              <td className="py-2.5 pr-3 md:hidden text-right text-slate-500">
+                                {isExp ? (
+                                  <ChevronUp className="w-3.5 h-3.5 inline" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 inline" />
+                                )}
+                              </td>
+                            </tr>
+                            {isExp && (
+                              <tr className="md:hidden bg-[#0E1420]">
+                                <td colSpan={6} className="px-3.5 py-2.5 text-[11px] text-slate-300">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      {c && <ClubBadge club={c} size="xs" />}
+                                      <strong className="text-slate-100">{c?.nome ?? '—'}</strong>
+                                    </span>
+                                    <span className="font-mono tabular-nums text-slate-400">
+                                      Assist.: <strong className="text-sky-400">{s.assistencias}</strong> · Nota:{' '}
+                                      <strong className="text-slate-200">
+                                        {s.notaMedia > 0 ? s.notaMedia.toFixed(2).replace('.', ',') : '—'}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
                         );
                       })}
                     </tbody>
@@ -1668,11 +1846,17 @@ export function CompetitionsView({
                 <thead className="sticky top-0 bg-[#121824] border-b border-slate-800 text-slate-400">
                   <tr>
                     <th className="py-2.5 pl-5 pr-2 font-medium">#</th>
-                    <th className="py-2.5 px-2 font-medium">Pos</th>
+                    <th className="py-2.5 px-2 font-medium">
+                      <GlossaryTerm term="Pos" />
+                    </th>
                     <th className="py-2.5 px-2 font-medium">Jogador</th>
                     <th className="py-2.5 px-2 font-medium text-right">Idade</th>
-                    <th className="py-2.5 px-2 font-medium text-right">OVR</th>
-                    <th className="py-2.5 px-2 font-medium text-right">POT</th>
+                    <th className="py-2.5 px-2 font-medium text-right">
+                      <GlossaryTerm term="OVR" />
+                    </th>
+                    <th className="py-2.5 px-2 font-medium text-right">
+                      <GlossaryTerm term="POT" />
+                    </th>
                     <th className="py-2.5 px-2 font-medium text-right">Valor</th>
                     <th className="py-2.5 pl-2 pr-5 font-medium text-right">Salário/mês</th>
                   </tr>
@@ -1702,6 +1886,7 @@ export function CompetitionsView({
                                   }
                                 }}
                                 title="Editar URL da foto"
+                                aria-label={`Editar foto de ${p.nome}`}
                                 className="p-1 text-slate-500 hover:text-emerald-400 cursor-pointer"
                               >
                                 <Camera className="w-3 h-3" />

@@ -15,6 +15,7 @@ import {
   SQUAD_ROLE_LABELS,
   evaluateContractRenewalOffer,
   getContractRenewalExpectation,
+  getPlayerReleaseClauseBRL,
 } from '../../engine/transferNegotiation';
 import {
   formatCurrencyBRL,
@@ -74,10 +75,18 @@ export function ContractRenewalModal({
     Math.max(0, Math.round((expectation.luvasEsperadas * 0.85) / 50_000) * 50_000)
   );
   const [squadRole, setSquadRole] = useState<SquadRolePromise>(expectation.papelEsperado);
+  const [releaseClauseOffer, setReleaseClauseOffer] = useState<number>(
+    expectation.clausulaSugeridaBRL
+  );
   const [round, setRound] = useState<number>(0);
   const [response, setResponse] = useState<ContractRenewalResponse | null>(null);
   const [finalContract, setFinalContract] = useState<PlayerContractTerms | null>(null);
   const notifiedTransferRequestRef = useRef(false);
+
+  const currentClauseBRL = useMemo(
+    () => getPlayerReleaseClauseBRL(player, userClub.reputacao),
+    [player, userClub.reputacao]
+  );
 
   const activeLuvas = finalContract ? finalContract.luvasBRL : luvasBRL;
   const canAfford = userClub.orcamentoAtual >= activeLuvas;
@@ -96,6 +105,7 @@ export function ContractRenewalModal({
         anosContrato: contractYears,
         luvasBRL: Math.max(0, luvasBRL),
         papelElenco: squadRole,
+        clausulaRescisaoBRL: releaseClauseOffer,
         rodada: nextRound,
       },
       difficulty
@@ -121,6 +131,7 @@ export function ContractRenewalModal({
     setContractYears(cp.anosContrato);
     setLuvasBRL(cp.luvasBRL);
     setSquadRole(cp.papelElenco);
+    if (cp.clausulaRescisaoBRL) setReleaseClauseOffer(cp.clausulaRescisaoBRL);
   };
 
   const handleAcceptCounter = () => {
@@ -130,6 +141,7 @@ export function ContractRenewalModal({
     setContractYears(cp.anosContrato);
     setLuvasBRL(cp.luvasBRL);
     setSquadRole(cp.papelElenco);
+    if (cp.clausulaRescisaoBRL) setReleaseClauseOffer(cp.clausulaRescisaoBRL);
     setFinalContract(cp);
     setResponse({
       ...response,
@@ -172,7 +184,7 @@ export function ContractRenewalModal({
                 </span>
                 <span className="text-slate-600">·</span>
                 <span className={`font-mono font-bold ${getOverallTextColor(player.overall)}`}>
-                  OVR {player.overall}
+                  Overall {player.overall}
                 </span>
               </div>
               <h3 className="text-base sm:text-lg font-bold text-slate-100 truncate">
@@ -185,6 +197,10 @@ export function ContractRenewalModal({
                 <span>·</span>
                 <span className={yearsRemaining <= 1 ? 'text-amber-300 font-medium' : ''}>
                   Contrato até {player.contratoAteAno}
+                </span>
+                <span>·</span>
+                <span className="text-amber-300/90">
+                  Multa atual: {formatCurrencyBRL(currentClauseBRL, true)}
                 </span>
                 <span>·</span>
                 <span
@@ -406,6 +422,53 @@ export function ContractRenewalModal({
                   }`}
                 >
                   {SQUAD_ROLE_LABELS[role]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Release Clause */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="renewal-clause" className="font-medium text-slate-300">
+                Cláusula de Rescisão (R$)
+              </label>
+              <span className="font-mono text-amber-300 tabular-nums">
+                {formatCurrencyBRL(releaseClauseOffer, true)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="renewal-clause"
+                type="number"
+                min={500_000}
+                step={500_000}
+                disabled={isLocked}
+                value={releaseClauseOffer}
+                onChange={(e) =>
+                  setReleaseClauseOffer(Math.max(500_000, Number(e.target.value) || 500_000))
+                }
+                className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+              />
+              {[
+                { label: 'Sugerida', val: expectation.clausulaSugeridaBRL },
+                {
+                  label: '+25%',
+                  val: Math.round((expectation.clausulaSugeridaBRL * 1.25) / 250_000) * 250_000,
+                },
+                {
+                  label: '+50%',
+                  val: Math.round((expectation.clausulaSugeridaBRL * 1.5) / 250_000) * 250_000,
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={isLocked}
+                  onClick={() => setReleaseClauseOffer(preset.val)}
+                  className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-[11px] font-mono text-slate-300 cursor-pointer"
+                >
+                  {preset.label}
                 </button>
               ))}
             </div>

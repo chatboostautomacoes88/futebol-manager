@@ -1,6 +1,8 @@
 import {
+  CareerSave,
   Club,
   GameDifficulty,
+  IncomingTransferOffer,
   Player,
   SquadRolePromise,
   TransferPaymentMode,
@@ -57,6 +59,7 @@ export interface PlayerOfferInput {
   anosContrato: number; // 1 - 5
   luvasBRL: number;
   papelElenco: SquadRolePromise;
+  clausulaRescisaoBRL?: number;
   rodada: number; // 1, 2, 3
 }
 
@@ -65,6 +68,7 @@ export interface PlayerExpectationBreakdown {
   luvasEsperadas: number;
   anosIdeais: number;
   papelEsperado: SquadRolePromise;
+  clausulaSugeridaBRL: number;
   interesseClube: 'MUITO_ALTO' | 'ALTO' | 'MODERADO' | 'BAIXO';
   fatores: string[];
 }
@@ -74,6 +78,7 @@ export interface PlayerContractTerms {
   anosContrato: number;
   luvasBRL: number;
   papelElenco: SquadRolePromise;
+  clausulaRescisaoBRL?: number;
 }
 
 export interface PlayerNegotiationResponse {
@@ -129,6 +134,78 @@ export function isFreeAgentPlayer(player: Player): boolean {
 
 export function getPlayerMarketValueEUR(player: Player): number {
   return Math.max(25_000, Math.round(player.valorMercado / EUR_TO_BRL_RATE / 25_000) * 25_000);
+}
+
+/**
+ * Fonte única de verdade para a cláusula de rescisão (multa rescisória) de um atleta.
+ * Usa o valor salvo em contrato quando presente; caso contrário calcula de forma determinística.
+ */
+export function getPlayerReleaseClauseBRL(player: Player, clubReputation = 75): number {
+  if (isFreeAgentPlayer(player)) return 0;
+  if (typeof player.clausulaRescisaoBRL === 'number' && player.clausulaRescisaoBRL > 0) {
+    return player.clausulaRescisaoBRL;
+  }
+  let mult = 1.78;
+  if (player.idade <= 22 && player.potencial - player.overall >= 5) {
+    mult += 0.38;
+  } else if (player.idade <= 25) {
+    mult += 0.16;
+  } else if (player.idade >= 33) {
+    mult -= 0.28;
+  } else if (player.idade >= 30) {
+    mult -= 0.12;
+  }
+  if (clubReputation >= 85) mult += 0.14;
+  else if (clubReputation <= 66) mult -= 0.08;
+  const clampedMult = Math.max(1.4, Math.min(2.45, mult));
+  return roundTransferValue(Math.max(450_000, player.valorMercado * clampedMult));
+}
+
+/**
+ * Identifica clubes da IA com caixa e necessidade posicional que disputam o mesmo alvo.
+ */
+export function getCompetingClubsForTarget(
+  career: CareerSave,
+  player: Player,
+  buyerClub: Club
+): Club[] {
+  if (player.overall < 68) return [];
+  const isFree = isFreeAgentPlayer(player);
+  const minBudgetNeeded = isFree ? Math.max(300_000, player.salarioMensal * 6) : player.valorMercado * 0.78;
+
+  const candidates: Array<{ club: Club; score: number }> = [];
+  for (const club of career.clubes) {
+    if (club.ehClubeAuxiliar || club.id === buyerClub.id || club.id === player.clubId) continue;
+    if (club.orcamentoAtual < minBudgetNeeded) continue;
+    // Compatibilidade de nível esportivo
+    const repGap = club.reputacao - (player.overall + 2);
+    if (repGap < -14 || repGap > 18) continue;
+
+    const squad = career.jogadores.filter((p) => p.clubId === club.id);
+    const samePos = squad.filter((p) => p.posicao === player.posicao);
+    const bestAtPos = samePos.reduce((mx, p) => Math.max(mx, p.overall), 0);
+    const posNeed = player.overall - bestAtPos;
+    if (posNeed < -2 && samePos.length >= (player.posicao === 'GOL' ? 3 : 4)) continue;
+
+    // Hash determinístico por jogador + clube + mês para manter estabilidade na janela
+    const seedStr = `${player.id}-${club.id}-${career.temporada.dataAtual.slice(0, 7)}`;
+    let hash = 0;
+    for (let i = 0; i < seedStr.length; i++) {
+      hash = (hash * 31 + seedStr.charCodeAt(i)) % 1000;
+    }
+    if (hash > 420 && posNeed < 2) continue;
+
+    const score =
+      posNeed * 5 +
+      (club.orcamentoAtual >= player.valorMercado * 1.25 ? 8 : 2) +
+      (hash % 10);
+    candidates.push({ club, score });
+  }
+
+  return candidates
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 2)
+    .map((c) => c.club);
 }
 
 export function getUpfrontTransferCost(
@@ -289,7 +366,8 @@ export function evaluateClubOffer(
   buyerClub: Club,
   currentYear: number,
   offer: ClubOfferInput,
-  difficulty: GameDifficulty = 'FACIL'
+  difficulty: GameDifficulty = 'FACIL',
+  competingClubsCount = 0
 ): ClubNegotiationResponse {
   const valuation = getClubValuation(player, sellerClub, sellerSquad, buyerClub, currentYear, difficulty);
 
@@ -342,14 +420,15 @@ export function evaluateClubOffer(
   }
 
   // Caso 3: Proposta aceita!
+  const competitionBoost = Math.min(2, Math.max(0, competingClubsCount)) * 0.025;
   const acceptanceThreshold =
-    valuation.importancia === 'INEGOCIAVEL'
+    (valuation.importancia === 'INEGOCIAVEL'
       ? 0.98
       : valuation.importancia === 'ESTRELA'
         ? 0.93
         : offer.rodada >= 2
           ? 0.89
-          : 0.91;
+          : 0.91) + competitionBoost;
 
   if (ratio >= acceptanceThreshold && offer.valorBaseBRL >= valuation.valorMinimoAceitavelBRL * 0.78) {
     return {
@@ -514,12 +593,16 @@ export function getPlayerExpectation(
   const luvasEsperadas = roundToStep(luvasBase, 50_000);
 
   const anosIdeais = player.idade >= 34 ? 1 : player.idade >= 31 ? 2 : player.idade <= 23 ? 4 : 3;
+  const clausulaSugeridaBRL = roundTransferValue(
+    Math.max(500_000, player.valorMercado * (player.idade <= 23 ? 2.0 : 1.75))
+  );
 
   return {
     salarioEsperado,
     luvasEsperadas,
     anosIdeais,
     papelEsperado,
+    clausulaSugeridaBRL,
     interesseClube,
     fatores,
   };
@@ -535,7 +618,8 @@ export function evaluatePlayerOffer(
   buyerSquad: Player[],
   currentYear: number,
   offer: PlayerOfferInput,
-  difficulty: GameDifficulty = 'FACIL'
+  difficulty: GameDifficulty = 'FACIL',
+  competingClubsCount = 0
 ): PlayerNegotiationResponse {
   const expectativa = getPlayerExpectation(player, sellerClub, buyerClub, buyerSquad, currentYear, difficulty);
 
@@ -557,10 +641,15 @@ export function evaluatePlayerOffer(
   const yearGap = Math.abs(offer.anosContrato - expectativa.anosIdeais);
   const lengthModifier = yearGap === 0 ? 0.03 : yearGap === 1 ? 0 : -0.05;
 
+  // Avaliação da multa rescisória: multa abusiva sem compensação salarial gera leve resistência
+  const offeredClause = offer.clausulaRescisaoBRL ?? expectativa.clausulaSugeridaBRL;
+  const clauseModifier =
+    offeredClause > expectativa.clausulaSugeridaBRL * 1.45 && salaryOnlyRatio < 1.12 ? -0.04 : 0;
+
   // Penalidade se interesse no clube for muito baixo
   const repPenalty = expectativa.interesseClube === 'BAIXO' ? -0.14 : 0;
 
-  const totalScore = packageRatio + roleModifier + lengthModifier + repPenalty;
+  const totalScore = packageRatio + roleModifier + lengthModifier + clauseModifier + repPenalty;
 
   // Recusa definitiva se jogador tem baixo interesse e oferta é fraca
   if (expectativa.interesseClube === 'BAIXO' && totalScore < 0.85) {
@@ -586,7 +675,8 @@ export function evaluatePlayerOffer(
   }
 
   // Aceitação!
-  const acceptThreshold = offer.rodada >= 2 ? 0.96 : 0.98;
+  const competitionBoost = Math.min(2, Math.max(0, competingClubsCount)) * 0.02;
+  const acceptThreshold = (offer.rodada >= 2 ? 0.96 : 0.98) + competitionBoost;
   if (totalScore >= acceptThreshold && salaryOnlyRatio >= 0.86 && roleDiff >= -1) {
     return {
       status: 'ACEITA',
@@ -602,6 +692,7 @@ export function evaluatePlayerOffer(
         anosContrato: offer.anosContrato,
         luvasBRL: offer.luvasBRL,
         papelElenco: offer.papelElenco,
+        clausulaRescisaoBRL: offeredClause,
       },
     };
   }
@@ -654,6 +745,7 @@ export function evaluatePlayerOffer(
       anosContrato: counterYears,
       luvasBRL: counterLuvas,
       papelElenco: counterRole,
+      clausulaRescisaoBRL: Math.min(offeredClause, roundTransferValue(expectativa.clausulaSugeridaBRL * 1.15)),
     },
   };
 }
@@ -667,6 +759,7 @@ export interface ContractRenewalExpectation {
   luvasEsperadas: number;
   anosIdeais: number;
   papelEsperado: SquadRolePromise;
+  clausulaSugeridaBRL: number;
   disposicao: 'MUITO_DISPOSTO' | 'DISPOSTO' | 'HESITANTE' | 'INSATISFEITO';
   fatores: string[];
 }
@@ -762,12 +855,16 @@ export function getContractRenewalExpectation(
   const luvasMult = isUnhappy ? 3.2 : papelEsperado === 'ESTRELA' ? 2.6 : 1.5;
   const luvasEsperadas = roundToStep(salarioEsperado * luvasMult, 50_000);
   const anosIdeais = player.idade >= 34 ? 1 : player.idade >= 31 ? 2 : player.idade <= 24 ? 4 : 3;
+  const clausulaSugeridaBRL = roundTransferValue(
+    Math.max(500_000, getPlayerReleaseClauseBRL(player, userClub.reputacao))
+  );
 
   return {
     salarioEsperado,
     luvasEsperadas,
     anosIdeais,
     papelEsperado,
+    clausulaSugeridaBRL,
     disposicao,
     fatores,
   };
@@ -809,7 +906,11 @@ export function evaluateContractRenewalOffer(
           ? 0.04
           : 0;
 
-  const totalScore = packageRatio + roleMod + lengthMod + moodPenalty;
+  const offeredClause = offer.clausulaRescisaoBRL ?? expectativa.clausulaSugeridaBRL;
+  const clauseMod =
+    offeredClause > expectativa.clausulaSugeridaBRL * 1.45 && salaryRatio < 1.12 ? -0.04 : 0;
+
+  const totalScore = packageRatio + roleMod + lengthMod + moodPenalty + clauseMod;
 
   // Oferta muito baixa encerra imediatamente (e pode disparar pedido de transferência)
   if (salaryRatio < 0.65 || totalScore < 0.7) {
@@ -852,6 +953,7 @@ export function evaluateContractRenewalOffer(
         anosContrato: offer.anosContrato,
         luvasBRL: offer.luvasBRL,
         papelElenco: offer.papelElenco,
+        clausulaRescisaoBRL: offeredClause,
       },
     };
   }
@@ -907,6 +1009,243 @@ export function evaluateContractRenewalOffer(
       anosContrato: counterYears,
       luvasBRL: counterLuvas,
       papelElenco: counterRole,
+      clausulaRescisaoBRL: Math.min(offeredClause, roundTransferValue(expectativa.clausulaSugeridaBRL * 1.15)),
     },
+  };
+}
+
+// ============================================================================
+// EMPRÉSTIMO DE ENTRADA (COM DIVISÃO SALARIAL E OPÇÃO DE COMPRA)
+// ============================================================================
+
+export interface LoanOfferInput {
+  taxaEmprestimoBRL: number;
+  salarioPercentualUsuario: number; // 20..100
+  opcaoCompraBRL: number | null;
+  rodada: number; // 1, 2, 3
+}
+
+export interface LoanAgreementTerms {
+  taxaEmprestimoBRL: number;
+  salarioPercentualUsuario: number;
+  opcaoCompraBRL: number | null;
+  ateTemporada: number;
+}
+
+export interface LoanNegotiationResponse {
+  status: 'ACEITA' | 'CONTRAPROPOSTA' | 'RECUSADA_DEFINITIVA';
+  mensagem: string;
+  contraproposta?: LoanAgreementTerms;
+  acordoFinal?: LoanAgreementTerms;
+}
+
+export interface CompletedLoanInPayload {
+  playerId: string;
+  ownerClubId: string;
+  loanTerms: LoanAgreementTerms;
+}
+
+/**
+ * Avalia proposta de empréstimo de entrada (taxa, divisão salarial e opção de compra).
+ */
+export function evaluateLoanInOffer(
+  player: Player,
+  ownerClub: Club,
+  ownerSquad: Player[],
+  buyerClub: Club,
+  currentYear: number,
+  offer: LoanOfferInput,
+  difficulty: GameDifficulty = 'FACIL'
+): LoanNegotiationResponse {
+  const valuation = getClubValuation(player, ownerClub, ownerSquad, buyerClub, currentYear, difficulty);
+
+  if (player.emprestimo) {
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: `${player.nome} já está cedido por empréstimo nesta temporada e não pode ser reemprestado.`,
+    };
+  }
+
+  if (
+    valuation.importancia === 'INEGOCIAVEL' ||
+    (valuation.importancia === 'ESTRELA' && !player.listadoTransferencia)
+  ) {
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: `O ${ownerClub.nome} descartou ceder ${player.nome} por empréstimo — o atleta é peça fundamental e só sai em venda definitiva.`,
+    };
+  }
+
+  if (valuation.importancia === 'TITULAR' && player.idade >= 25 && !player.listadoTransferencia) {
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: `O ${ownerClub.nome} não tem interesse em emprestar um titular consolidado como ${player.nome}. Apenas propostas de compra definitiva serão analisadas.`,
+    };
+  }
+
+  // Expectativas do clube detentor
+  const isYouthSeekingMinutes = player.idade <= 22 && valuation.importancia !== 'TITULAR';
+  const expectedFeeRatio =
+    valuation.importancia === 'TITULAR'
+      ? 0.14
+      : isYouthSeekingMinutes
+        ? 0.04
+        : valuation.importancia === 'ROTACAO'
+          ? 0.09
+          : 0.06;
+  const expectedFeeBRL = roundTransferValue(
+    Math.max(100_000, player.valorMercado * expectedFeeRatio * (difficulty === 'DIFICIL' ? 1.15 : 0.95))
+  );
+  const expectedWagePct =
+    valuation.importancia === 'TITULAR'
+      ? 100
+      : isYouthSeekingMinutes
+        ? 60
+        : valuation.importancia === 'ROTACAO'
+          ? 80
+          : 70;
+  const minBuyOptionBRL = roundTransferValue(valuation.valorMinimoAceitavelBRL * 0.95);
+
+  const feeScore =
+    expectedFeeBRL <= 0 ? 1 : Math.min(1.3, (offer.taxaEmprestimoBRL + 50_000) / (expectedFeeBRL + 50_000));
+  const wageScore = offer.salarioPercentualUsuario / Math.max(40, expectedWagePct);
+
+  let optionPenalty = 0;
+  if (offer.opcaoCompraBRL !== null) {
+    if (offer.opcaoCompraBRL < minBuyOptionBRL * 0.72) {
+      optionPenalty = -0.35;
+    } else if (offer.opcaoCompraBRL < minBuyOptionBRL) {
+      optionPenalty = -0.14;
+    } else if (offer.opcaoCompraBRL >= valuation.valorPedidoBRL) {
+      optionPenalty = 0.06;
+    }
+  }
+
+  const totalScore = feeScore * 0.45 + wageScore * 0.55 + optionPenalty;
+
+  if (offer.salarioPercentualUsuario < 35 || totalScore < 0.58) {
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: `O ${ownerClub.nome} rejeitou o pedido de empréstimo por considerar a divisão salarial (${offer.salarioPercentualUsuario}%) ou a opção de compra fora da realidade.`,
+    };
+  }
+
+  const threshold = offer.rodada >= 2 ? 0.9 : 0.94;
+  if (totalScore >= threshold && offer.salarioPercentualUsuario >= Math.min(100, expectedWagePct - 15)) {
+    return {
+      status: 'ACEITA',
+      mensagem: `Empréstimo fechado! O ${ownerClub.nome} aceitou ceder ${player.nome} até o fim de ${currentYear} (você paga ${offer.salarioPercentualUsuario}% do salário${
+        offer.opcaoCompraBRL ? ` e opção de compra de ${formatCurrencyBRL(offer.opcaoCompraBRL, true)}` : ''
+      }).`,
+      acordoFinal: {
+        taxaEmprestimoBRL: Math.max(0, offer.taxaEmprestimoBRL),
+        salarioPercentualUsuario: offer.salarioPercentualUsuario,
+        opcaoCompraBRL: offer.opcaoCompraBRL,
+        ateTemporada: currentYear,
+      },
+    };
+  }
+
+  if (offer.rodada >= 3) {
+    return {
+      status: 'RECUSADA_DEFINITIVA',
+      mensagem: `O ${ownerClub.nome} encerrou as tratativas de empréstimo por ${player.nome} após ${offer.rodada} rodadas sem consenso.`,
+    };
+  }
+
+  const counterFee = roundTransferValue(Math.max(offer.taxaEmprestimoBRL, expectedFeeBRL * (offer.rodada === 1 ? 1.05 : 0.92)));
+  const counterWagePct = Math.min(100, Math.max(offer.salarioPercentualUsuario, expectedWagePct));
+  const counterOption =
+    offer.opcaoCompraBRL !== null
+      ? Math.max(offer.opcaoCompraBRL, minBuyOptionBRL)
+      : null;
+
+  return {
+    status: 'CONTRAPROPOSTA',
+    mensagem: `O ${ownerClub.nome} enviou contraproposta de empréstimo: taxa de ${formatCurrencyBRL(
+      counterFee,
+      true
+    )}, você assumindo ${counterWagePct}% do salário${
+      counterOption ? ` e opção de compra fixada em ${formatCurrencyBRL(counterOption, true)}` : ' (sem opção de compra)'
+    }.`,
+    contraproposta: {
+      taxaEmprestimoBRL: counterFee,
+      salarioPercentualUsuario: counterWagePct,
+      opcaoCompraBRL: counterOption,
+      ateTemporada: currentYear,
+    },
+  };
+}
+
+// ============================================================================
+// CONTRAPROPOSTA DO USUÁRIO EM PROPOSTAS RECEBIDAS DE CLUBES DA IA
+// ============================================================================
+
+export interface IncomingCounterofferResult {
+  status: 'ACEITA' | 'CONTRAPROPOSTA' | 'RECUSADA';
+  newValueBRL?: number;
+  mensagem: string;
+}
+
+export function evaluateIncomingOfferCounter(
+  player: Player,
+  buyerClub: Club,
+  offer: IncomingTransferOffer,
+  requestedValueBRL: number,
+  difficulty: GameDifficulty = 'FACIL'
+): IncomingCounterofferResult {
+  const isLoan = offer.tipo === 'EMPRESTIMO';
+  const counterCount = offer.contrapropostaCount ?? 0;
+  const maxByBudget = Math.max(
+    offer.valorBRL,
+    Math.round(buyerClub.orcamentoAtual * (isLoan ? 0.35 : 0.85))
+  );
+  const maxByValuation = isLoan
+    ? roundTransferValue(Math.max(offer.valorBRL * 1.4, player.valorMercado * 0.14))
+    : roundTransferValue(
+        Math.max(
+          offer.valorBRL * (difficulty === 'DIFICIL' ? 1.16 : 1.24),
+          player.valorMercado * (difficulty === 'DIFICIL' ? 1.15 : 1.28)
+        )
+      );
+  const maxWilling = Math.min(maxByBudget, maxByValuation);
+
+  if (requestedValueBRL <= offer.valorBRL) {
+    return {
+      status: 'ACEITA',
+      newValueBRL: requestedValueBRL,
+      mensagem: `${buyerClub.nome} aceitou imediatamente o valor pedido de ${formatCurrencyBRL(requestedValueBRL, true)}.`,
+    };
+  }
+
+  if (requestedValueBRL <= maxWilling * 0.97) {
+    return {
+      status: 'ACEITA',
+      newValueBRL: roundTransferValue(requestedValueBRL),
+      mensagem: `O ${buyerClub.nome} topou subir a proposta e aceitou pagar ${formatCurrencyBRL(
+        requestedValueBRL,
+        true
+      )} por ${player.nome}!`,
+    };
+  }
+
+  if (requestedValueBRL <= maxWilling * 1.18 && counterCount < 2 && maxWilling > offer.valorBRL * 1.03) {
+    const improved = roundTransferValue((offer.valorBRL + maxWilling) / 2);
+    return {
+      status: 'CONTRAPROPOSTA',
+      newValueBRL: improved,
+      mensagem: `${buyerClub.nome} achou a pedida alta, mas melhorou a proposta para ${formatCurrencyBRL(
+        improved,
+        true
+      )}.`,
+    };
+  }
+
+  return {
+    status: 'RECUSADA',
+    mensagem: `${buyerClub.nome} considerou o valor pedido (${formatCurrencyBRL(
+      requestedValueBRL,
+      true
+    )}) fora do orçamento e retirou a proposta por ${player.nome}.`,
   };
 }

@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowUpDown,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Download,
   Loader2,
@@ -42,6 +44,8 @@ import {
 import { formatDateShortBR } from '../../engine/formatters';
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import { PlayerAvatar } from '../PlayerAvatar';
+import { ScrollableTabs } from '../ScrollableTabs';
+import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import {
   computeClubSquadSummary,
   downloadJsonFileSafe,
@@ -89,6 +93,23 @@ const MENTALITIES: Mentality[] = ['Retranca', 'Equilibrado', 'Ofensivo'];
 const PASSING_STYLES: PassingStyle[] = ['Curto', 'Misto', 'Longo'];
 const PRESSING_STYLES: PressingStyle[] = ['Leve', 'Normal', 'Pressão Alta'];
 
+const NAME_PARTICLES = new Set(['de', 'da', 'do', 'dos', 'das', 'e', 'del', 'la']);
+
+function formatPitchPlayerName(fullName: string): string {
+  const trimmed = fullName.trim();
+  if (!trimmed) return '';
+  const parts = trimmed.split(/\s+/);
+  if (parts.length === 1) return trimmed;
+  if (trimmed.length <= 12) return trimmed;
+  const significant = parts.filter((p) => !NAME_PARTICLES.has(p.toLowerCase()));
+  const first = significant[0] ?? parts[0];
+  const last = significant[significant.length - 1] ?? parts[parts.length - 1];
+  if (first === last) return last;
+  const initialPlusLast = `${first[0]}. ${last}`;
+  if (initialPlusLast.length <= 13) return initialPlusLast;
+  return last;
+}
+
 export function SquadTacticsView({
   club,
   players,
@@ -112,6 +133,7 @@ export function SquadTacticsView({
   const [sortAsc, setSortAsc] = useState<boolean>(true);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>(players[0]?.id ?? '');
   const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
+  const [expandedSquadPlayerId, setExpandedSquadPlayerId] = useState<string | null>(null);
   const [editingPhoto, setEditingPhoto] = useState(false);
   const [photoDraft, setPhotoDraft] = useState('');
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -976,14 +998,14 @@ export function SquadTacticsView({
         <div className="xl:col-span-5 space-y-5">
           {/* Interactive Football Pitch SVG */}
           <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
               <h3 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
                 11 Titulares ({club.tatica.formacao})
               </h3>
-              <span className="text-[11px] text-slate-400 truncate">
+              <span className="text-[11px] text-slate-400 leading-snug">
                 {swapSourcePlayer
-                  ? `Trocando ${swapSourcePlayer.nome.split(' ')[0]}...`
-                  : 'Clique em um titular para trocar rápido'}
+                  ? `Trocando ${formatPitchPlayerName(swapSourcePlayer.nome)} — toque no substituto`
+                  : 'Toque em um titular para trocar rápido'}
               </span>
             </div>
 
@@ -1022,7 +1044,7 @@ export function SquadTacticsView({
                   player && isPlayerSuspendedForCompetition(player, nextCompetitionId)
                 );
                 const isTired = Boolean(player && player.atributos.energia < 68);
-                const shortName = player ? player.nome.split(' ')[0] : slot.label;
+                const shortName = player ? formatPitchPlayerName(player.nome) : slot.label;
 
                 return (
                   <button
@@ -1073,7 +1095,7 @@ export function SquadTacticsView({
                         </span>
                       )}
                     </div>
-                    <span className="mt-0.5 px-1.5 py-[2px] rounded bg-[#0B0F17]/92 border border-slate-700/60 text-[10px] font-semibold text-slate-100 leading-tight whitespace-nowrap max-w-[58px] sm:max-w-[68px] truncate shadow-sm">
+                    <span className="mt-0.5 px-1.5 py-[2px] rounded bg-[#0B0F17]/92 border border-slate-700/60 text-[9.5px] sm:text-[10px] font-semibold text-slate-100 leading-tight whitespace-nowrap max-w-[78px] sm:max-w-[88px] truncate shadow-sm">
                       {shortName}
                     </span>
                     {player && (
@@ -1101,9 +1123,9 @@ export function SquadTacticsView({
             {swapSourcePlayer && quickSwapSuggestions.length > 0 && (
               <div className="pt-2 border-t border-slate-800/80 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-emerald-300 font-semibold inline-flex items-center gap-1.5 truncate">
+                  <span className="text-emerald-300 font-semibold inline-flex items-center gap-1.5 leading-snug">
                     <Zap className="w-3.5 h-3.5 shrink-0" />
-                    Trocar {swapSourcePlayer.nome.split(' ')[0]} ({swapSourcePlayer.posicao}) em 1 clique:
+                    Trocar {formatPitchPlayerName(swapSourcePlayer.nome)} ({swapSourcePlayer.posicao}) em 1 clique:
                   </span>
                   <button
                     type="button"
@@ -1503,7 +1525,11 @@ export function SquadTacticsView({
           {/* Rich Multi-Filter Bar */}
           <div className="p-4 border-b border-slate-800/80 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80 overflow-x-auto">
+              <ScrollableTabs
+                fadeBgClass="from-[#0B0F17]"
+                className="bg-[#0B0F17] rounded-lg border border-slate-800/80 min-w-0 sm:max-w-full"
+                scrollClassName="flex items-center gap-1 p-1"
+              >
                 {(['ALL', 'GOL', 'ZAG', 'LAT', 'MEI', 'ATA'] as const).map((pos) => (
                   <button
                     key={pos}
@@ -1520,7 +1546,7 @@ export function SquadTacticsView({
                       : `${pos} (${summary.contagemPorPosicao[pos]})`}
                   </button>
                 ))}
-              </div>
+              </ScrollableTabs>
 
               <div className="relative sm:w-56">
                 <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1537,7 +1563,7 @@ export function SquadTacticsView({
             {/* Secondary Attribute Filters: Overall, Age, Energy, Morale */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">OVR Mínimo</label>
+                <label className="block text-[11px] text-slate-400 mb-1">Overall (OVR) Mínimo</label>
                 <input
                   type="number"
                   min={0}
@@ -1613,55 +1639,68 @@ export function SquadTacticsView({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-800/80 text-slate-400 select-none whitespace-nowrap">
-                  <th className="py-3 pl-4 pr-2 font-medium">
+                  <th className="py-3 pl-2.5 sm:pl-4 pr-1 sm:pr-2 font-medium">
                     <button type="button" onClick={() => handleSort('role')} className="inline-flex items-center gap-1 hover:text-slate-200 cursor-pointer">
                       Vaga <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium">Troca</th>
-                  <th className="py-3 px-2 font-medium">
+                  <th className="py-3 px-1 sm:px-1.5 font-medium">Troca</th>
+                  <th className="py-3 px-1 sm:px-2 font-medium">
                     <button type="button" onClick={() => handleSort('posicao')} className="hover:text-slate-200 cursor-pointer">
-                      Pos
+                      <GlossaryTerm term="Pos" />
                     </button>
                   </th>
-                  <th className="py-3 px-2 font-medium">Jogador</th>
-                  <th className="py-3 px-1.5 font-medium text-right">
+                  <th className="py-3 px-1.5 sm:px-2 font-medium">Jogador</th>
+                  <th className="hidden sm:table-cell py-3 px-1.5 font-medium text-right">
                     <button type="button" onClick={() => handleSort('idade')} className="hover:text-slate-200 cursor-pointer">
-                      Id
+                      <GlossaryTerm term="Id" />
                     </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
+                  <th className="py-3 px-1 sm:px-1.5 font-medium text-right">
                     <button type="button" onClick={() => handleSort('overall')} className="inline-flex items-center gap-1 hover:text-slate-200 cursor-pointer">
-                      OVR
+                      <GlossaryTerm term="OVR" />
                     </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
-                    <button type="button" onClick={() => handleSort('ataque')} className="hover:text-slate-200 cursor-pointer">ATA</button>
+                  <th className="hidden lg:table-cell py-3 px-1.5 font-medium text-right">
+                    <button type="button" onClick={() => handleSort('ataque')} className="hover:text-slate-200 cursor-pointer">
+                      <GlossaryTerm term="ATA" />
+                    </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
-                    <button type="button" onClick={() => handleSort('defesa')} className="hover:text-slate-200 cursor-pointer">DEF</button>
+                  <th className="hidden lg:table-cell py-3 px-1.5 font-medium text-right">
+                    <button type="button" onClick={() => handleSort('defesa')} className="hover:text-slate-200 cursor-pointer">
+                      <GlossaryTerm term="DEF" />
+                    </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
-                    <button type="button" onClick={() => handleSort('passe')} className="hover:text-slate-200 cursor-pointer">PAS</button>
+                  <th className="hidden lg:table-cell py-3 px-1.5 font-medium text-right">
+                    <button type="button" onClick={() => handleSort('passe')} className="hover:text-slate-200 cursor-pointer">
+                      <GlossaryTerm term="PAS" />
+                    </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
-                    <button type="button" onClick={() => handleSort('fisico')} className="hover:text-slate-200 cursor-pointer">FIS</button>
+                  <th className="hidden lg:table-cell py-3 px-1.5 font-medium text-right">
+                    <button type="button" onClick={() => handleSort('fisico')} className="hover:text-slate-200 cursor-pointer">
+                      <GlossaryTerm term="FIS" />
+                    </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
-                    <button type="button" onClick={() => handleSort('moral')} className="hover:text-slate-200 cursor-pointer">MOR</button>
+                  <th className="hidden md:table-cell py-3 px-1.5 font-medium text-right">
+                    <button type="button" onClick={() => handleSort('moral')} className="hover:text-slate-200 cursor-pointer">
+                      <GlossaryTerm term="MOR" />
+                    </button>
                   </th>
-                  <th className="py-3 px-1.5 font-medium text-right">
-                    <button type="button" onClick={() => handleSort('energia')} className="hover:text-slate-200 cursor-pointer">ENE</button>
+                  <th className="py-3 px-1 sm:px-1.5 font-medium text-right">
+                    <button type="button" onClick={() => handleSort('energia')} className="hover:text-slate-200 cursor-pointer">
+                      <GlossaryTerm term="ENE" />
+                    </button>
                   </th>
-                  <th className="py-3 pl-2 pr-4 font-medium text-right">
+                  <th className="hidden md:table-cell py-3 pl-2 pr-4 font-medium text-right">
                     <button type="button" onClick={() => handleSort('valorMercado')} className="hover:text-slate-200 cursor-pointer">Valor</button>
                   </th>
+                  <th className="lg:hidden py-3 pl-0.5 pr-2.5 w-8 font-medium" aria-label="Expandir detalhes" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {filteredPlayers.length === 0 ? (
                   <tr>
-                    <td colSpan={13} className="py-10 text-center text-slate-400">
+                    <td colSpan={14} className="py-10 text-center text-slate-400">
                       Nenhum jogador corresponde aos filtros selecionados.
                     </td>
                   </tr>
@@ -1671,6 +1710,7 @@ export function SquadTacticsView({
                     const isBench = benchSet.has(player.id);
                     const isSelected = selectedPlayer?.id === player.id;
                     const isSwapSource = swapSourceId === player.id;
+                    const isExpanded = expandedSquadPlayerId === player.id;
                     const isInjured = player.lesionadoRodadas > 0;
                     const activeSusps = getActiveSuspensions(player, competitions);
                     const isSuspended = activeSusps.length > 0;
@@ -1678,164 +1718,275 @@ export function SquadTacticsView({
                     const isTired = player.atributos.energia < 65;
 
                     return (
-                      <tr
-                        key={player.id}
-                        onClick={() => {
-                          if (swapSourceId) {
-                            executeQuickSwap(swapSourceId, player.id);
-                          } else {
-                            setSelectedPlayerId(player.id);
-                          }
-                        }}
-                        className={`cursor-pointer transition-colors ${
-                          isSwapSource
-                            ? 'bg-amber-500/18'
-                            : isInjured
-                              ? 'bg-rose-950/25 hover:bg-rose-950/35'
-                              : isSelected
-                                ? 'bg-emerald-500/12'
-                                : isStarter
-                                  ? 'bg-slate-800/20 hover:bg-slate-800/45'
-                                  : 'hover:bg-slate-800/35'
-                        }`}
-                      >
-                        <td className="py-2.5 pl-4 pr-2">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleCycleRole(player.id);
-                            }}
-                            title="Alternar entre Titular (XI), Banco (RES) e Não Relacionado"
-                            className={`w-9 h-6 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer ${
-                              isStarter
-                                ? 'bg-emerald-500 text-slate-950'
-                                : isBench
-                                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                                  : 'bg-slate-800 text-slate-500 hover:text-slate-200'
+                      <Fragment key={player.id}>
+                        <tr
+                          onClick={() => {
+                            if (swapSourceId) {
+                              executeQuickSwap(swapSourceId, player.id);
+                            } else {
+                              setSelectedPlayerId(player.id);
+                            }
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            isSwapSource
+                              ? 'bg-amber-500/18'
+                              : isInjured
+                                ? 'bg-rose-950/25 hover:bg-rose-950/35'
+                                : isSelected
+                                  ? 'bg-emerald-500/12'
+                                  : isStarter
+                                    ? 'bg-slate-800/20 hover:bg-slate-800/45'
+                                    : 'hover:bg-slate-800/35'
+                          }`}
+                        >
+                          <td className="py-2.5 pl-2.5 sm:pl-4 pr-1 sm:pr-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCycleRole(player.id);
+                              }}
+                              title="Alternar entre Titular (XI), Banco (RES) e Não Relacionado"
+                              aria-label={`Alternar vaga de ${player.nome} entre Titular, Reserva e Não Relacionado`}
+                              className={`w-8 sm:w-9 h-6 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer ${
+                                isStarter
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : isBench
+                                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                                    : 'bg-slate-800 text-slate-500 hover:text-slate-200'
+                              }`}
+                            >
+                              {isStarter ? 'XI' : isBench ? 'RES' : '—'}
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-1 sm:px-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickSwapClick(player.id);
+                              }}
+                              title="Troca rápida por clique"
+                              aria-label={`Iniciar troca rápida com ${player.nome}`}
+                              className={`p-1.5 rounded transition-colors cursor-pointer ${
+                                isSwapSource
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'text-slate-500 hover:text-emerald-400 hover:bg-slate-800'
+                              }`}
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                          <td className={`py-2.5 px-1 sm:px-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                            {player.posicao}
+                          </td>
+                          <td className="py-2.5 px-1.5 sm:px-2 min-w-0">
+                            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                              <span className="hidden sm:inline-block font-mono text-slate-500 w-5 text-right shrink-0">
+                                {player.numeroCamisa}
+                              </span>
+                              <span className="hidden sm:inline-flex shrink-0">
+                                <PlayerAvatar player={player} club={club} size="xs" />
+                              </span>
+                              <div className="min-w-0 flex flex-col sm:flex-row sm:items-center sm:gap-1.5">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <span className="font-medium text-slate-100 truncate max-w-[115px] sm:max-w-none">
+                                    {player.nome}
+                                  </span>
+                                  {club.tatica.capitaoId === player.id && (
+                                    <span className="font-mono text-[10px] text-amber-400 shrink-0">(C)</span>
+                                  )}
+                                </div>
+                                {isInjured && (
+                                  <span
+                                    className="text-[10px] font-semibold text-rose-400 whitespace-nowrap"
+                                    title={
+                                      player.lesaoDescricao
+                                        ? `${player.lesaoDescricao}${
+                                            player.lesaoRetornoData
+                                              ? ` · retorno prev. ${formatDateShortBR(player.lesaoRetornoData)}`
+                                              : ''
+                                          }`
+                                        : undefined
+                                    }
+                                  >
+                                    <span className="hidden sm:inline">· </span>DM{' '}
+                                    {player.lesaoGravidade === 'GRAVE'
+                                      ? 'Grave'
+                                      : player.lesaoGravidade === 'MODERADA'
+                                        ? 'Mod.'
+                                        : 'Leve'}{' '}
+                                    ({player.lesionadoRodadas}j)
+                                  </span>
+                                )}
+                                {!isInjured && isSuspended && (
+                                  <span className="text-[10px] font-semibold text-amber-400 whitespace-nowrap">
+                                    <span className="hidden sm:inline">· </span>Susp.{' '}
+                                    {activeSusps
+                                      .map((s) => `${s.jogos}j ${s.compNomeCurto}`)
+                                      .join(', ')}
+                                  </span>
+                                )}
+                                {!isInjured && !isSuspended && isExhausted && (
+                                  <span className="text-[10px] font-semibold text-rose-400 whitespace-nowrap">
+                                    <span className="hidden sm:inline">· </span>Exausto
+                                  </span>
+                                )}
+                                {!isInjured && !isSuspended && !isExhausted && isTired && (
+                                  <span className="text-[10px] font-semibold text-amber-400 whitespace-nowrap">
+                                    <span className="hidden sm:inline">· </span>Cansado
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="hidden sm:table-cell py-2.5 px-1.5 text-right font-mono text-slate-400 tabular-nums">
+                            {player.idade}
+                          </td>
+                          <td className={`py-2.5 px-1 sm:px-1.5 text-right font-mono font-bold text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
+                            {player.overall}
+                          </td>
+                          <td className={`hidden lg:table-cell py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.ataque)}`}>
+                            {player.atributos.ataque}
+                          </td>
+                          <td className={`hidden lg:table-cell py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.defesa)}`}>
+                            {player.atributos.defesa}
+                          </td>
+                          <td className={`hidden lg:table-cell py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.passe)}`}>
+                            {player.atributos.passe}
+                          </td>
+                          <td className={`hidden lg:table-cell py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.fisico)}`}>
+                            {player.atributos.fisico}
+                          </td>
+                          <td
+                            className={`hidden md:table-cell py-2.5 px-1.5 text-right font-mono tabular-nums ${
+                              player.atributos.moral >= 75
+                                ? 'text-emerald-400'
+                                : player.atributos.moral < 55
+                                  ? 'text-rose-400'
+                                  : 'text-slate-300'
                             }`}
                           >
-                            {isStarter ? 'XI' : isBench ? 'RES' : '—'}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-1.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickSwapClick(player.id);
-                            }}
-                            title="Troca rápida por clique"
-                            className={`p-1.5 rounded transition-colors cursor-pointer ${
-                              isSwapSource
-                                ? 'bg-amber-400 text-slate-950'
-                                : 'text-slate-500 hover:text-emerald-400 hover:bg-slate-800'
-                            }`}
-                          >
-                            <ArrowLeftRight className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                        <td className={`py-2.5 px-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
-                          {player.posicao}
-                        </td>
-                        <td className="py-2.5 px-2">
-                          <div className="flex items-center gap-2 whitespace-nowrap">
-                            <span className="font-mono text-slate-500 w-5 text-right shrink-0">
-                              {player.numeroCamisa}
-                            </span>
-                            <PlayerAvatar player={player} club={club} size="xs" />
-                            <span className="font-medium text-slate-100">{player.nome}</span>
-                            {club.tatica.capitaoId === player.id && (
-                              <span className="font-mono text-[10px] text-amber-400">(C)</span>
-                            )}
-                            {isInjured && (
-                              <span
-                                className="text-[10px] font-semibold text-rose-400"
-                                title={
-                                  player.lesaoDescricao
-                                    ? `${player.lesaoDescricao}${
-                                        player.lesaoRetornoData
-                                          ? ` · retorno prev. ${formatDateShortBR(player.lesaoRetornoData)}`
-                                          : ''
-                                      }`
-                                    : undefined
-                                }
-                              >
-                                · DM{' '}
-                                {player.lesaoGravidade === 'GRAVE'
-                                  ? 'Grave'
-                                  : player.lesaoGravidade === 'MODERADA'
-                                    ? 'Mod.'
-                                    : 'Leve'}{' '}
-                                ({player.lesionadoRodadas}j)
-                              </span>
-                            )}
-                            {!isInjured && isSuspended && (
-                              <span className="text-[10px] font-semibold text-amber-400">
-                                · Susp.{' '}
-                                {activeSusps
-                                  .map((s) => `${s.jogos}j ${s.compNomeCurto}`)
-                                  .join(', ')}
-                              </span>
-                            )}
-                            {!isInjured && !isSuspended && isExhausted && (
-                              <span className="text-[10px] font-semibold text-rose-400">· Exausto</span>
-                            )}
-                            {!isInjured && !isSuspended && !isExhausted && isTired && (
-                              <span className="text-[10px] font-semibold text-amber-400">· Cansado</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-1.5 text-right font-mono text-slate-400 tabular-nums">
-                          {player.idade}
-                        </td>
-                        <td className={`py-2.5 px-1.5 text-right font-mono font-bold text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
-                          {player.overall}
-                        </td>
-                        <td className={`py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.ataque)}`}>
-                          {player.atributos.ataque}
-                        </td>
-                        <td className={`py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.defesa)}`}>
-                          {player.atributos.defesa}
-                        </td>
-                        <td className={`py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.passe)}`}>
-                          {player.atributos.passe}
-                        </td>
-                        <td className={`py-2.5 px-1.5 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.fisico)}`}>
-                          {player.atributos.fisico}
-                        </td>
-                        <td
-                          className={`py-2.5 px-1.5 text-right font-mono tabular-nums ${
-                            player.atributos.moral >= 75
-                              ? 'text-emerald-400'
-                              : player.atributos.moral < 55
+                            {player.atributos.moral}
+                          </td>
+                          <td
+                            className={`py-2.5 px-1 sm:px-1.5 text-right font-mono font-semibold tabular-nums ${
+                              isExhausted
                                 ? 'text-rose-400'
-                                : 'text-slate-300'
-                          }`}
-                        >
-                          {player.atributos.moral}
-                        </td>
-                        <td
-                          className={`py-2.5 px-1.5 text-right font-mono font-semibold tabular-nums ${
-                            isExhausted
-                              ? 'text-rose-400'
-                              : isTired
-                                ? 'text-amber-400'
-                                : 'text-sky-400'
-                          }`}
-                        >
-                          {player.atributos.energia}%
-                        </td>
-                        <td className="py-2.5 pl-2 pr-4 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
-                          {formatCurrencyBRL(player.valorMercado, true)}
-                        </td>
-                      </tr>
+                                : isTired
+                                  ? 'text-amber-400'
+                                  : 'text-sky-400'
+                            }`}
+                          >
+                            {player.atributos.energia}%
+                          </td>
+                          <td className="hidden md:table-cell py-2.5 pl-2 pr-4 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                            {formatCurrencyBRL(player.valorMercado, true)}
+                          </td>
+                          <td className="lg:hidden py-2.5 pl-0.5 pr-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedSquadPlayerId(isExpanded ? null : player.id);
+                              }}
+                              aria-label={isExpanded ? 'Recolher detalhes do jogador' : 'Expandir detalhes do jogador'}
+                              className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                              {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </button>
+                          </td>
+                        </tr>
+
+                        {isExpanded && (
+                          <tr className="lg:hidden bg-[#0E1420]/90">
+                            <td colSpan={14} className="px-3 py-3 border-t border-slate-800/60">
+                              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <PlayerAvatar player={player} club={club} size="xs" />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold text-slate-100 truncate">
+                                      #{player.numeroCamisa} {player.nome}
+                                    </p>
+                                    <p className="text-[11px] text-slate-400">
+                                      {getPositionFullName(player.posicao)} · {player.idade} anos · Valor{' '}
+                                      <span className="font-mono text-slate-200">
+                                        {formatCurrencyBRL(player.valorMercado, true)}
+                                      </span>
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedPlayerId(player.id);
+                                  }}
+                                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-emerald-300 cursor-pointer shrink-0"
+                                >
+                                  Ver Ficha
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-5 gap-1.5 text-center">
+                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
+                                  <span className="block text-[9px] uppercase text-slate-500">ATA</span>
+                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.ataque)}`}>
+                                    {player.atributos.ataque}
+                                  </span>
+                                </div>
+                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
+                                  <span className="block text-[9px] uppercase text-slate-500">DEF</span>
+                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.defesa)}`}>
+                                    {player.atributos.defesa}
+                                  </span>
+                                </div>
+                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
+                                  <span className="block text-[9px] uppercase text-slate-500">PAS</span>
+                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.passe)}`}>
+                                    {player.atributos.passe}
+                                  </span>
+                                </div>
+                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
+                                  <span className="block text-[9px] uppercase text-slate-500">FIS</span>
+                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.fisico)}`}>
+                                    {player.atributos.fisico}
+                                  </span>
+                                </div>
+                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
+                                  <span className="block text-[9px] uppercase text-slate-500">MOR</span>
+                                  <span
+                                    className={`font-mono text-xs font-bold tabular-nums ${
+                                      player.atributos.moral >= 75
+                                        ? 'text-emerald-400'
+                                        : player.atributos.moral < 55
+                                          ? 'text-rose-400'
+                                          : 'text-slate-200'
+                                    }`}
+                                  >
+                                    {player.atributos.moral}
+                                  </span>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })
                 )}
               </tbody>
             </table>
           </div>
+          <AcronymLegend
+            items={[
+              { term: 'XI / RES', meaning: 'Titular / Reserva' },
+              { term: 'OVR', meaning: 'Overall (nota geral)' },
+              { term: 'ATA/DEF/PAS/FIS', meaning: 'Ataque / Defesa / Passe / Físico' },
+              { term: 'MOR', meaning: 'Moral' },
+              { term: 'ENE', meaning: 'Energia' },
+            ]}
+          />
         </section>
       </div>
     </div>

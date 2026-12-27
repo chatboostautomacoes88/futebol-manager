@@ -6,6 +6,8 @@ import {
   selectBestBench,
 } from './squadGenerator';
 import { createInitialFinancialState, syncClubFinancialHealth } from './financeEngine';
+import { deduplicateNewsFeed } from './newsFeed';
+import { ensureCareerDevelopmentState } from './developmentEngine';
 
 export const CAREER_STORAGE_KEY = 'brasileiro_manager_career_v1';
 
@@ -141,7 +143,7 @@ export function parseCareerJson(rawJson: string): CareerSave {
     currentDateISO
   );
 
-  return {
+  return ensureCareerDevelopmentState({
     schemaVersion: Math.max(candidate.schemaVersion ?? 1, 3),
     id: candidate.id ?? `career-imported-${Date.now()}`,
     criadoEm: candidate.criadoEm ?? new Date().toISOString(),
@@ -158,7 +160,9 @@ export function parseCareerJson(rawJson: string): CareerSave {
     historicoTemporadas: Array.isArray(candidate.historicoTemporadas)
       ? candidate.historicoTemporadas
       : [],
-    noticias: Array.isArray(candidate.noticias) ? candidate.noticias : [],
+    noticias: Array.isArray(candidate.noticias)
+      ? deduplicateNewsFeed(candidate.noticias, 60)
+      : [],
     dificuldade: candidate.dificuldade === 'DIFICIL' ? 'DIFICIL' : 'FACIL',
     propostasRecebidas: Array.isArray(candidate.propostasRecebidas)
       ? candidate.propostasRecebidas
@@ -171,7 +175,19 @@ export function parseCareerJson(rawJson: string): CareerSave {
       ? candidate.pedidosTransferencia
       : [],
     financasEstado: migratedFinancialState,
-  };
+    treino: candidate.treino,
+    baseJogadores: Array.isArray(candidate.baseJogadores) ? candidate.baseJogadores : undefined,
+    ultimoAnoFornadaBase:
+      typeof candidate.ultimoAnoFornadaBase === 'number'
+        ? candidate.ultimoAnoFornadaBase
+        : undefined,
+    obrigacoesTransferencia: Array.isArray(candidate.obrigacoesTransferencia)
+      ? candidate.obrigacoesTransferencia
+      : [],
+    movimentacoesMercado: Array.isArray(candidate.movimentacoesMercado)
+      ? candidate.movimentacoesMercado
+      : [],
+  });
 }
 
 export function downloadJsonFile(filename: string, jsonContent: string): void {

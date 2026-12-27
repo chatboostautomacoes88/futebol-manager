@@ -19,6 +19,7 @@ import { formatCurrencyBRL } from './formatters';
 import { activateSponsorOffer, generateInitialSponsorOffers } from './sponsorshipEngine';
 import { createInitialFinancialState } from './financeEngine';
 import { getTransferWindowStatus } from './transferWindow';
+import { ensureCareerDevelopmentState } from './developmentEngine';
 
 export { createInitialStandings, generateRoundRobinFixtures as generateDoubleRoundRobinFixtures };
 
@@ -45,7 +46,7 @@ export function createNewCareer(
   const rawSeason = buildSeasonState(generatedClubs, seasonYear);
   const temporada: SeasonState = {
     ...rawSeason,
-    janelaTransferenciasAberta: getTransferWindowStatus(rawSeason.dataAtual).isInternationalOpen,
+    janelaTransferenciasAberta: getTransferWindowStatus(rawSeason.dataAtual).isMarketOpen,
   };
 
   const activeSponsor: ActiveSponsorContract | null = initialSponsorOffer
@@ -109,8 +110,8 @@ export function createNewCareer(
     });
   }
 
-  return {
-    schemaVersion: 2,
+  return ensureCareerDevelopmentState({
+    schemaVersion: 3,
     id: `career-${Date.now()}`,
     criadoEm: now,
     atualizadoEm: now,
@@ -129,5 +130,5 @@ export function createNewCareer(
     ofertasPatrocinio: [],
     pedidosTransferencia: [],
     financasEstado: createInitialFinancialState(temporada.dataAtual),
-  };
+  });
 }

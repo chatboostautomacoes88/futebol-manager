@@ -6,6 +6,7 @@ export interface MatchStatDelta {
   amarelos: number;
   vermelhos: number;
   rating: number;
+  minutes?: number;
 }
 
 export interface PlayerScopedStatRow {
@@ -93,9 +94,13 @@ export function applyMatchToPlayerStats(
     amarelosAcumulados: nextCompAccum,
   };
 
+  const prevMinutos = prev.minutos ?? prevJogos * 72;
+  const addedMinutes = delta.minutes ?? 75;
+
   return {
     estatisticas: {
       jogos: nextJogos,
+      minutos: prevMinutos + addedMinutes,
       gols: (prev.gols ?? 0) + delta.gols,
       assistencias: (prev.assistencias ?? 0) + delta.assistencias,
       cartoesAmarelos: nextYellowsTotal,

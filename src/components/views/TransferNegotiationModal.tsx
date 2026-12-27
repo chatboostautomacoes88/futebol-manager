@@ -21,15 +21,21 @@ import {
 import {
   ClubAgreementTerms,
   ClubNegotiationResponse,
+  CompletedLoanInPayload,
   CompletedTransferPayload,
+  LoanAgreementTerms,
+  LoanNegotiationResponse,
   PlayerContractTerms,
   PlayerNegotiationResponse,
   SQUAD_ROLE_LABELS,
   evaluateClubOffer,
+  evaluateLoanInOffer,
   evaluatePlayerOffer,
   getClubValuation,
+  getCompetingClubsForTarget,
   getPlayerExpectation,
   getPlayerMarketValueEUR,
+  getPlayerReleaseClauseBRL,
   getUpfrontTransferCost,
   isFreeAgentPlayer,
 } from '../../engine/transferNegotiation';
@@ -49,6 +55,7 @@ interface TransferNegotiationModalProps {
   player: Player;
   onClose: () => void;
   onCompleteTransfer: (payload: CompletedTransferPayload) => boolean | void;
+  onCompleteLoanIn?: (payload: CompletedLoanInPayload) => boolean | void;
 }
 
 const GOAL_CLAUSES = [
@@ -66,6 +73,7 @@ export function TransferNegotiationModal({
   player,
   onClose,
   onCompleteTransfer,
+  onCompleteLoanIn,
 }: TransferNegotiationModalProps) {
   const isFreeAgent = isFreeAgentPlayer(player);
   const sellerClub = useMemo(
@@ -84,6 +92,14 @@ export function TransferNegotiationModal({
   );
 
   const marketValueEUR = useMemo(() => getPlayerMarketValueEUR(player), [player]);
+  const releaseClauseBRL = useMemo(
+    () => getPlayerReleaseClauseBRL(player, sellerClub?.reputacao ?? 75),
+    [player, sellerClub]
+  );
+  const competingClubs = useMemo(
+    () => getCompetingClubsForTarget(career, player, userClub),
+    [career, player, userClub]
+  );
 
   const difficulty = career.dificuldade ?? 'FACIL';
 
@@ -98,10 +114,13 @@ export function TransferNegotiationModal({
     [player, sellerClub, userClub, buyerSquad, career.temporada.ano, difficulty]
   );
 
+  // Tipo de negócio na Fase 1: Compra Definitiva ou Empréstimo
+  const [dealType, setDealType] = useState<'COMPRA' | 'EMPRESTIMO'>('COMPRA');
+
   // Fase atual: 1 = Clube Vendedor | 2 = Jogador (Salário/Contrato)
   const [phase, setPhase] = useState<1 | 2>(isFreeAgent ? 2 : 1);
 
-  // ==================== ESTADO FASE 1 (CLUBE) ====================
+  // ==================== ESTADO FASE 1 (COMPRA) ====================
   const [offerValueEUR, setOfferValueEUR] = useState<number>(marketValueEUR);
   const [paymentMode, setPaymentMode] = useState<TransferPaymentMode>('A_VISTA');
   const [bonusMetasBRL, setBonusMetasBRL] = useState<number>(0);
@@ -112,6 +131,19 @@ export function TransferNegotiationModal({
   const [clubResponse, setClubResponse] = useState<ClubNegotiationResponse | null>(null);
   const [clubAgreement, setClubAgreement] = useState<ClubAgreementTerms | undefined>(undefined);
 
+  // ==================== ESTADO FASE 1 (EMPRÉSTIMO) ====================
+  const [loanFeeBRL, setLoanFeeBRL] = useState<number>(() =>
+    Math.max(100_000, Math.round((player.valorMercado * 0.08) / 50_000) * 50_000)
+  );
+  const [loanWagePct, setLoanWagePct] = useState<number>(80);
+  const [includeBuyOption, setIncludeBuyOption] = useState<boolean>(true);
+  const [loanBuyOptionBRL, setLoanBuyOptionBRL] = useState<number>(() =>
+    Math.max(500_000, Math.round((player.valorMercado * 1.1) / 100_000) * 100_000)
+  );
+  const [loanRound, setLoanRound] = useState<number>(0);
+  const [loanResponse, setLoanResponse] = useState<LoanNegotiationResponse | null>(null);
+  const [loanAgreement, setLoanAgreement] = useState<LoanAgreementTerms | null>(null);
+
   // ==================== ESTADO FASE 2 (JOGADOR) ====================
   const [salaryOffer, setSalaryOffer] = useState<number>(
     Math.max(20_000, Math.round((playerExpectation.salarioEsperado * 0.95) / 5_000) * 5_000)
@@ -121,6 +153,9 @@ export function TransferNegotiationModal({
     Math.round((playerExpectation.luvasEsperadas * 0.85) / 50_000) * 50_000
   );
   const [squadRole, setSquadRole] = useState<SquadRolePromise>(playerExpectation.papelEsperado);
+  const [releaseClauseOffer, setReleaseClauseOffer] = useState<number>(
+    playerExpectation.clausulaSugeridaBRL
+  );
   const [playerRound, setPlayerRound] = useState<number>(0);
   const [playerResponse, setPlayerResponse] = useState<PlayerNegotiationResponse | null>(null);
   const [finalContract, setFinalContract] = useState<PlayerContractTerms | null>(null);
@@ -129,15 +164,33 @@ export function TransferNegotiationModal({
   const estimatedUpfrontPhase1 =
     paymentMode === 'A_VISTA' ? offerBaseBRL : Math.round(offerBaseBRL * 0.5);
   const canAffordPhase1 = userClub.orcamentoAtual >= estimatedUpfrontPhase1;
+  const canAffordReleaseClause = releaseClauseBRL > 0 && userClub.orcamentoAtual >= releaseClauseBRL;
+  const canAffordLoanFee = userClub.orcamentoAtual >= (loanAgreement?.taxaEmprestimoBRL ?? loanFeeBRL);
 
   const activeContractForCost: PlayerContractTerms = finalContract ?? {
     salarioMensal: salaryOffer,
     anosContrato: contractYears,
     luvasBRL,
     papelElenco: squadRole,
+    clausulaRescisaoBRL: releaseClauseOffer,
   };
   const immediateTotalCost = getUpfrontTransferCost(clubAgreement, activeContractForCost);
   const canAffordFinal = userClub.orcamentoAtual >= immediateTotalCost;
+
+  const handlePayReleaseClause = () => {
+    if (!sellerClub || !canAffordReleaseClause) return;
+    const agreement: ClubAgreementTerms = {
+      valorBaseBRL: releaseClauseBRL,
+      valorEntradaBRL: releaseClauseBRL,
+      valorParceladoBRL: 0,
+      formaPagamento: 'A_VISTA',
+      bonusMetasBRL: 0,
+      percentualVendaFutura: 0,
+      metaDescricao: 'Pagamento integral da cláusula de rescisão',
+    };
+    setClubAgreement(agreement);
+    setPhase(2);
+  };
 
   const handleSendClubOffer = () => {
     if (!sellerClub) return;
@@ -157,13 +210,65 @@ export function TransferNegotiationModal({
         prazoRespostaDias: deadlineDays,
         rodada: nextRound,
       },
-      difficulty
+      difficulty,
+      competingClubs.length
     );
     setClubRound(nextRound);
     setClubResponse(res);
     if (res.status === 'ACEITA' && res.acordoFinal) {
       setClubAgreement(res.acordoFinal);
     }
+  };
+
+  const handleSendLoanOffer = () => {
+    if (!sellerClub) return;
+    const nextRound = loanRound + 1;
+    const res = evaluateLoanInOffer(
+      player,
+      sellerClub,
+      sellerSquad,
+      userClub,
+      career.temporada.ano,
+      {
+        taxaEmprestimoBRL: Math.max(0, loanFeeBRL),
+        salarioPercentualUsuario: loanWagePct,
+        opcaoCompraBRL: includeBuyOption ? Math.max(250_000, loanBuyOptionBRL) : null,
+        rodada: nextRound,
+      },
+      difficulty
+    );
+    setLoanRound(nextRound);
+    setLoanResponse(res);
+    if (res.status === 'ACEITA' && res.acordoFinal) {
+      setLoanAgreement(res.acordoFinal);
+    }
+  };
+
+  const handleAcceptLoanCounter = () => {
+    if (!loanResponse?.contraproposta) return;
+    const cp = loanResponse.contraproposta;
+    if (userClub.orcamentoAtual < cp.taxaEmprestimoBRL) return;
+    setLoanFeeBRL(cp.taxaEmprestimoBRL);
+    setLoanWagePct(cp.salarioPercentualUsuario);
+    setIncludeBuyOption(cp.opcaoCompraBRL !== null);
+    if (cp.opcaoCompraBRL !== null) setLoanBuyOptionBRL(cp.opcaoCompraBRL);
+    setLoanAgreement(cp);
+    setLoanResponse({
+      ...loanResponse,
+      status: 'ACEITA',
+      mensagem: `Contraproposta de empréstimo aceita! Tudo pronto para confirmar a chegada de ${player.nome}.`,
+      acordoFinal: cp,
+    });
+  };
+
+  const handleFinalizeLoan = () => {
+    if (!loanAgreement || !sellerClub || !onCompleteLoanIn) return;
+    if (userClub.orcamentoAtual < loanAgreement.taxaEmprestimoBRL) return;
+    onCompleteLoanIn({
+      playerId: player.id,
+      ownerClubId: sellerClub.id,
+      loanTerms: loanAgreement,
+    });
   };
 
   const handleAcceptClubCounter = () => {
@@ -212,9 +317,11 @@ export function TransferNegotiationModal({
         anosContrato: contractYears,
         luvasBRL,
         papelElenco: squadRole,
+        clausulaRescisaoBRL: releaseClauseOffer,
         rodada: nextRound,
       },
-      difficulty
+      difficulty,
+      competingClubs.length
     );
     setPlayerRound(nextRound);
     setPlayerResponse(res);
@@ -230,6 +337,7 @@ export function TransferNegotiationModal({
     setContractYears(cp.anosContrato);
     setLuvasBRL(cp.luvasBRL);
     setSquadRole(cp.papelElenco);
+    if (cp.clausulaRescisaoBRL) setReleaseClauseOffer(cp.clausulaRescisaoBRL);
     setFinalContract(cp);
     setPlayerResponse({
       ...playerResponse,
@@ -276,9 +384,9 @@ export function TransferNegotiationModal({
                   <span className="text-slate-300">{player.idade} anos</span>
                   <span className="text-slate-500">·</span>
                   <span className={`font-mono font-bold ${getOverallTextColor(player.overall)}`}>
-                    OVR {player.overall}
+                    Overall {player.overall}
                   </span>
-                  <span className="font-mono text-slate-400">(POT {player.potencial})</span>
+                  <span className="font-mono text-slate-400">(Potencial {player.potencial})</span>
                 </div>
                 <h2 className="text-lg font-bold text-slate-100 truncate mt-0.5">{player.nome}</h2>
                 <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-400">
@@ -364,9 +472,50 @@ export function TransferNegotiationModal({
             </div>
           </div>
 
+          {/* Alerta de Disputa no Mercado */}
+          {competingClubs.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg bg-amber-950/30 border border-amber-700/50 text-xs text-amber-200">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  <strong>Disputa no mercado:</strong>{' '}
+                  {competingClubs.map((c) => c.nome).join(' e ')} também monitoram {player.nome} — exigência levemente maior.
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* ==================== FASE 1: NEGOCIAÇÃO COM O CLUBE ==================== */}
           {phase === 1 && sellerClub && initialValuation && (
             <div className="space-y-4">
+              {/* Seletor Compra Definitiva vs Empréstimo */}
+              {onCompleteLoanIn && !player.emprestimo && !clubAgreement && (
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setDealType('COMPRA')}
+                    className={`py-2 px-3 rounded-md font-semibold transition-colors cursor-pointer ${
+                      dealType === 'COMPRA'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    Compra Definitiva
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDealType('EMPRESTIMO')}
+                    className={`py-2 px-3 rounded-md font-semibold transition-colors cursor-pointer ${
+                      dealType === 'EMPRESTIMO'
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    Empréstimo c/ Opção
+                  </button>
+                </div>
+              )}
+
               {/* Relatório de Olheiro / Postura do Clube Vendedor */}
               <div className="bg-[#0E131E] border border-slate-800 rounded-xl p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -391,8 +540,154 @@ export function TransferNegotiationModal({
                     <span key={idx}>• {f}</span>
                   ))}
                 </div>
+                {dealType === 'COMPRA' && releaseClauseBRL > 0 && (
+                  <div className="pt-2.5 mt-1 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="text-slate-300">
+                      Cláusula de rescisão:{' '}
+                      <strong className="font-mono text-amber-300 tabular-nums">
+                        {formatCurrencyBRL(releaseClauseBRL, true)}
+                      </strong>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canAffordReleaseClause}
+                      onClick={handlePayReleaseClause}
+                      className="px-3 py-1.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Pagar Cláusula e Negociar Direto com Atleta
+                    </button>
+                  </div>
+                )}
               </div>
 
+              {/* ====== FLUXO EMPRÉSTIMO DE ENTRADA ====== */}
+              {dealType === 'EMPRESTIMO' && (
+                <div className="space-y-4">
+                  {loanResponse && (
+                    <div
+                      className={`rounded-xl border p-4 space-y-3 text-xs ${
+                        loanResponse.status === 'ACEITA'
+                          ? 'bg-emerald-950/35 border-emerald-700/70 text-emerald-100'
+                          : loanResponse.status === 'CONTRAPROPOSTA'
+                            ? 'bg-amber-950/30 border-amber-700/70 text-amber-100'
+                            : 'bg-rose-950/35 border-rose-800/70 text-rose-100'
+                      }`}
+                    >
+                      <div className="font-bold uppercase tracking-wider text-[11px]">
+                        {loanResponse.status === 'ACEITA'
+                          ? 'Empréstimo Aprovado!'
+                          : loanResponse.status === 'CONTRAPROPOSTA'
+                            ? `Contraproposta de Empréstimo (Rodada ${loanRound}/3)`
+                            : 'Empréstimo Recusado'}
+                      </div>
+                      <p className="leading-relaxed opacity-95">{loanResponse.mensagem}</p>
+                      {loanResponse.status === 'CONTRAPROPOSTA' && loanResponse.contraproposta && (
+                        <button
+                          type="button"
+                          disabled={userClub.orcamentoAtual < loanResponse.contraproposta.taxaEmprestimoBRL}
+                          onClick={handleAcceptLoanCounter}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-40 cursor-pointer"
+                        >
+                          Aceitar Contraproposta de Empréstimo
+                        </button>
+                      )}
+                      {loanResponse.status === 'ACEITA' && loanAgreement && (
+                        <button
+                          type="button"
+                          disabled={!canAffordLoanFee}
+                          onClick={handleFinalizeLoan}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Confirmar Empréstimo ({formatCurrencyBRL(loanAgreement.taxaEmprestimoBRL, true)})
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {loanResponse?.status !== 'ACEITA' && loanResponse?.status !== 'RECUSADA_DEFINITIVA' && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label className="text-slate-300 font-medium">Taxa de Empréstimo (R$)</label>
+                          <span className="font-mono text-sky-300 font-semibold tabular-nums">
+                            {formatCurrencyBRL(loanFeeBRL, true)}
+                          </span>
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50_000}
+                          value={loanFeeBRL}
+                          onChange={(e) => setLoanFeeBRL(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-sky-500"
+                        />
+                        <div className="text-[11px] text-slate-500">
+                          Empréstimo válido até o fim de {career.temporada.ano}.
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <label className="text-slate-300 font-medium">Divisão Salarial (sua parte)</label>
+                          <span className="font-mono text-emerald-400 tabular-nums">
+                            {loanWagePct}% ({formatCurrencyBRL(Math.round((player.salarioMensal * loanWagePct) / 100), true)}/mês)
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5 p-1 bg-[#0B0F17] rounded-lg border border-slate-800">
+                          {[40, 60, 80, 100].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => setLoanWagePct(pct)}
+                              className={`py-2 rounded-md text-xs font-mono font-semibold cursor-pointer ${
+                                loanWagePct === pct
+                                  ? 'bg-sky-500 text-slate-950'
+                                  : 'text-slate-400 hover:text-slate-100'
+                              }`}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 md:col-span-2">
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={includeBuyOption}
+                            onChange={(e) => setIncludeBuyOption(e.target.checked)}
+                            className="accent-sky-500"
+                          />
+                          Incluir cláusula de opção de compra definitiva
+                        </label>
+                        {includeBuyOption && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="number"
+                              min={250_000}
+                              step={250_000}
+                              value={loanBuyOptionBRL}
+                              onChange={(e) =>
+                                setLoanBuyOptionBRL(Math.max(250_000, Number(e.target.value) || 250_000))
+                              }
+                              className="flex-1 min-w-[180px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-sky-500"
+                            />
+                            <span className="text-xs font-mono text-slate-400">
+                              Opção: {formatCurrencyBRL(loanBuyOptionBRL, true)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ====== FLUXO COMPRA DEFINITIVA ====== */}
+              {dealType === 'COMPRA' && (
+                <>
               {/* Resposta da Diretoria Vendedora */}
               {clubResponse && (
                 <div
@@ -662,6 +957,8 @@ export function TransferNegotiationModal({
                   </span>
                 </div>
               )}
+                </>
+              )}
             </div>
           )}
 
@@ -924,6 +1221,51 @@ export function TransferNegotiationModal({
                       ))}
                     </div>
                   </div>
+
+                  {/* Cláusula de Rescisão (Novo Contrato) */}
+                  <div className="space-y-1.5 md:col-span-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="text-slate-300 font-medium">
+                        Cláusula de Rescisão do Novo Contrato (R$)
+                      </label>
+                      <span className="font-mono text-amber-300 font-semibold tabular-nums">
+                        {formatCurrencyBRL(releaseClauseOffer, true)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="number"
+                        min={500_000}
+                        step={500_000}
+                        value={releaseClauseOffer}
+                        onChange={(e) =>
+                          setReleaseClauseOffer(Math.max(500_000, Number(e.target.value) || 500_000))
+                        }
+                        className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+                      />
+                      {[
+                        { label: 'Sugerida', mult: 1.0 },
+                        { label: '+25%', mult: 1.25 },
+                        { label: '+50%', mult: 1.5 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            setReleaseClauseOffer(
+                              Math.max(
+                                500_000,
+                                Math.round((playerExpectation.clausulaSugeridaBRL * preset.mult) / 250_000) * 250_000
+                              )
+                            )
+                          }
+                          className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-slate-200 cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -969,6 +1311,7 @@ export function TransferNegotiationModal({
 
           <div className="flex items-center gap-2.5">
             {phase === 1 &&
+              dealType === 'COMPRA' &&
               clubResponse?.status !== 'ACEITA' &&
               clubResponse?.status !== 'RECUSADA_DEFINITIVA' && (
                 <button
@@ -981,6 +1324,35 @@ export function TransferNegotiationModal({
                   {clubRound === 0 ? 'Enviar Proposta ao Clube' : `Enviar Nova Oferta (${clubRound + 1}/3)`}
                 </button>
               )}
+
+            {phase === 1 &&
+              dealType === 'EMPRESTIMO' &&
+              loanResponse?.status !== 'ACEITA' &&
+              loanResponse?.status !== 'RECUSADA_DEFINITIVA' && (
+                <button
+                  type="button"
+                  disabled={!canAffordLoanFee}
+                  onClick={handleSendLoanOffer}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Handshake className="w-4 h-4" />
+                  {loanRound === 0
+                    ? 'Enviar Proposta de Empréstimo'
+                    : `Enviar Nova Proposta (${loanRound + 1}/3)`}
+                </button>
+              )}
+
+            {phase === 1 && dealType === 'EMPRESTIMO' && loanAgreement && (
+              <button
+                type="button"
+                disabled={!canAffordLoanFee}
+                onClick={handleFinalizeLoan}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Oficializar Empréstimo ({formatCurrencyBRL(loanAgreement.taxaEmprestimoBRL, true)})
+              </button>
+            )}
 
             {phase === 2 &&
               !finalContract &&

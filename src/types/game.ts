@@ -24,6 +24,7 @@ export type NavSection =
   | 'overview'
   | 'matchday'
   | 'squad'
+  | 'training'
   | 'calendar'
   | 'competitions'
   | 'market'
@@ -53,6 +54,7 @@ export interface PlayerCompetitionStats {
 
 export interface PlayerSeasonStats {
   jogos: number;
+  minutos?: number;
   gols: number;
   assistencias: number;
   cartoesAmarelos: number;
@@ -78,6 +80,10 @@ export interface IncomingTransferOffer {
   expiraEm: string;
   status: 'PENDENTE' | 'ACEITA' | 'RECUSADA';
   mensagem: string;
+  tipo?: 'COMPRA' | 'EMPRESTIMO';
+  salarioPercentualClubeDestino?: number; // 0..100 (para propostas de empréstimo)
+  opcaoCompraBRL?: number | null; // opção de compra ao fim do empréstimo
+  contrapropostaCount?: number;
 }
 
 export type SponsorshipSector =
@@ -153,7 +159,13 @@ export interface NewsItem {
     | 'INSATISFACAO'
     | 'FINANCEIRO'
     | 'LESAO'
-    | 'SUSPENSAO';
+    | 'SUSPENSAO'
+    | 'RESULTADO'
+    | 'DESTAQUE'
+    | 'RECORDE'
+    | 'BASE';
+  /** Chave estável para deduplicar e atualizar o mesmo evento quando muda de estado */
+  eventKey?: string;
   playerId?: string;
   clubId?: string;
   fromClubId?: string;
@@ -161,6 +173,105 @@ export interface NewsItem {
 }
 
 export type PlayerInjurySeverity = 'LEVE' | 'MODERADA' | 'GRAVE';
+
+export type TrainingFocus = 'FISICO' | 'TECNICO' | 'TATICO' | 'DESCANSO';
+
+export interface PlayerAttributeProgress {
+  ataque: number;
+  defesa: number;
+  passe: number;
+  fisico: number;
+  goleiro: number;
+}
+
+export interface PlayerLoanInfo {
+  clubeOrigemId: string;
+  clubeDestinoId: string;
+  ateTemporada: number;
+  salarioPercentualClubeDestino: number; // 0..100
+  iniciadoEm: string; // ISO YYYY-MM-DD
+  taxaEmprestimoBRL?: number;
+  opcaoCompraBRL?: number | null;
+}
+
+export interface TransferObligation {
+  id: string;
+  tipo: 'PARCELA' | 'BONUS_META';
+  playerId: string;
+  playerNome: string;
+  otherClubId: string;
+  otherClubNome: string;
+  valorRestanteBRL: number;
+  parcelaMensalBRL?: number;
+  parcelasRestantes?: number;
+  metaDescricao?: string;
+  metaJogosAlvo?: number;
+  metaParticipacoesAlvo?: number;
+  ultimoMesCobrado?: string;
+  criadoEm: string;
+}
+
+export interface MarketTransferRecord {
+  id: string;
+  data: string;
+  tipo: 'COMPRA' | 'EMPRESTIMO' | 'LIVRE' | 'OPCAO_COMPRA' | 'FIM_CONTRATO';
+  playerId: string;
+  playerNome: string;
+  posicao: PlayerPosition;
+  overall: number;
+  idade: number;
+  fromClubId: string | null;
+  fromClubNome: string;
+  toClubId: string | null;
+  toClubNome: string;
+  valorBRL: number;
+  detalhe?: string;
+  envolveUsuario?: boolean;
+}
+
+export interface WeeklyTrainingEvolutionEntry {
+  playerId: string;
+  playerNome: string;
+  posicao: PlayerPosition;
+  idade: number;
+  deltaOvr: number;
+  newOverall: number;
+  atributosAlterados: string[];
+  direcao: 'SUBIU' | 'CAIU';
+}
+
+export interface WeeklyTrainingReport {
+  semanaData: string; // ISO YYYY-MM-DD
+  foco: TrainingFocus;
+  energiaMediaDelta: number;
+  moralMediaDelta: number;
+  evolucoes: WeeklyTrainingEvolutionEntry[];
+}
+
+export interface ClubTrainingState {
+  focoSemanal: TrainingFocus;
+  ultimaSemanaProcessada?: string; // ISO YYYY-MM-DD
+  historicoRecente?: WeeklyTrainingReport[];
+}
+
+export interface YouthProspect {
+  id: string;
+  clubId: string;
+  nome: string;
+  idade: number;
+  nacionalidade: string;
+  pePreferido: 'Direito' | 'Esquerdo' | 'Ambidestro';
+  posicao: PlayerPosition;
+  posicoesSecundarias: PlayerPosition[];
+  atributos: PlayerAttributes;
+  overall: number;
+  potencialEstimadoMin: number;
+  potencialEstimadoMax: number;
+  potencialOculto: number;
+  anoFornada: number;
+  destaque: string;
+  progressoBase?: number;
+}
 
 export interface Player {
   id: string;
@@ -177,9 +288,19 @@ export interface Player {
   atributos: PlayerAttributes;
   overall: number;
   potencial: number;
+  /** Teto oculto real de evolução (pode superar ou ficar abaixo da estimativa inicial) */
+  potencialOculto?: number;
+  /** Acumulador interno (-100..+100) para evolução/declínio gradual por treino e jogos */
+  progressoAtributos?: PlayerAttributeProgress;
+  /** Variação líquida de OVR nesta temporada (ex.: +2, -1) */
+  evolucaoTemporada?: number;
+  /** Metadados quando o atleta está cedido por empréstimo para ganhar minutos */
+  emprestimo?: PlayerLoanInfo | null;
   valorMercado: number; // em R$
   salarioMensal: number; // em R$
   contratoAteAno: number;
+  /** Multa rescisória contratual (em R$). Quando ausente, calculada de forma determinística pelo motor. */
+  clausulaRescisaoBRL?: number;
   listadoTransferencia: boolean;
   lesionadoRodadas: number;
   lesaoGravidade?: PlayerInjurySeverity;
@@ -277,7 +398,10 @@ export type MatchEventType =
   | 'SUBSTITUICAO'
   | 'LESAO'
   | 'DEFESA_DIFICIL'
-  | 'PENALTI_DISPUTA';
+  | 'PENALTI_DISPUTA'
+  | 'LANCE'
+  | 'TATICA'
+  | 'MARCO';
 
 export interface MatchEvent {
   id: string;
@@ -302,6 +426,8 @@ export interface MatchStats {
   finalizacoesAway: number;
   chutesNoAlvoHome: number;
   chutesNoAlvoAway: number;
+  xgHome?: number;
+  xgAway?: number;
   faltasHome: number;
   faltasAway: number;
   escanteiosHome: number;
@@ -447,6 +573,11 @@ export interface CareerSave {
   ofertasPatrocinio?: SponsorOffer[];
   pedidosTransferencia?: PlayerTransferRequest[];
   financasEstado?: ClubFinancialState;
+  treino?: ClubTrainingState;
+  baseJogadores?: YouthProspect[];
+  ultimoAnoFornadaBase?: number;
+  obrigacoesTransferencia?: TransferObligation[];
+  movimentacoesMercado?: MarketTransferRecord[];
 }
 
 /**

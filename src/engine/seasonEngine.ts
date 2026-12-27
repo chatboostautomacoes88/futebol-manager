@@ -3,6 +3,8 @@ import {
   Club,
   Division,
   Fixture,
+  MarketTransferRecord,
+  NewsItem,
   Player,
   PlayerAttributes,
   PlayerPosition,
@@ -14,6 +16,7 @@ import { buildSeasonState, SeasonQualificationContext } from './fixtureGenerator
 import { buildAllClubsMap, resolveClubWithSquad } from './clubResolver';
 import { advanceAllTournaments } from './tournamentEngine';
 import {
+  FREE_AGENT_CLUB_ID,
   MAX_BENCH_SIZE,
   autoReplaceUnavailableStarters,
   calculateMarketValue,
@@ -50,6 +53,14 @@ import {
   generateInjuryDetails,
   serveCompetitionSuspension,
 } from './playerCondition';
+import {
+  applySeasonEndPlayerDevelopment,
+  ensureCareerDevelopmentState,
+  getEffectiveHiddenPotential,
+  processSeasonEndLoansAndYouthIntake,
+  processWeeklyDevelopmentTick,
+} from './developmentEngine';
+import { upsertNewsItems } from './newsFeed';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(v)));
@@ -109,7 +120,8 @@ function simulateBackgroundFixtures(
         dataAtual: effectiveNewDate,
       },
     });
-    return processMarketInterestTick(afterT, afterT.temporada.dataAtual);
+    const afterMarket = processMarketInterestTick(afterT, afterT.temporada.dataAtual);
+    return processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
   }
 
   const orderedToSim = [...fixturesToSim].sort(
@@ -339,6 +351,7 @@ function simulateBackgroundFixtures(
         amarelos: delta.amarelos,
         vermelhos: delta.vermelhos,
         rating: delta.rating,
+        minutes: delta.minutes,
       },
       legacyCompStatsIndex?.get(p.id)
     );
@@ -445,7 +458,11 @@ function simulateBackgroundFixtures(
       classificacoes: updatedStandings,
     },
   });
-  return processMarketInterestTick(afterTournaments, afterTournaments.temporada.dataAtual);
+  const afterMarket = processMarketInterestTick(
+    afterTournaments,
+    afterTournaments.temporada.dataAtual
+  );
+  return processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
 }
 
 export interface AdvanceDateResult {
@@ -611,7 +628,7 @@ export function advanceDateOrRound(
           ? earlierUserMatch.data
           : working.temporada.dataAtual;
       const restDays = diffDaysISO(working.temporada.dataAtual, nextDate);
-      const restedCareer: CareerSave = processMarketInterestTick(
+      const restedAfterMarket: CareerSave = processMarketInterestTick(
         {
           ...working,
           jogadores: recoverPlayersForRestDays(working.jogadores, restDays),
@@ -622,6 +639,7 @@ export function advanceDateOrRound(
         },
         nextDate
       );
+      const restedCareer = processWeeklyDevelopmentTick(restedAfterMarket, nextDate);
       return {
         career: restedCareer,
         simulatedBackgroundMatches: totalBg,
@@ -645,6 +663,7 @@ export function advanceDateOrRound(
     },
     finalDate
   );
+  working = processWeeklyDevelopmentTick(working, finalDate);
 
   return {
     career: working,
@@ -681,8 +700,10 @@ export interface SeasonSummaryData {
   userOutcomeLabel: string;
   prizeMoney: number;
   retiringUserPlayers: Player[];
+  expiringUserPlayers: Player[];
   evolvingUserPlayersCount: number;
   decliningUserPlayersCount: number;
+  returningLoansCount: number;
 }
 
 function calculateSeasonPrize(divisao: Division, posicao: number): number {
@@ -754,9 +775,22 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
 
   const userPlayers = career.jogadores.filter((p) => p.clubId === userClub.id);
   const retiringUserPlayers = userPlayers.filter((p) => p.idade + 1 >= 38);
-  const evolvingUserPlayersCount = userPlayers.filter((p) => p.idade + 1 <= 23).length;
+  const expiringUserPlayers = userPlayers.filter(
+    (p) => p.contratoAteAno <= career.temporada.ano && p.idade + 1 < 38 && !p.emprestimo
+  );
+  const evolvingUserPlayersCount = userPlayers.filter(
+    (p) =>
+      (p.idade + 1 <= 25 && getEffectiveHiddenPotential(p) > p.overall) ||
+      (p.evolucaoTemporada ?? 0) > 0
+  ).length;
   const decliningUserPlayersCount = userPlayers.filter(
-    (p) => p.idade + 1 >= 32 && p.idade + 1 < 38
+    (p) =>
+      ((p.idade + 1 >= 32 || (p.evolucaoTemporada ?? 0) < 0) && p.idade + 1 < 38)
+  ).length;
+  const returningLoansCount = career.jogadores.filter(
+    (p) =>
+      p.emprestimo?.clubeOrigemId === userClub.id &&
+      p.emprestimo.ateTemporada <= career.temporada.ano
   ).length;
 
   const allClubsMap = buildAllClubsMap(career.clubes);
@@ -794,8 +828,10 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
     userOutcomeLabel,
     prizeMoney: calculateSeasonPrize(userDivision, userStanding.posicao),
     retiringUserPlayers,
+    expiringUserPlayers,
     evolvingUserPlayersCount,
     decliningUserPlayersCount,
+    returningLoansCount,
   };
 }
 
@@ -863,9 +899,12 @@ export interface SeasonRolloverReport {
   nextYear: number;
   retiredCount: number;
   userRetiredNames: string[];
+  expiredUserContractNames: string[];
   evolvedCount: number;
   declinedCount: number;
   academyPromotedCount: number;
+  returnedLoansCount: number;
+  newYouthIntakeCount: number;
 }
 
 /**
@@ -941,14 +980,111 @@ export function executeSeasonRollover(
 
   const clubMap = new Map(clubsWithNewDivisions.map((c) => [c.id, c]));
 
-  // 2. Envelhecimento (+1), evolução jovens (<=23), declínio veteranos (>=32) e aposentadoria (>=38)
+  // 1b. Garante estado de treino/base e avalia opções de compra exercidas por clubes da IA antes de devolver empréstimos
+  const devCareer = ensureCareerDevelopmentState(settledCareer);
+  const rolloverUserClubBeforeXI =
+    clubMap.get(devCareer.clubIdUsuario) ?? clubsWithNewDivisions[0];
+  const rolloverMarketRecords: MarketTransferRecord[] = [];
+  const rolloverExtraNews: NewsItem[] = [];
+  const loanOptionExtraTransactions: Array<{
+    id: string;
+    data: string;
+    descricao: string;
+    categoria: 'TRANSFERENCIA';
+    valor: number;
+  }> = [];
+
+  const playersAfterAiBuyOptions = devCareer.jogadores.map((p) => {
+    if (
+      p.emprestimo &&
+      p.emprestimo.ateTemporada <= previousYear &&
+      p.emprestimo.opcaoCompraBRL &&
+      p.emprestimo.opcaoCompraBRL > 0 &&
+      p.emprestimo.clubeDestinoId !== devCareer.clubIdUsuario
+    ) {
+      const destClub = clubMap.get(p.emprestimo.clubeDestinoId);
+      const originClub = clubMap.get(p.emprestimo.clubeOrigemId);
+      const optionFee = p.emprestimo.opcaoCompraBRL;
+      const performedWell =
+        (p.estatisticas.jogos >= 10 && p.estatisticas.notaMedia >= 6.6) || p.overall >= 72;
+
+      if (destClub && originClub && performedWell && destClub.orcamentoAtual >= optionFee * 1.1) {
+        destClub.orcamentoAtual -= optionFee;
+        originClub.orcamentoAtual += optionFee;
+        const involvesUser = originClub.id === devCareer.clubIdUsuario;
+
+        rolloverMarketRecords.push({
+          id: `mkt-opt-${nextYear}-${p.id.slice(-5)}`,
+          data: `${nextYear}-01-05`,
+          tipo: 'OPCAO_COMPRA',
+          playerId: p.id,
+          playerNome: p.nome,
+          posicao: p.posicao,
+          overall: p.overall,
+          idade: p.idade,
+          fromClubId: originClub.id,
+          fromClubNome: originClub.nome,
+          toClubId: destClub.id,
+          toClubNome: destClub.nome,
+          valorBRL: optionFee,
+          detalhe: 'Opção de compra exercida',
+          envolveUsuario: involvesUser,
+        });
+
+        if (involvesUser) {
+          loanOptionExtraTransactions.push({
+            id: `tx-loan-opt-${nextYear}-${p.id.slice(-5)}`,
+            data: `${nextYear}-01-14`,
+            descricao: `Opção de compra exercida — ${p.nome} (${destClub.nome})`,
+            categoria: 'TRANSFERENCIA',
+            valor: optionFee,
+          });
+          rolloverExtraNews.push({
+            id: `news-loan-opt-${nextYear}-${p.id}`,
+            eventKey: `loan-option:${p.id}:${nextYear}`,
+            data: `${nextYear}-01-14`,
+            tipo: 'VENDA',
+            titulo: `${destClub.nome} exerce opção de compra por ${p.nome}`,
+            resumo: `Após boa temporada emprestado, ${destClub.nome} comprou ${p.nome} em definitivo e creditou R$ ${(
+              optionFee / 1_000_000
+            ).toFixed(1)}M no caixa do ${originClub.nome}.`,
+            playerId: p.id,
+            clubId: destClub.id,
+            fromClubId: originClub.id,
+            valor: optionFee,
+          });
+        }
+
+        return {
+          ...p,
+          clubId: destClub.id,
+          emprestimo: null,
+          listadoTransferencia: false,
+          contratoAteAno: nextYear + 3,
+        };
+      }
+    }
+    return p;
+  });
+
+  const loanAndYouth = processSeasonEndLoansAndYouthIntake({
+    players: playersAfterAiBuyOptions,
+    baseJogadores: devCareer.baseJogadores ?? [],
+    userClub: rolloverUserClubBeforeXI,
+    previousYear,
+    nextYear,
+    nextSeasonStartDate: `${nextYear}-01-14`,
+  });
+
+  // 2. Envelhecimento (+1), consolidação de evolução/declínio, expiração real de contratos e aposentadoria (>=38)
   let retiredCount = 0;
   let evolvedCount = 0;
   let declinedCount = 0;
   const userRetiredNames: string[] = [];
+  const expiredUserContractNames: string[] = [];
   const survivingPlayers: Player[] = [];
 
-  for (const player of career.jogadores) {
+  for (const player of loanAndYouth.players) {
     const newAge = player.idade + 1;
 
     // Aposenta jogadores com 38 anos ou mais
@@ -962,78 +1098,95 @@ export function executeSeasonRollover(
 
     const club = clubMap.get(player.clubId);
     const clubRep = club?.reputacao ?? 70;
-    const nextAttr: PlayerAttributes = {
-      ...player.atributos,
-      energia: clamp(96 + Math.floor(Math.random() * 5), 95, 100),
-      moral: clamp(Math.round(player.atributos.moral * 0.5 + 78 * 0.5), 62, 92),
-    };
+    const dev = applySeasonEndPlayerDevelopment(player, newAge);
+    if (dev.evolved) evolvedCount++;
+    if (dev.declined) declinedCount++;
 
-    if (newAge <= 23) {
-      // Evolução de jovens (<= 23 anos)
-      const room = Math.max(0, player.potencial - player.overall);
-      const gainBase = room >= 8 ? 3 : room >= 4 ? 2 : 1;
-      const gainSecondary = room >= 6 ? 2 : 1;
-
-      if (player.posicao === 'GOL') {
-        nextAttr.goleiro = clamp(nextAttr.goleiro + gainBase, 40, 96);
-        nextAttr.defesa = clamp(nextAttr.defesa + gainSecondary, 30, 92);
-        nextAttr.fisico = clamp(nextAttr.fisico + gainSecondary, 40, 92);
-      } else if (player.posicao === 'ZAG') {
-        nextAttr.defesa = clamp(nextAttr.defesa + gainBase, 40, 96);
-        nextAttr.fisico = clamp(nextAttr.fisico + gainSecondary, 40, 95);
-        nextAttr.passe = clamp(nextAttr.passe + 1, 35, 92);
-      } else if (player.posicao === 'LAT') {
-        nextAttr.defesa = clamp(nextAttr.defesa + gainSecondary, 40, 94);
-        nextAttr.passe = clamp(nextAttr.passe + gainBase, 40, 94);
-        nextAttr.fisico = clamp(nextAttr.fisico + gainSecondary, 45, 95);
-        nextAttr.ataque = clamp(nextAttr.ataque + 1, 35, 90);
-      } else if (player.posicao === 'MEI') {
-        nextAttr.passe = clamp(nextAttr.passe + gainBase, 42, 96);
-        nextAttr.ataque = clamp(nextAttr.ataque + gainSecondary, 38, 94);
-        nextAttr.fisico = clamp(nextAttr.fisico + gainSecondary, 40, 94);
-        nextAttr.defesa = clamp(nextAttr.defesa + 1, 35, 90);
-      } else {
-        // ATA
-        nextAttr.ataque = clamp(nextAttr.ataque + gainBase, 42, 96);
-        nextAttr.fisico = clamp(nextAttr.fisico + gainSecondary, 40, 95);
-        nextAttr.passe = clamp(nextAttr.passe + gainSecondary, 38, 92);
-      }
-      evolvedCount++;
-    } else if (newAge >= 32) {
-      // Declínio de veteranos (>= 32 anos)
-      const physDrop = newAge >= 35 ? 3 : 2;
-      const skillDrop = newAge >= 35 ? 2 : 1;
-
-      nextAttr.fisico = clamp(nextAttr.fisico - physDrop, 32, 95);
-      if (player.posicao === 'GOL') {
-        nextAttr.goleiro = clamp(nextAttr.goleiro - (newAge >= 35 ? 2 : 1), 40, 96);
-      } else {
-        nextAttr.ataque = clamp(nextAttr.ataque - skillDrop, 20, 95);
-        nextAttr.defesa = clamp(nextAttr.defesa - skillDrop, 20, 95);
-        nextAttr.passe = clamp(nextAttr.passe - (newAge >= 35 ? 1 : 0), 25, 95);
-      }
-      declinedCount++;
-    }
-
-    const nextOverall = calculateOverall(player.posicao, nextAttr);
+    const nextOverall = dev.nextOverall;
     const nextPotential = Math.max(nextOverall, player.potencial);
+
+    let nextClubId = player.clubId;
+    let nextContratoAteAno = player.contratoAteAno;
+    let nextReleaseClause = player.clausulaRescisaoBRL;
+    let nextListed = player.listadoTransferencia;
+
+    // Expiração real de contrato: atletas sem renovação até o fim da temporada saem de graça!
+    if (player.clubId === career.clubIdUsuario && player.contratoAteAno <= previousYear && !player.emprestimo) {
+      nextClubId = FREE_AGENT_CLUB_ID;
+      nextContratoAteAno = nextYear;
+      nextReleaseClause = undefined;
+      nextListed = false;
+      expiredUserContractNames.push(`${player.nome} (${player.posicao}, OVR ${nextOverall})`);
+      rolloverMarketRecords.push({
+        id: `mkt-exp-${nextYear}-${player.id.slice(-5)}`,
+        data: `${nextYear}-01-02`,
+        tipo: 'FIM_CONTRATO',
+        playerId: player.id,
+        playerNome: player.nome,
+        posicao: player.posicao,
+        overall: nextOverall,
+        idade: newAge,
+        fromClubId: career.clubIdUsuario,
+        fromClubNome: club?.nome ?? 'Seu clube',
+        toClubId: null,
+        toClubNome: 'Sem clube (Livre)',
+        valorBRL: 0,
+        detalhe: 'Saiu de graça ao fim do contrato',
+        envolveUsuario: true,
+      });
+    } else if (
+      player.clubId !== career.clubIdUsuario &&
+      player.clubId !== FREE_AGENT_CLUB_ID &&
+      !player.emprestimo &&
+      player.contratoAteAno <= previousYear
+    ) {
+      // Clubes da IA renovam ~76% dos contratos e deixam ~24% saírem livres para oxigenar o mercado
+      const aiReleasesFree = Math.random() < (newAge >= 31 ? 0.34 : 0.18);
+      if (aiReleasesFree) {
+        nextClubId = FREE_AGENT_CLUB_ID;
+        nextContratoAteAno = nextYear;
+        nextReleaseClause = undefined;
+        nextListed = false;
+        if (nextOverall >= 73) {
+          rolloverMarketRecords.push({
+            id: `mkt-ai-exp-${nextYear}-${player.id.slice(-5)}`,
+            data: `${nextYear}-01-02`,
+            tipo: 'FIM_CONTRATO',
+            playerId: player.id,
+            playerNome: player.nome,
+            posicao: player.posicao,
+            overall: nextOverall,
+            idade: newAge,
+            fromClubId: player.clubId,
+            fromClubNome: club?.nome ?? 'Clube',
+            toClubId: null,
+            toClubNome: 'Sem clube (Livre)',
+            valorBRL: 0,
+            detalhe: 'Fim de contrato',
+            envolveUsuario: false,
+          });
+        }
+      } else {
+        nextContratoAteAno = nextYear + (newAge >= 32 ? 1 : 2);
+      }
+    }
 
     survivingPlayers.push({
       ...player,
+      clubId: nextClubId,
       idade: newAge,
-      atributos: nextAttr,
+      atributos: dev.nextAttr,
       overall: nextOverall,
       potencial: nextPotential,
+      potencialOculto: dev.nextHiddenPotential,
+      progressoAtributos: { ataque: 0, defesa: 0, passe: 0, fisico: 0, goleiro: 0 },
+      evolucaoTemporada: 0,
       valorMercado: calculateMarketValue(nextOverall, newAge, nextPotential),
       salarioMensal: calculateMonthlySalary(nextOverall, newAge, clubRep),
-      contratoAteAno:
-        player.clubId === career.clubIdUsuario
-          ? player.contratoAteAno < nextYear
-            ? nextYear
-            : player.contratoAteAno
-          : player.contratoAteAno <= nextYear
-            ? nextYear + 2
-            : player.contratoAteAno,
+      contratoAteAno: nextContratoAteAno,
+      clausulaRescisaoBRL: nextReleaseClause,
+      listadoTransferencia: nextListed,
+      pediuTransferencia: nextClubId === FREE_AGENT_CLUB_ID ? false : player.pediuTransferencia,
       lesionadoRodadas: 0,
       lesaoGravidade: undefined,
       lesaoDescricao: undefined,
@@ -1042,6 +1195,7 @@ export function executeSeasonRollover(
       suspensoPorCompeticao: undefined,
       estatisticas: {
         jogos: 0,
+        minutos: 0,
         gols: 0,
         assistencias: 0,
         cartoesAmarelos: 0,
@@ -1050,6 +1204,18 @@ export function executeSeasonRollover(
         amarelosAcumulados: 0,
         porCompeticao: {},
       },
+    });
+  }
+
+  if (expiredUserContractNames.length > 0) {
+    rolloverExtraNews.push({
+      id: `news-expired-contracts-${nextYear}`,
+      eventKey: `expired-contracts:${nextYear}`,
+      data: `${nextYear}-01-14`,
+      tipo: 'CLUBE',
+      titulo: `Fim de contrato: ${expiredUserContractNames.length} atleta(s) deixaram o ${rolloverUserClubBeforeXI.nome} de graça`,
+      resumo: `Sem acordo de renovação ao fim de ${previousYear}, ficaram livres no mercado: ${expiredUserContractNames.join(', ')}.`,
+      clubId: rolloverUserClubBeforeXI.id,
     });
   }
 
@@ -1206,6 +1372,7 @@ export function executeSeasonRollover(
           },
         ]
       : []),
+    ...loanOptionExtraTransactions,
   ];
 
   const rolloverUserClub = finalClubs.find((c) => c.id === settledCareer.clubIdUsuario);
@@ -1215,12 +1382,29 @@ export function executeSeasonRollover(
     nextSeasonState.dataAtual
   );
 
+  const youthRolloverNews = [...loanAndYouth.news, ...rolloverExtraNews].map((n) => ({
+    ...n,
+    data: nextSeasonState.dataAtual,
+  }));
+
   const nextCareer: CareerSave = {
-    ...settledCareer,
+    ...devCareer,
     atualizadoEm: new Date().toISOString(),
     clubes: finalClubs,
     jogadores: survivingPlayers,
     temporada: nextSeasonState,
+    treino: {
+      focoSemanal: devCareer.treino?.focoSemanal ?? 'TECNICO',
+      ultimaSemanaProcessada: nextSeasonState.dataAtual,
+      historicoRecente: devCareer.treino?.historicoRecente ?? [],
+    },
+    baseJogadores: loanAndYouth.baseJogadores,
+    ultimoAnoFornadaBase: nextYear,
+    movimentacoesMercado: [
+      ...rolloverMarketRecords,
+      ...(devCareer.movimentacoesMercado ?? []),
+    ].slice(0, 120),
+    noticias: upsertNewsItems(devCareer.noticias, youthRolloverNews, 60),
     patrocinioAtivo:
       activeSponsor && sponsorBonusEarned > 0
         ? {
@@ -1240,9 +1424,12 @@ export function executeSeasonRollover(
       nextYear,
       retiredCount,
       userRetiredNames,
+      expiredUserContractNames,
       evolvedCount,
       declinedCount,
       academyPromotedCount,
+      returnedLoansCount: loanAndYouth.returnedLoanNames.length,
+      newYouthIntakeCount: loanAndYouth.newIntakeCount,
     },
   };
 }

@@ -31,8 +31,10 @@ import {
 import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/imageResolver';
 import { buildAllClubsMap } from '../../engine/clubResolver';
 import { syncClubFinancialHealth } from '../../engine/financeEngine';
+import { deduplicateNewsFeed } from '../../engine/newsFeed';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge } from '../CompetitionBadge';
+import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { PlayerAvatar } from '../PlayerAvatar';
 
 interface OverviewViewProps {
@@ -70,6 +72,7 @@ export function OverviewView({
   const [photoDraft, setPhotoDraft] = useState('');
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [savingPhoto, setSavingPhoto] = useState(false);
+  const [newsFilter, setNewsFilter] = useState<'ALL' | 'PITCH' | 'MARKET'>('ALL');
 
   const previewLogoUrl = useDebouncedImagePreview(logoDraft);
   const previewPhotoUrl = useDebouncedImagePreview(photoDraft);
@@ -79,7 +82,21 @@ export function OverviewView({
     () => new Map(career.jogadores.map((p) => [p.id, p])),
     [career.jogadores]
   );
-  const recentNews = useMemo(() => (career.noticias ?? []).slice(0, 5), [career.noticias]);
+  const deduplicatedNews = useMemo(
+    () => deduplicateNewsFeed(career.noticias, 50),
+    [career.noticias]
+  );
+  const recentNews = useMemo(() => {
+    const pitchTypes = new Set(['RESULTADO', 'DESTAQUE', 'RECORDE', 'BASE', 'LESAO', 'SUSPENSAO']);
+    const marketTypes = new Set(['CONTRATACAO', 'VENDA', 'PROPOSTA', 'RENOVACAO', 'INSATISFACAO', 'PATROCINIO', 'FINANCEIRO']);
+    const filtered =
+      newsFilter === 'PITCH'
+        ? deduplicatedNews.filter((n) => pitchTypes.has(n.tipo))
+        : newsFilter === 'MARKET'
+          ? deduplicatedNews.filter((n) => marketTypes.has(n.tipo))
+          : deduplicatedNews;
+    return filtered.slice(0, 8);
+  }, [deduplicatedNews, newsFilter]);
 
   const activeSponsor = career.patrocinioAtivo ?? null;
   const sponsorExpired = !activeSponsor || career.temporada.ano > activeSponsor.anoFim;
@@ -170,6 +187,7 @@ export function OverviewView({
                   setLogoModalOpen(true);
                 }}
                 title="Clique para editar URL do escudo do clube"
+                aria-label="Editar URL do escudo do clube"
                 className="relative group shrink-0 cursor-pointer"
               >
                 <ClubBadge club={userClub} size="lg" />
@@ -193,7 +211,7 @@ export function OverviewView({
                 </span>
                 <span className="text-slate-600" aria-hidden="true">·</span>
                 <span className="whitespace-nowrap font-mono tabular-nums">
-                  Rep {userClub.reputacao}
+                  Reputação {userClub.reputacao}/100
                 </span>
                 {isAdmin && isCustomSquad && (
                   <>
@@ -613,9 +631,15 @@ export function OverviewView({
                   <tr className="border-b border-slate-800/80 text-[11px] sm:text-xs text-slate-400">
                     <th className="py-2.5 pl-4 sm:pl-5 pr-1.5 font-medium">#</th>
                     <th className="py-2.5 px-2 font-medium">Jogador</th>
-                    <th className="py-2.5 px-2 font-medium">Pos</th>
-                    <th className="py-2.5 px-2 font-medium text-right">Id</th>
-                    <th className="py-2.5 px-2 font-medium text-right">OVR</th>
+                    <th className="py-2.5 px-2 font-medium">
+                      <GlossaryTerm term="Pos" />
+                    </th>
+                    <th className="py-2.5 px-2 font-medium text-right">
+                      <GlossaryTerm term="Id" />
+                    </th>
+                    <th className="py-2.5 px-2 font-medium text-right">
+                      <GlossaryTerm term="OVR" />
+                    </th>
                     <th className="py-2.5 pl-2 pr-4 sm:pr-5 font-medium text-right">Valor</th>
                   </tr>
                 </thead>
@@ -674,6 +698,13 @@ export function OverviewView({
                 </tbody>
               </table>
             </div>
+            <AcronymLegend
+              items={[
+                { term: 'Pos', meaning: 'Posição' },
+                { term: 'Id', meaning: 'Idade' },
+                { term: 'OVR', meaning: 'Overall (nota geral)' },
+              ]}
+            />
           </section>
         </div>
 
@@ -702,9 +733,15 @@ export function OverviewView({
                   <tr className="border-b border-slate-800/80 text-slate-400">
                     <th className="py-2.5 pl-4 pr-2 font-medium w-8">#</th>
                     <th className="py-2.5 px-2 font-medium">Clube</th>
-                    <th className="py-2.5 px-2 font-medium text-right">J</th>
-                    <th className="py-2.5 px-2 font-medium text-right">SG</th>
-                    <th className="py-2.5 pl-2 pr-4 font-medium text-right">PTS</th>
+                    <th className="py-2.5 px-2 font-medium text-right">
+                      <GlossaryTerm term="J" />
+                    </th>
+                    <th className="py-2.5 px-2 font-medium text-right">
+                      <GlossaryTerm term="SG" />
+                    </th>
+                    <th className="py-2.5 pl-2 pr-4 font-medium text-right">
+                      <GlossaryTerm term="PTS" />
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/50">
@@ -747,6 +784,13 @@ export function OverviewView({
                 </tbody>
               </table>
             </div>
+            <AcronymLegend
+              items={[
+                { term: 'J', meaning: 'Jogos' },
+                { term: 'SG', meaning: 'Saldo de Gols' },
+                { term: 'PTS', meaning: 'Pontos' },
+              ]}
+            />
           </section>
 
           {/* Squad Distribution & Financials Summary */}
@@ -761,7 +805,9 @@ export function OverviewView({
             <div className="grid grid-cols-5 gap-2 text-center pt-1">
               {(['GOL', 'ZAG', 'LAT', 'MEI', 'ATA'] as const).map((pos) => (
                 <div key={pos} className="bg-[#0B0F17] border border-slate-800/80 rounded-xl py-2.5 px-1">
-                  <div className={`font-mono text-[11px] sm:text-xs font-semibold ${getPositionTextColor(pos)}`}>{pos}</div>
+                  <div className={`font-mono text-[11px] sm:text-xs font-semibold ${getPositionTextColor(pos)}`}>
+                    <GlossaryTerm term={pos} />
+                  </div>
                   <div className="font-mono text-base sm:text-lg font-bold text-slate-100 mt-0.5 tabular-nums">
                     {summary.contagemPorPosicao[pos]}
                   </div>
@@ -791,74 +837,100 @@ export function OverviewView({
             </div>
           </section>
 
-          {/* Boletim de Notícias & Contratações */}
+          {/* Boletim de Notícias & Clube */}
           <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
               <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2 whitespace-nowrap">
                 <Newspaper className="w-4 h-4 text-emerald-400 shrink-0" />
-                Notícias &amp; Mercado
+                Boletim de Notícias
               </h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('market')}
-                className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Mercado
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'ALL', label: 'Todas' },
+                    { id: 'PITCH', label: 'Campo' },
+                    { id: 'MARKET', label: 'Mercado' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setNewsFilter(tab.id)}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      newsFilter === tab.id
+                        ? 'bg-slate-800 text-slate-100'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
             {recentNews.length === 0 ? (
               <div className="p-5 text-xs text-slate-400 leading-relaxed">
-                Nenhuma contratação oficializada ainda. Acesse o Mercado para negociar reforços ou jogadores livres e acompanhar o boletim oficial aqui.
+                {newsFilter === 'ALL'
+                  ? 'Nenhuma notícia registrada ainda. Dispute rodadas ou negocie no Mercado para acompanhar resultados, destaques, base, departamento médico e transferências.'
+                  : 'Nenhuma notícia nesta categoria até o momento.'}
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/60">
+              <div className="divide-y divide-slate-800/60 max-h-[540px] overflow-y-auto">
                 {recentNews.map((item) => {
                   const newsPlayer = item.playerId ? playerMap.get(item.playerId) : undefined;
                   const newsClub = item.clubId ? clubMap.get(item.clubId) : userClub;
+                  const badgeColor =
+                    item.tipo === 'CONTRATACAO' || item.tipo === 'PATROCINIO' || item.tipo === 'BASE'
+                      ? 'text-emerald-400'
+                      : item.tipo === 'PROPOSTA' ||
+                          item.tipo === 'VENDA' ||
+                          item.tipo === 'SUSPENSAO' ||
+                          item.tipo === 'RECORDE'
+                        ? 'text-amber-400'
+                        : item.tipo === 'INSATISFACAO' ||
+                            item.tipo === 'LESAO' ||
+                            item.tipo === 'FINANCEIRO'
+                          ? 'text-rose-400'
+                          : 'text-sky-400';
+                  const badgeLabel =
+                    item.tipo === 'CONTRATACAO'
+                      ? 'Contratação Oficial'
+                      : item.tipo === 'PROPOSTA'
+                        ? 'Proposta Recebida'
+                        : item.tipo === 'VENDA'
+                          ? 'Venda Concluída'
+                          : item.tipo === 'PATROCINIO'
+                            ? 'Patrocínio Master'
+                            : item.tipo === 'RENOVACAO'
+                              ? 'Renovação Oficial'
+                              : item.tipo === 'LESAO'
+                                ? 'Departamento Médico'
+                                : item.tipo === 'SUSPENSAO'
+                                  ? 'Suspensão'
+                                  : item.tipo === 'FINANCEIRO'
+                                    ? 'Alerta Financeiro'
+                                    : item.tipo === 'INSATISFACAO'
+                                      ? 'Alerta no Elenco'
+                                      : item.tipo === 'RESULTADO'
+                                        ? 'Resultado da Rodada'
+                                        : item.tipo === 'DESTAQUE'
+                                          ? 'Destaque em Campo'
+                                          : item.tipo === 'RECORDE'
+                                            ? 'Marca & Recorde'
+                                            : item.tipo === 'BASE'
+                                              ? 'Categorias de Base'
+                                              : 'Clube';
+
                   return (
                     <div key={item.id} className="p-4 flex items-start gap-3">
                       {newsPlayer ? (
                         <PlayerAvatar player={newsPlayer} club={newsClub} size="sm" />
                       ) : (
-                        <ClubBadge club={userClub} size="sm" />
+                        <ClubBadge club={newsClub ?? userClub} size="sm" />
                       )}
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-2 text-[10px]">
-                          <span
-                            className={`font-mono font-bold uppercase ${
-                              item.tipo === 'CONTRATACAO' || item.tipo === 'PATROCINIO'
-                                ? 'text-emerald-400'
-                                : item.tipo === 'PROPOSTA' ||
-                                    item.tipo === 'VENDA' ||
-                                    item.tipo === 'SUSPENSAO'
-                                  ? 'text-amber-400'
-                                  : item.tipo === 'INSATISFACAO' ||
-                                      item.tipo === 'LESAO' ||
-                                      item.tipo === 'FINANCEIRO'
-                                    ? 'text-rose-400'
-                                    : 'text-sky-400'
-                            }`}
-                          >
-                            {item.tipo === 'CONTRATACAO'
-                              ? 'Contratação Oficial'
-                              : item.tipo === 'PROPOSTA'
-                                ? 'Proposta Recebida'
-                                : item.tipo === 'VENDA'
-                                  ? 'Venda Concluída'
-                                  : item.tipo === 'PATROCINIO'
-                                    ? 'Patrocínio Master'
-                                    : item.tipo === 'RENOVACAO'
-                                      ? 'Renovação Oficial'
-                                      : item.tipo === 'LESAO'
-                                        ? 'Departamento Médico'
-                                        : item.tipo === 'SUSPENSAO'
-                                          ? 'Suspensão'
-                                          : item.tipo === 'FINANCEIRO'
-                                            ? 'Alerta Financeiro'
-                                            : item.tipo === 'INSATISFACAO'
-                                              ? 'Alerta no Elenco'
-                                              : 'Clube'}
+                          <span className={`font-mono font-bold uppercase ${badgeColor}`}>
+                            {badgeLabel}
                           </span>
                           <span className="font-mono text-slate-500">
                             {formatDateShortBR(item.data)}
@@ -889,6 +961,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => setLogoModalOpen(false)}
+                aria-label="Fechar edição de escudo"
                 className="p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -971,6 +1044,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => setPhotoModalPlayer(null)}
+                aria-label="Fechar edição de foto"
                 className="p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />

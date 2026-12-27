@@ -159,18 +159,21 @@ export function CompetitionBadge({
   showName = false,
 }: CompetitionBadgeProps) {
   const { sigla, accent } = getCompetitionVisual(competition);
+  const fullName = competition?.nome ?? competition?.nomeCurto ?? sigla;
 
   return (
-    <span className="inline-flex items-center gap-1.5 shrink-0">
+    <span className="inline-flex items-center gap-1.5 shrink-0" title={fullName}>
       <CompetitionTrophyIcon competition={competition} size={size} />
-      <span
-        className={`font-mono font-bold tracking-wide whitespace-nowrap ${
+      <abbr
+        title={fullName}
+        aria-label={`${sigla}: ${fullName}`}
+        className={`font-mono font-bold tracking-wide whitespace-nowrap no-underline cursor-help border-b border-dotted border-current/40 ${
           size === 'xs' ? 'text-[10px]' : size === 'md' ? 'text-xs' : 'text-[11px]'
         }`}
         style={{ color: accent }}
       >
         {sigla}
-      </span>
+      </abbr>
       {showName && competition && (
         <span className="text-xs text-slate-300 font-medium truncate">
           {competition.nomeCurto}

@@ -505,7 +505,7 @@ export function NewGameScreen({
                             {club.nome}
                           </span>
                           <span className="font-mono text-xs font-semibold text-emerald-400 tabular-nums shrink-0">
-                            REP {club.reputacao}
+                            Reputação {club.reputacao}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 truncate">

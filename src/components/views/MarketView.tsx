@@ -1,15 +1,19 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   AlertTriangle,
   Bell,
   CalendarDays,
   Camera,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   FileSignature,
   Handshake,
   Loader2,
+  Repeat2,
   Search,
   Tag,
   UserCheck,
@@ -35,14 +39,18 @@ import {
 } from '../../engine/formatters';
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import {
+  CompletedLoanInPayload,
   CompletedRenewalPayload,
   CompletedTransferPayload,
   getPlayerMarketValueEUR,
+  getPlayerReleaseClauseBRL,
   isFreeAgentPlayer,
 } from '../../engine/transferNegotiation';
 import { getTransferWindowStatus } from '../../engine/transferWindow';
+import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { ClubBadge } from '../ClubBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
+import { ScrollableTabs } from '../ScrollableTabs';
 import { TransferNegotiationModal } from './TransferNegotiationModal';
 import { ContractRenewalModal } from './ContractRenewalModal';
 
@@ -51,12 +59,16 @@ interface MarketViewProps {
   userClub: Club;
   isAdmin?: boolean;
   onCompleteTransfer: (payload: CompletedTransferPayload) => boolean | void;
+  onCompleteLoanIn?: (payload: CompletedLoanInPayload) => boolean | void;
+  onExerciseLoanBuyOption?: (playerId: string) => void;
+  onRecallLoanedPlayer?: (playerId: string) => void;
   onCompleteContractRenewal?: (payload: CompletedRenewalPayload) => boolean | void;
   onRenewalFailedTransferRequest?: (playerId: string, reason: string) => void;
   onRespondTransferRequest?: (requestId: string, action: 'LIST' | 'REJECT') => void;
   onSellPlayer: (playerId: string) => void;
   onAcceptOffer?: (offerId: string) => void;
   onRejectOffer?: (offerId: string) => void;
+  onCounterOffer?: (offerId: string, requestedValueBRL: number) => void;
   onToggleTransferList: (playerId: string) => void;
   onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
 }
@@ -68,16 +80,23 @@ export function MarketView({
   userClub,
   isAdmin = false,
   onCompleteTransfer,
+  onCompleteLoanIn,
+  onExerciseLoanBuyOption,
+  onRecallLoanedPlayer,
   onCompleteContractRenewal,
   onRenewalFailedTransferRequest,
   onRespondTransferRequest,
   onSellPlayer,
   onAcceptOffer,
   onRejectOffer,
+  onCounterOffer,
   onToggleTransferList,
   onUpdatePlayerPhotoUrl,
 }: MarketViewProps) {
-  const [tab, setTab] = useState<'scout' | 'free' | 'own' | 'offers'>('scout');
+  const [tab, setTab] = useState<'scout' | 'free' | 'own' | 'offers' | 'loans' | 'feed'>('scout');
+  const [feedFilter, setFeedFilter] = useState<'ALL' | 'AI' | 'USER' | 'LOAN'>('ALL');
+  const [counterOfferDrafts, setCounterOfferDrafts] = useState<Record<string, number>>({});
+  const [activeCounterOfferId, setActiveCounterOfferId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [posFilter, setPosFilter] = useState<'ALL' | PlayerPosition>('ALL');
   const [divFilter, setDivFilter] = useState<'ALL' | Division>('ALL');
@@ -131,6 +150,33 @@ export function MarketView({
   const playerMap = useMemo(
     () => new Map(career.jogadores.map((p) => [p.id, p])),
     [career.jogadores]
+  );
+
+  const loanedInPlayers = useMemo(
+    () => career.jogadores.filter((p) => p.clubId === userClub.id && p.emprestimo?.clubeDestinoId === userClub.id),
+    [career.jogadores, userClub.id]
+  );
+
+  const loanedOutPlayers = useMemo(
+    () => career.jogadores.filter((p) => p.emprestimo?.clubeOrigemId === userClub.id && p.clubId !== userClub.id),
+    [career.jogadores, userClub.id]
+  );
+
+  const totalLoansCount = loanedInPlayers.length + loanedOutPlayers.length;
+
+  const marketFeed = useMemo(() => {
+    const raw = career.movimentacoesMercado ?? [];
+    return raw.filter((rec) => {
+      if (feedFilter === 'AI') return !rec.envolveUsuario;
+      if (feedFilter === 'USER') return Boolean(rec.envolveUsuario);
+      if (feedFilter === 'LOAN') return rec.tipo === 'EMPRESTIMO' || rec.tipo === 'OPCAO_COMPRA';
+      return true;
+    });
+  }, [career.movimentacoesMercado, feedFilter]);
+
+  const activeObligations = useMemo(
+    () => career.obrigacoesTransferencia ?? [],
+    [career.obrigacoesTransferencia]
   );
 
   const otherClubsPlayersCount = career.jogadores.length - userSquadCount - freeAgentsCount;
@@ -209,75 +255,119 @@ export function MarketView({
     }
   };
 
+  const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null);
+
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
       <section className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded-xl border border-slate-800/80 overflow-x-auto max-w-full">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('scout');
-              setPage(1);
-            }}
-            className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              tab === 'scout' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Clubes ({otherClubsPlayersCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('free');
-              setPage(1);
-            }}
-            className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              tab === 'free'
-                ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Livres ({freeAgentsCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('own');
-              setPage(1);
-            }}
-            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Elenco &amp; Contratos ({userSquadCount})
-            {pendingTransferRequests.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500 text-white font-mono text-[10px] font-bold leading-none">
-                {pendingTransferRequests.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('offers');
-              setPage(1);
-            }}
-            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              tab === 'offers'
-                ? 'bg-amber-500/20 text-amber-300 font-semibold'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Bell className="w-3.5 h-3.5" />
-            Propostas
-            {pendingOffers.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-[10px] font-bold leading-none">
-                {pendingOffers.length}
-              </span>
-            )}
-          </button>
-        </div>
+        <ScrollableTabs
+          fadeBgClass="from-[#0B0F17]"
+          className="bg-[#0B0F17] rounded-xl border border-slate-800/80 p-1 w-full sm:w-auto"
+          ariaLabel="Abas do mercado"
+        >
+          <div className="flex items-center gap-1 min-w-max">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('scout');
+                setPage(1);
+                setExpandedPlayerId(null);
+              }}
+              className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'scout' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Clubes ({otherClubsPlayersCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('free');
+                setPage(1);
+                setExpandedPlayerId(null);
+              }}
+              className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'free'
+                  ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Livres ({freeAgentsCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('own');
+                setPage(1);
+                setExpandedPlayerId(null);
+              }}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Elenco &amp; Contratos ({userSquadCount})
+              {pendingTransferRequests.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500 text-white font-mono text-[10px] font-bold leading-none">
+                  {pendingTransferRequests.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('offers');
+                setPage(1);
+                setExpandedPlayerId(null);
+              }}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'offers'
+                  ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5" />
+              Propostas
+              {pendingOffers.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-[10px] font-bold leading-none">
+                  {pendingOffers.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('loans');
+                setPage(1);
+                setExpandedPlayerId(null);
+              }}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'loans'
+                  ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Repeat2 className="w-3.5 h-3.5" />
+              Empréstimos{totalLoansCount > 0 ? ` (${totalLoansCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('feed');
+                setPage(1);
+                setExpandedPlayerId(null);
+              }}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'feed'
+                  ? 'bg-slate-800 text-slate-100 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              Movimentações ({(career.movimentacoesMercado ?? []).length})
+            </button>
+          </div>
+        </ScrollableTabs>
 
         <div className="flex items-center justify-between sm:justify-end gap-4 text-xs tabular-nums shrink-0">
           <div>
@@ -313,13 +403,13 @@ export function MarketView({
         <div className="flex items-start sm:items-center gap-2.5">
           <CalendarDays
             className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
-              windowStatus.isInternationalOpen ? 'text-emerald-400' : 'text-amber-400'
+              windowStatus.isMarketOpen ? 'text-emerald-400' : 'text-amber-400'
             }`}
           />
           <div>
             <span
               className={`font-semibold ${
-                windowStatus.isInternationalOpen ? 'text-emerald-400' : 'text-amber-300'
+                windowStatus.isMarketOpen ? 'text-emerald-400' : 'text-amber-300'
               }`}
             >
               {windowStatus.activeWindowLabel}
@@ -328,22 +418,38 @@ export function MarketView({
             <span className="text-slate-300">{windowStatus.periodLabel}</span>
             <div className="text-[11px] text-slate-500 mt-0.5">
               {windowStatus.nextWindowLabel}
+              {activeObligations.length > 0 && (
+                <span className="text-slate-400">
+                  {' '}
+                  · {activeObligations.length} compromisso(s) ativo(s) em parcelas/metas
+                </span>
+              )}
             </div>
           </div>
         </div>
-        <div className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-2.5 py-1.5 self-start sm:self-center whitespace-nowrap">
-          Mercado Brasileiro: Aberto (sem limite)
+        <div
+          className={`text-[11px] font-semibold rounded-lg px-2.5 py-1.5 self-start sm:self-center whitespace-nowrap border ${
+            windowStatus.isMarketOpen
+              ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+              : 'text-amber-300 bg-amber-500/10 border-amber-500/25'
+          }`}
+        >
+          {windowStatus.isMarketOpen
+            ? windowStatus.daysUntilClose === 0
+              ? 'Último dia da janela'
+              : `Aberta · fecha em ${windowStatus.daysUntilClose}d`
+            : `Fechada · reabre em ${windowStatus.daysUntilNextOpen}d`}
         </div>
       </section>
 
       {tab === 'offers' ? (
         <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+          <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-slate-100">
               Propostas de Clubes Interessados ({pendingOffers.length})
             </h3>
             <span className="text-xs text-slate-400">
-              Liste jogadores na aba Elenco &amp; Contratos para receber ofertas
+              Clubes da IA sondam destaques, jovens e atletas listados durante a janela
             </span>
           </div>
           {pendingOffers.length === 0 ? (
@@ -352,7 +458,7 @@ export function MarketView({
                 Nenhuma proposta pendente no momento.
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Coloque jogadores do seu elenco à venda na aba &quot;Elenco &amp; Contratos&quot; para receber propostas de clubes interessados automaticamente.
+                Liste jogadores na aba &quot;Elenco &amp; Contratos&quot; ou avance rodadas com a janela aberta para receber propostas de compra e empréstimo.
               </p>
             </div>
           ) : (
@@ -361,58 +467,373 @@ export function MarketView({
                 const player = playerMap.get(offer.playerId);
                 const buyer = clubMap.get(offer.buyerClubId);
                 if (!player || !buyer) return null;
+                const isLoanOffer = offer.tipo === 'EMPRESTIMO';
+                const isCounterOpen = activeCounterOfferId === offer.id;
+                const draftVal =
+                  counterOfferDrafts[offer.id] ??
+                  Math.round((offer.valorBRL * 1.15) / 50_000) * 50_000;
                 return (
                   <div
                     key={offer.id}
-                    className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-800/20"
+                    className="p-4 flex flex-col gap-3 hover:bg-slate-800/20"
                   >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <ClubBadge club={buyer} size="md" />
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-bold text-slate-100">{buyer.nome}</span>
-                          <span className="text-slate-500">·</span>
-                          <span className="text-slate-400">Série {buyer.divisao}</span>
-                          <span className="text-slate-500">·</span>
-                          <span className="font-mono text-amber-300 font-semibold">
-                            {formatCurrencyBRL(offer.valorBRL, true)}
-                          </span>
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <ClubBadge club={buyer} size="md" />
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-bold text-slate-100">{buyer.nome}</span>
+                            <span className="text-slate-500">·</span>
+                            <span className="text-slate-400">Série {buyer.divisao}</span>
+                            <span className="text-slate-500">·</span>
+                            <span
+                              className={`font-semibold ${
+                                isLoanOffer ? 'text-sky-300' : 'text-emerald-300'
+                              }`}
+                            >
+                              {isLoanOffer ? 'Empréstimo' : 'Compra Definitiva'}
+                            </span>
+                            <span className="text-slate-500">·</span>
+                            <span className="font-mono text-amber-300 font-semibold tabular-nums">
+                              {isLoanOffer ? 'Taxa ' : ''}
+                              {formatCurrencyBRL(offer.valorBRL, true)}
+                            </span>
+                            {isLoanOffer && offer.salarioPercentualClubeDestino && (
+                              <span className="text-[11px] font-mono text-sky-300">
+                                ({offer.salarioPercentualClubeDestino}% salário
+                                {offer.opcaoCompraBRL
+                                  ? ` · Opção ${formatCurrencyBRL(offer.opcaoCompraBRL, true)}`
+                                  : ''}
+                                )
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                            <PlayerAvatar player={player} club={userClub} size="xs" />
+                            <span className="font-medium">{player.nome}</span>
+                            <span className={`font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                              {player.posicao}
+                            </span>
+                            <span className="font-mono text-slate-400">OVR {player.overall}</span>
+                            <span className="text-slate-500">
+                              (Mercado: {formatCurrencyBRL(player.valorMercado, true)})
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 leading-relaxed">{offer.mensagem}</p>
+                          <div className="text-[10px] text-slate-500 font-mono">
+                            Recebida em {offer.data.split('-').reverse().join('/')} · Válida até{' '}
+                            {offer.expiraEm.split('-').reverse().join('/')}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-slate-300">
-                          <PlayerAvatar player={player} club={userClub} size="xs" />
-                          <span className="font-medium">{player.nome}</span>
-                          <span className={`font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
-                            {player.posicao}
-                          </span>
-                          <span className="font-mono text-slate-400">OVR {player.overall}</span>
-                          <span className="text-slate-500">
-                            (Mercado: {formatCurrencyBRL(player.valorMercado, true)})
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 leading-relaxed">{offer.mensagem}</p>
-                        <div className="text-[10px] text-slate-500 font-mono">
-                          Recebida em {offer.data.split('-').reverse().join('/')} · Válida até{' '}
-                          {offer.expiraEm.split('-').reverse().join('/')}
-                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onRejectOffer?.(offer.id)}
+                          className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+                        >
+                          Recusar
+                        </button>
+                        {onCounterOffer && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveCounterOfferId(isCounterOpen ? null : offer.id);
+                              setCounterOfferDrafts((prev) => ({
+                                ...prev,
+                                [offer.id]:
+                                  prev[offer.id] ??
+                                  Math.max(100_000, Math.round((offer.valorBRL * 1.15) / 50_000) * 50_000),
+                              }));
+                            }}
+                            className="px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-semibold text-amber-200 transition-colors cursor-pointer"
+                          >
+                            Contrapropor
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onAcceptOffer?.(offer.id)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {isLoanOffer ? 'Aceitar Empréstimo' : 'Aceitar Venda'}
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onRejectOffer?.(offer.id)}
-                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
-                      >
-                        Recusar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onAcceptOffer?.(offer.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        Aceitar Venda
-                      </button>
+                    {isCounterOpen && onCounterOffer && (
+                      <div className="bg-[#0B0F17] border border-amber-500/30 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-slate-300 font-medium">
+                            {isLoanOffer ? 'Pedir taxa de empréstimo (R$):' : 'Pedir valor de venda (R$):'}
+                          </span>
+                          <input
+                            type="number"
+                            min={50_000}
+                            step={100_000}
+                            value={draftVal}
+                            onChange={(e) =>
+                              setCounterOfferDrafts((prev) => ({
+                                ...prev,
+                                [offer.id]: Math.max(50_000, Number(e.target.value) || 50_000),
+                              }))
+                            }
+                            className="w-40 bg-[#121824] border border-slate-700 rounded-md px-2.5 py-1.5 font-mono text-slate-100 tabular-nums focus:outline-none focus:border-amber-400"
+                          />
+                          <span className="font-mono text-amber-300">
+                            {formatCurrencyBRL(draftVal, true)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActiveCounterOfferId(null)}
+                            className="px-2.5 py-1.5 rounded-md bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onCounterOffer(offer.id, draftVal);
+                              setActiveCounterOfferId(null);
+                            }}
+                            className="px-3 py-1.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs cursor-pointer"
+                          >
+                            Enviar Contraproposta
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : tab === 'loans' ? (
+        <div className="space-y-6">
+          {/* Emprestados ao meu clube (Entrada) */}
+          <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Emprestados ao {userClub.nome} ({loanedInPlayers.length})
+              </h3>
+              <span className="text-xs text-slate-400">
+                Negocie empréstimos com opção de compra na aba &quot;Clubes&quot;
+              </span>
+            </div>
+            {loanedInPlayers.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Nenhum atleta emprestado no seu elenco atualmente.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/70">
+                {loanedInPlayers.map((p) => {
+                  const loan = p.emprestimo!;
+                  const originClub = clubMap.get(loan.clubeOrigemId);
+                  const userMonthlyShare = Math.round(
+                    (p.salarioMensal * loan.salarioPercentualClubeDestino) / 100
+                  );
+                  const canExerciseOption =
+                    Boolean(loan.opcaoCompraBRL && loan.opcaoCompraBRL > 0) &&
+                    !isTransferEmbargoActive(userClub.orcamentoAtual) &&
+                    userClub.orcamentoAtual >= (loan.opcaoCompraBRL ?? 0);
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <PlayerAvatar player={p} club={userClub} size="sm" />
+                        <div className="min-w-0 space-y-0.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-100">{p.nome}</span>
+                            <span className={`font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
+                              {p.posicao}
+                            </span>
+                            <span className="font-mono text-slate-300">OVR {p.overall}</span>
+                            <span className="text-slate-500">·</span>
+                            <span className="text-slate-400">
+                              Origem: {originClub?.nome ?? 'Clube brasileiro'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                            Até fim de {loan.ateTemporada} · Você paga {loan.salarioPercentualClubeDestino}% do salário (
+                            {formatCurrencyBRL(userMonthlyShare, true)}/mês)
+                            {loan.opcaoCompraBRL
+                              ? ` · Opção de compra: ${formatCurrencyBRL(loan.opcaoCompraBRL, true)}`
+                              : ' · Sem opção de compra'}
+                          </div>
+                        </div>
+                      </div>
+                      {loan.opcaoCompraBRL && loan.opcaoCompraBRL > 0 && onExerciseLoanBuyOption && (
+                        <button
+                          type="button"
+                          disabled={!canExerciseOption}
+                          onClick={() => onExerciseLoanBuyOption(p.id)}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
+                        >
+                          Exercer Opção ({formatCurrencyBRL(loan.opcaoCompraBRL, true)})
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Emprestados para fora (Saída) */}
+          <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Cedidos por Empréstimo ({loanedOutPlayers.length})
+              </h3>
+              <span className="text-xs text-slate-400">
+                Retornam automaticamente ao fim da temporada (salvo opção de compra exercida)
+              </span>
+            </div>
+            {loanedOutPlayers.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Nenhum jogador do {userClub.nome} está cedido por empréstimo no momento.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/70">
+                {loanedOutPlayers.map((p) => {
+                  const loan = p.emprestimo!;
+                  const destClub = clubMap.get(loan.clubeDestinoId);
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <PlayerAvatar player={p} club={destClub} size="sm" />
+                        <div className="min-w-0 space-y-0.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-100">{p.nome}</span>
+                            <span className={`font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
+                              {p.posicao}
+                            </span>
+                            <span className="font-mono text-slate-300">OVR {p.overall}</span>
+                            <span className="text-slate-500">·</span>
+                            <span className="text-sky-300">No {destClub?.nome ?? 'Clube parceiro'}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                            {p.estatisticas.jogos} jogos · {p.estatisticas.minutos} min · Destino paga{' '}
+                            {loan.salarioPercentualClubeDestino}% do salário
+                            {loan.opcaoCompraBRL
+                              ? ` · Opção: ${formatCurrencyBRL(loan.opcaoCompraBRL, true)}`
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+                      {onRecallLoanedPlayer && (
+                        <button
+                          type="button"
+                          onClick={() => onRecallLoanedPlayer(p.id)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer shrink-0"
+                        >
+                          Chamar de Volta
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : tab === 'feed' ? (
+        <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">
+                Movimentações do Mercado ({marketFeed.length})
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Transferências concluídas entre clubes da IA, empréstimos, livres e fins de contrato
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  { id: 'ALL', label: 'Todas' },
+                  { id: 'AI', label: 'Clubes da IA' },
+                  { id: 'USER', label: 'Meu Clube' },
+                  { id: 'LOAN', label: 'Empréstimos' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFeedFilter(f.id)}
+                  className={`px-2.5 py-1.5 rounded-md font-medium cursor-pointer ${
+                    feedFilter === f.id
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-[#0B0F17] text-slate-400 border border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {marketFeed.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Nenhuma movimentação registrada neste filtro ainda. Avance datas durante a janela para acompanhar os clubes da IA no mercado.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/70">
+              {marketFeed.map((rec) => {
+                const typeLabel =
+                  rec.tipo === 'COMPRA'
+                    ? 'Compra'
+                    : rec.tipo === 'EMPRESTIMO'
+                      ? 'Empréstimo'
+                      : rec.tipo === 'OPCAO_COMPRA'
+                        ? 'Opção Exercida'
+                        : rec.tipo === 'FIM_CONTRATO'
+                          ? 'Fim de Contrato'
+                          : 'Livre';
+                const typeColor =
+                  rec.tipo === 'EMPRESTIMO'
+                    ? 'text-sky-300'
+                    : rec.tipo === 'FIM_CONTRATO'
+                      ? 'text-amber-300'
+                      : rec.tipo === 'LIVRE'
+                        ? 'text-emerald-300'
+                        : 'text-slate-200';
+                return (
+                  <div
+                    key={rec.id}
+                    className={`px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                      rec.envolveUsuario ? 'bg-emerald-950/15' : ''
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {rec.data.split('-').reverse().join('/')}
+                        </span>
+                        <span className={`font-semibold ${typeColor}`}>{typeLabel}</span>
+                        <span className="font-bold text-slate-100">{rec.playerNome}</span>
+                        <span className={`font-mono font-bold ${getPositionTextColor(rec.posicao)}`}>
+                          {rec.posicao}
+                        </span>
+                        <span className="font-mono text-slate-400">OVR {rec.overall}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {rec.fromClubNome} → <strong className="text-slate-200">{rec.toClubNome}</strong>
+                        {rec.detalhe ? ` · ${rec.detalhe}` : ''}
+                      </div>
+                    </div>
+                    <div className="font-mono font-semibold text-emerald-400 tabular-nums shrink-0">
+                      {rec.valorBRL > 0 ? formatCurrencyBRL(rec.valorBRL, true) : 'Sem taxa'}
                     </div>
                   </div>
                 );
@@ -551,7 +972,7 @@ export function MarketView({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">OVR Mín.</label>
+            <label className="block text-[11px] text-slate-400 mb-1">Overall (OVR) Mín.</label>
             <input
               type="number"
               min={45}
@@ -600,11 +1021,13 @@ export function MarketView({
 
       {/* Results Table */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
           <span className="tabular-nums">
-            {filteredPlayers.length} jogadores encontrados · Clique no nome para ver ficha e editar foto
+            {filteredPlayers.length} jogadores{' '}
+            <span className="hidden sm:inline">· Clique no nome para ver ficha e editar foto</span>
+            <span className="sm:hidden">· Toque na seta para detalhes e ações</span>
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={safePage <= 1}
@@ -633,21 +1056,30 @@ export function MarketView({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-800/80 text-slate-400">
-                <th className="py-3 pl-5 pr-2 font-medium">Pos</th>
-                <th className="py-3 px-2 font-medium">Jogador</th>
-                <th className="py-3 px-2 font-medium">Clube</th>
-                <th className="py-3 px-2 font-medium text-right">Idade</th>
-                <th className="py-3 px-2 font-medium text-right">OVR</th>
-                <th className="py-3 px-2 font-medium text-right">POT</th>
-                <th className="py-3 px-2 font-medium text-right">Salário/mês</th>
-                <th className="py-3 px-2 font-medium text-right">Valor (€ / R$)</th>
-                <th className="py-3 pl-2 pr-5 font-medium text-right">Ação</th>
+                <th className="py-3 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-medium">
+                  <GlossaryTerm term="Pos" />
+                </th>
+                <th className="py-3 px-1.5 sm:px-2 font-medium">Jogador</th>
+                <th className="py-3 px-2 font-medium hidden md:table-cell">Clube</th>
+                <th className="py-3 px-2 font-medium text-right hidden lg:table-cell">Idade</th>
+                <th className="py-3 px-1.5 sm:px-2 font-medium text-right">
+                  <GlossaryTerm term="OVR" />
+                </th>
+                <th className="py-3 px-2 font-medium text-right hidden lg:table-cell">
+                  <GlossaryTerm term="POT" />
+                </th>
+                <th className="py-3 px-2 font-medium text-right hidden xl:table-cell">Salário/mês</th>
+                <th className="py-3 px-1.5 sm:px-2 font-medium text-right">Valor</th>
+                <th className="py-3 pl-2 pr-5 font-medium text-right hidden md:table-cell">Ação</th>
+                <th className="py-3 pl-1 pr-3 font-medium text-right md:hidden w-8">
+                  <span className="sr-only">Expandir</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {pageItems.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-slate-400">
+                  <td colSpan={10} className="py-10 text-center text-slate-400">
                     Nenhum jogador corresponde aos filtros atuais.
                   </td>
                 </tr>
@@ -656,171 +1088,333 @@ export function MarketView({
                   const isFree = isFreeAgentPlayer(player);
                   const club = isFree ? undefined : clubMap.get(player.clubId);
                   const valEur = getPlayerMarketValueEUR(player);
+                  const isExpanded = expandedPlayerId === player.id;
                   return (
-                    <tr key={player.id} className="hover:bg-slate-800/30 transition-colors">
-                      <td className={`py-2.5 pl-5 pr-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
-                        {player.posicao}
-                      </td>
-                      <td className="py-2.5 px-2 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openPlayerInspector(player)}
-                          className="flex items-center gap-2.5 text-left group cursor-pointer"
-                        >
-                          <PlayerAvatar player={player} club={club} size="sm" />
-                          <div>
-                            <div className="font-medium text-slate-100 group-hover:text-emerald-300 transition-colors">
-                              {player.nome}
-                              {player.ehBaseOuCoringa && (
-                                <span className="ml-1.5 text-[10px] text-emerald-400">· Base</span>
-                              )}
-                              {player.listadoTransferencia && (
-                                <span className="ml-1.5 text-[10px] text-amber-400">· Listado</span>
-                              )}
-                              {player.pediuTransferencia && (
-                                <span className="ml-1.5 text-[10px] text-rose-400 font-semibold">
-                                  · Pediu saída
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {player.posicaoDetalhada ?? getPositionFullName(player.posicao)}
-                              {!isFree && (
-                                <span
-                                  className={
-                                    tab === 'own' && player.contratoAteAno <= career.temporada.ano + 1
-                                      ? ' text-amber-400 font-medium'
-                                      : ''
-                                  }
-                                >
-                                  {` · Contrato ${player.contratoAteAno}`}
-                                </span>
-                              )}
-                              {tab === 'own' && (
-                                <span
-                                  className={
-                                    player.atributos.moral <= 55 ? ' text-rose-400' : ' text-slate-500'
-                                  }
-                                >
-                                  {` · Moral ${player.atributos.moral}%`}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </button>
-                      </td>
-                      <td className="py-2.5 px-2">
-                        {isFree ? (
-                          <span className="text-emerald-400 font-medium whitespace-nowrap">
-                            Livre no Mercado
-                          </span>
-                        ) : (
-                          club && (
-                            <div className="flex items-center gap-2 whitespace-nowrap">
-                              <ClubBadge club={club} size="xs" />
-                              <span className="text-slate-300">{club.nome}</span>
-                              <span className="text-slate-600 text-[10px]">Série {club.divisao}</span>
-                            </div>
-                          )
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                        {player.idade}
-                      </td>
-                      <td className={`py-2.5 px-2 text-right font-mono font-bold text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
-                        {player.overall}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
-                        {player.potencial}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap">
-                        {formatCurrencyBRL(player.salarioMensal, true)}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                        {isFree ? (
-                          <span className="text-emerald-400 font-semibold">Passe Livre</span>
-                        ) : (
-                          <div>
-                            <div className="text-slate-200 font-medium">
-                              {formatCurrencyEUR(valEur, true)}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {formatCurrencyBRL(player.valorMercado, true)}
-                            </div>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 pl-2 pr-5 text-right whitespace-nowrap">
-                        {tab === 'scout' ? (
+                    <Fragment key={player.id}>
+                      <tr
+                        onClick={() => {
+                          if (window.innerWidth < 768) {
+                            setExpandedPlayerId(isExpanded ? null : player.id);
+                          }
+                        }}
+                        className="hover:bg-slate-800/30 transition-colors md:cursor-default cursor-pointer"
+                      >
+                        <td className={`py-2.5 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                          {player.posicao}
+                        </td>
+                        <td className="py-2.5 px-1.5 sm:px-2 max-w-[160px] sm:max-w-none">
                           <button
                             type="button"
-                            disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
-                            onClick={() => setNegotiatingPlayer(player)}
-                            title={
-                              isTransferEmbargoActive(userClub.orcamentoAtual)
-                                ? 'Contratações bloqueadas: regularize o caixa negativo'
-                                : undefined
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openPlayerInspector(player);
+                            }}
+                            className="flex items-center gap-2 sm:gap-2.5 text-left group cursor-pointer min-w-0 max-w-full"
                           >
-                            <Handshake className="w-3.5 h-3.5" />
-                            {isTransferEmbargoActive(userClub.orcamentoAtual)
-                              ? 'Bloqueado'
-                              : 'Fazer Proposta'}
+                            <PlayerAvatar player={player} club={club} size="sm" />
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-100 group-hover:text-emerald-300 transition-colors truncate">
+                                {player.nome}
+                                {player.ehBaseOuCoringa && (
+                                  <span className="ml-1 text-[10px] text-emerald-400 hidden sm:inline">· Base</span>
+                                )}
+                                {player.listadoTransferencia && (
+                                  <span className="ml-1 text-[10px] text-amber-400">· List.</span>
+                                )}
+                                {player.pediuTransferencia && (
+                                  <span className="ml-1 text-[10px] text-rose-400 font-semibold">
+                                    · Saída
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                <span className="md:hidden text-slate-400">
+                                  {isFree ? 'Livre' : club?.sigla ?? '—'} · {player.idade}a
+                                </span>
+                                <span className="hidden md:inline">
+                                  {player.posicaoDetalhada ?? getPositionFullName(player.posicao)}
+                                  {!isFree && (
+                                    <span
+                                      className={
+                                        tab === 'own' && player.contratoAteAno <= career.temporada.ano
+                                          ? ' text-rose-400 font-semibold'
+                                          : tab === 'own' && player.contratoAteAno <= career.temporada.ano + 1
+                                            ? ' text-amber-400 font-medium'
+                                            : ''
+                                      }
+                                    >
+                                      {tab === 'own' && player.contratoAteAno <= career.temporada.ano && !player.emprestimo
+                                        ? ` · Expira ${player.contratoAteAno} (sai livre)`
+                                        : ` · Contrato ${player.contratoAteAno}`}
+                                    </span>
+                                  )}
+                                  {!isFree && (
+                                    <span className="text-slate-500">
+                                      {` · Multa ${formatCurrencyBRL(
+                                        getPlayerReleaseClauseBRL(player, club?.reputacao ?? 75),
+                                        true
+                                      )}`}
+                                    </span>
+                                  )}
+                                  {tab === 'own' && player.emprestimo && (
+                                    <span className="text-sky-400 font-medium"> · Emprestado</span>
+                                  )}
+                                  {tab === 'own' && (
+                                    <span
+                                      className={
+                                        player.atributos.moral <= 55 ? ' text-rose-400' : ' text-slate-500'
+                                      }
+                                    >
+                                      {` · Moral ${player.atributos.moral}%`}
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                            </div>
                           </button>
-                        ) : tab === 'free' ? (
-                          <button
-                            type="button"
-                            disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
-                            onClick={() => setNegotiatingPlayer(player)}
-                            title={
-                              isTransferEmbargoActive(userClub.orcamentoAtual)
-                                ? 'Contratações bloqueadas: regularize o caixa negativo'
-                                : undefined
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 transition-colors cursor-pointer"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            {isTransferEmbargoActive(userClub.orcamentoAtual)
-                              ? 'Bloqueado'
-                              : 'Negociar Contrato'}
-                          </button>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5">
+                        </td>
+                        <td className="py-2.5 px-2 hidden md:table-cell">
+                          {isFree ? (
+                            <span className="text-emerald-400 font-medium whitespace-nowrap">
+                              Livre no Mercado
+                            </span>
+                          ) : (
+                            club && (
+                              <div className="flex items-center gap-2 whitespace-nowrap">
+                                <ClubBadge club={club} size="xs" />
+                                <span className="text-slate-300">{club.nome}</span>
+                                <span className="text-slate-600 text-[10px]">Série {club.divisao}</span>
+                              </div>
+                            )
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden lg:table-cell">
+                          {player.idade}
+                        </td>
+                        <td className={`py-2.5 px-1.5 sm:px-2 text-right font-mono font-bold text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
+                          {player.overall}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden lg:table-cell">
+                          {player.potencial}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap hidden xl:table-cell">
+                          {formatCurrencyBRL(player.salarioMensal, true)}
+                        </td>
+                        <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                          {isFree ? (
+                            <span className="text-emerald-400 font-semibold text-[11px] sm:text-xs">Livre</span>
+                          ) : (
+                            <div>
+                              <div className="text-slate-200 font-medium text-[11px] sm:text-xs">
+                                {formatCurrencyEUR(valEur, true)}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {formatCurrencyBRL(player.valorMercado, true)}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-2 pr-5 text-right whitespace-nowrap hidden md:table-cell">
+                          {tab === 'scout' ? (
                             <button
                               type="button"
-                              onClick={() => setRenewingPlayer(player)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                              disabled={
+                                isTransferEmbargoActive(userClub.orcamentoAtual) ||
+                                !windowStatus.isMarketOpen
+                              }
+                              onClick={() => setNegotiatingPlayer(player)}
+                              title={
+                                isTransferEmbargoActive(userClub.orcamentoAtual)
+                                  ? 'Contratações bloqueadas: regularize o caixa negativo'
+                                  : !windowStatus.isMarketOpen
+                                    ? `Janela fechada (${windowStatus.nextWindowLabel}). Use a aba Livres ou aguarde a reabertura.`
+                                    : undefined
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
                             >
-                              <FileSignature className="w-3 h-3" />
-                              Renovar
+                              <Handshake className="w-3.5 h-3.5" />
+                              {isTransferEmbargoActive(userClub.orcamentoAtual)
+                                ? 'Bloqueado'
+                                : !windowStatus.isMarketOpen
+                                  ? 'Janela Fechada'
+                                  : 'Negociar'}
                             </button>
+                          ) : tab === 'free' ? (
                             <button
                               type="button"
-                              onClick={() => onToggleTransferList(player.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+                              disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
+                              onClick={() => setNegotiatingPlayer(player)}
+                              title={
+                                isTransferEmbargoActive(userClub.orcamentoAtual)
+                                  ? 'Contratações bloqueadas: regularize o caixa negativo'
+                                  : undefined
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 transition-colors cursor-pointer"
                             >
-                              <Tag className="w-3 h-3" />
-                              {player.listadoTransferencia ? 'Retirar' : 'Listar'}
+                              <UserCheck className="w-3.5 h-3.5" />
+                              {isTransferEmbargoActive(userClub.orcamentoAtual)
+                                ? 'Bloqueado'
+                                : 'Negociar Contrato'}
                             </button>
-                            <button
-                              type="button"
-                              disabled={userSquadCount <= 16}
-                              onClick={() => setConfirmSellPlayer(player)}
-                              className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-35 transition-colors cursor-pointer"
-                            >
-                              Vender
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setRenewingPlayer(player)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer"
+                              >
+                                <FileSignature className="w-3 h-3" />
+                                Renovar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onToggleTransferList(player.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+                              >
+                                <Tag className="w-3 h-3" />
+                                {player.listadoTransferencia ? 'Retirar' : 'Listar'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={userSquadCount <= 16}
+                                onClick={() => setConfirmSellPlayer(player)}
+                                className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-35 transition-colors cursor-pointer"
+                              >
+                                Vender
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-1 pr-3 text-right md:hidden text-slate-500">
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4 inline" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 inline" />
+                          )}
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr className="md:hidden bg-[#0E1420]">
+                          <td colSpan={5} className="px-3.5 py-3 space-y-3">
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                              <div className="bg-[#121824] rounded-lg px-2.5 py-1.5 border border-slate-800/80">
+                                <span className="text-slate-500 block text-[10px]">Clube</span>
+                                <span className="text-slate-200 font-medium inline-flex items-center gap-1.5 mt-0.5">
+                                  {isFree ? (
+                                    <span className="text-emerald-400">Livre no Mercado</span>
+                                  ) : (
+                                    <>
+                                      {club && <ClubBadge club={club} size="xs" />}
+                                      <span className="truncate">{club?.nome ?? '—'}</span>
+                                    </>
+                                  )}
+                                </span>
+                              </div>
+                              <div className="bg-[#121824] rounded-lg px-2.5 py-1.5 border border-slate-800/80 font-mono tabular-nums">
+                                <span className="text-slate-500 block text-[10px] font-sans">Salário/mês</span>
+                                <span className="text-slate-200 font-semibold">
+                                  {formatCurrencyBRL(player.salarioMensal, true)}
+                                </span>
+                              </div>
+                              <div className="bg-[#121824] rounded-lg px-2.5 py-1.5 border border-slate-800/80 font-mono tabular-nums">
+                                <span className="text-slate-500 block text-[10px] font-sans">Idade / Potencial</span>
+                                <span className="text-slate-200 font-semibold">
+                                  {player.idade} anos · POT {player.potencial}
+                                </span>
+                              </div>
+                              <div className="bg-[#121824] rounded-lg px-2.5 py-1.5 border border-slate-800/80 font-mono tabular-nums">
+                                <span className="text-slate-500 block text-[10px] font-sans">
+                                  {tab === 'own' ? 'Contrato / Moral' : 'Contrato'}
+                                </span>
+                                <span className="text-slate-200 font-semibold">
+                                  {isFree ? 'Livre' : `Até ${player.contratoAteAno}`}
+                                  {tab === 'own' ? ` · ${player.atributos.moral}%` : ''}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {tab === 'scout' ? (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    isTransferEmbargoActive(userClub.orcamentoAtual) ||
+                                    !windowStatus.isMarketOpen
+                                  }
+                                  onClick={() => setNegotiatingPlayer(player)}
+                                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 text-emerald-300 border border-emerald-500/35 cursor-pointer"
+                                >
+                                  <Handshake className="w-3.5 h-3.5" />
+                                  {isTransferEmbargoActive(userClub.orcamentoAtual)
+                                    ? 'Bloqueado'
+                                    : !windowStatus.isMarketOpen
+                                      ? 'Janela Fechada'
+                                      : 'Negociar'}
+                                </button>
+                              ) : tab === 'free' ? (
+                                <button
+                                  type="button"
+                                  disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
+                                  onClick={() => setNegotiatingPlayer(player)}
+                                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 cursor-pointer"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  {isTransferEmbargoActive(userClub.orcamentoAtual)
+                                    ? 'Bloqueado'
+                                    : 'Negociar Contrato'}
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRenewingPlayer(player)}
+                                    className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 cursor-pointer"
+                                  >
+                                    <FileSignature className="w-3.5 h-3.5" />
+                                    Renovar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleTransferList(player.id)}
+                                    className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                  >
+                                    <Tag className="w-3.5 h-3.5" />
+                                    {player.listadoTransferencia ? 'Retirar' : 'Listar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={userSquadCount <= 16}
+                                    onClick={() => setConfirmSellPlayer(player)}
+                                    className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-35 cursor-pointer"
+                                  >
+                                    Vender
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openPlayerInspector(player)}
+                                className="px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                              >
+                                Ver Ficha
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })
               )}
             </tbody>
           </table>
         </div>
+        <AcronymLegend
+          items={[
+            { term: 'Pos', meaning: 'Posição' },
+            { term: 'OVR', meaning: 'Overall (nota geral)' },
+            { term: 'POT', meaning: 'Potencial máximo' },
+          ]}
+        />
       </section>
         </>
       )}
@@ -839,6 +1433,17 @@ export function MarketView({
             }
             return ok;
           }}
+          onCompleteLoanIn={
+            onCompleteLoanIn
+              ? (payload) => {
+                  const ok = onCompleteLoanIn(payload);
+                  if (ok !== false) {
+                    setNegotiatingPlayer(null);
+                  }
+                  return ok;
+                }
+              : undefined
+          }
         />
       )}
 
@@ -909,7 +1514,9 @@ export function MarketView({
                   ] as const
                 ).map((item) => (
                   <div key={item.label} className="bg-[#0B0F17] border border-slate-800 rounded-lg py-2">
-                    <div className="text-[10px] text-slate-500 font-mono">{item.label}</div>
+                    <div className="text-[10px] text-slate-500 font-mono">
+                      <GlossaryTerm term={item.label} />
+                    </div>
                     <div
                       className={`font-mono text-sm font-bold ${
                         'isOvr' in item
@@ -966,7 +1573,10 @@ export function MarketView({
                 <div className="flex justify-end pt-2">
                   <button
                     type="button"
-                    disabled={isTransferEmbargoActive(userClub.orcamentoAtual)}
+                    disabled={
+                      isTransferEmbargoActive(userClub.orcamentoAtual) ||
+                      (!isFreeAgentPlayer(inspectedPlayer) && !windowStatus.isMarketOpen)
+                    }
                     onClick={() => {
                       const target = inspectedPlayer;
                       setInspectedPlayerId(null);
@@ -977,9 +1587,11 @@ export function MarketView({
                     <Handshake className="w-3.5 h-3.5" />
                     {isTransferEmbargoActive(userClub.orcamentoAtual)
                       ? 'Contratações Bloqueadas (Caixa Negativo)'
-                      : isFreeAgentPlayer(inspectedPlayer)
-                        ? 'Negociar Contrato'
-                        : 'Fazer Proposta'}
+                      : !isFreeAgentPlayer(inspectedPlayer) && !windowStatus.isMarketOpen
+                        ? 'Janela Fechada'
+                        : isFreeAgentPlayer(inspectedPlayer)
+                          ? 'Negociar Contrato'
+                          : 'Negociar'}
                   </button>
                 </div>
               ) : (

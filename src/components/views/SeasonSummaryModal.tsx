@@ -330,13 +330,13 @@ export function SeasonSummaryModal({
               <div className="bg-[#121824] border border-slate-800 rounded-lg p-3.5 space-y-1">
                 <div className="text-emerald-400 font-semibold inline-flex items-center gap-1.5">
                   <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-                  Evolução de Jovens (≤ 23 anos)
+                  Evolução de Jovens (≤ 25 anos)
                 </div>
                 <p className="text-slate-300 leading-relaxed">
                   <strong className="font-mono text-slate-100 tabular-nums">
                     {summary.evolvingUserPlayersCount}
                   </strong>{' '}
-                  atleta(s) do {summary.userClub.sigla} evoluirão atributos de acordo com seu potencial.
+                  atleta(s) do {summary.userClub.sigla} evoluíram/consolidarão atributos conforme minutos, nota e potencial.
                 </p>
               </div>
 
@@ -356,11 +356,14 @@ export function SeasonSummaryModal({
               <div className="bg-[#121824] border border-slate-800 rounded-lg p-3.5 space-y-1">
                 <div className="text-rose-400 font-semibold inline-flex items-center gap-1.5">
                   <UserMinus className="w-3.5 h-3.5 shrink-0" />
-                  Aposentadorias (≥ 38 anos)
+                  Aposentadorias, Base &amp; Empréstimos
                 </div>
                 {summary.retiringUserPlayers.length === 0 ? (
-                  <p className="text-slate-400 leading-relaxed">
-                    Nenhum atleta do {summary.userClub.sigla} atinge 38 anos nesta virada.
+                  <p className="text-slate-300 leading-relaxed">
+                    Sem aposentadorias no {summary.userClub.sigla}. Nova fornada anual da base em {nextYear}
+                    {summary.returningLoansCount > 0
+                      ? ` e retorno de ${summary.returningLoansCount} emprestado(s).`
+                      : '.'}
                   </p>
                 ) : (
                   <p className="text-slate-300 leading-relaxed">
@@ -368,11 +371,29 @@ export function SeasonSummaryModal({
                     <span className="text-slate-100 font-medium">
                       {summary.retiringUserPlayers.map((p) => p.nome).join(', ')}
                     </span>
-                    .
+                    . Nova fornada da base em {nextYear}
+                    {summary.returningLoansCount > 0
+                      ? ` + ${summary.returningLoansCount} retorno(s) de empréstimo.`
+                      : '.'}
                   </p>
                 )}
               </div>
             </div>
+
+            {summary.expiringUserPlayers.length > 0 && (
+              <div className="bg-amber-950/30 border border-amber-500/40 rounded-lg p-3.5 text-xs text-amber-200 space-y-1">
+                <div className="font-semibold text-amber-300">
+                  Atenção — Fim de Contrato ({summary.expiringUserPlayers.length} atleta(s))
+                </div>
+                <p className="leading-relaxed text-amber-100/90">
+                  Sem renovação antes de iniciar {nextYear}, sairão de graça para o mercado livre:{' '}
+                  <strong className="text-white">
+                    {summary.expiringUserPlayers.map((p) => `${p.nome} (${p.posicao})`).join(', ')}
+                  </strong>
+                  . Feche este resumo e acesse <strong>Mercado &gt; Elenco &amp; Contratos</strong> se quiser renovar antes da virada.
+                </p>
+              </div>
+            )}
           </section>
         </div>
 

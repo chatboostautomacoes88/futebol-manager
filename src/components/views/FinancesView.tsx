@@ -617,6 +617,7 @@ export function FinancesView({
               <button
                 type="button"
                 onClick={() => setConfirmOffer(null)}
+                aria-label="Fechar confirmação de patrocínio"
                 className="p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -708,6 +709,7 @@ export function FinancesView({
               <button
                 type="button"
                 onClick={() => setConfirmRenewalOpen(false)}
+                aria-label="Fechar renovação de patrocínio"
                 className="p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />

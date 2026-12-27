@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
 import { getMonthKey, getNextMonthKey } from './financeEngine';
+import { upsertNewsItems } from './newsFeed';
 
 export const MIN_SPONSOR_ANNUAL_BRL = 4_000_000;
 export const MAX_SPONSOR_ANNUAL_BRL = 150_000_000;
@@ -755,6 +756,7 @@ export function processSponsorshipTick(career: CareerSave, currentDateISO: strin
       if (isBetter) {
         newNews.push({
           id: `news-spon-offer-${top.id}`,
+          eventKey: `sponsor-lifecycle:${top.empresa.toLowerCase().trim()}`,
           data: currentDateISO,
           titulo: `${top.empresa} oferece patrocínio de ${formatCurrencyBRL(top.valorAnualBRL, true)}/ano`,
           resumo: `Proposta de ${top.setorLabel} por ${top.duracaoAnos} ano(s)${
@@ -794,6 +796,6 @@ export function processSponsorshipTick(career: CareerSave, currentDateISO: strin
       newTransactions.length > 0
         ? [...career.financasHistorico, ...newTransactions]
         : career.financasHistorico,
-    noticias: newNews.length > 0 ? [...newNews, ...(career.noticias ?? [])].slice(0, 40) : career.noticias,
+    noticias: newNews.length > 0 ? upsertNewsItems(career.noticias, newNews, 50) : career.noticias,
   };
 }
