@@ -749,19 +749,24 @@ export default function App() {
     );
   };
 
-  const handleCompleteTransfer = (payload: CompletedTransferPayload) => {
-    if (!career || !userClub) return;
+  const handleCompleteTransfer = (payload: CompletedTransferPayload): boolean => {
+    if (!career || !userClub) return false;
     const player = career.jogadores.find((p) => p.id === payload.playerId);
-    if (!player || player.clubId === userClub.id) return;
+    if (!player || player.clubId === userClub.id) {
+      showToast('Este jogador já pertence ao seu clube ou não foi encontrado.');
+      return false;
+    }
 
     const upfrontCost = getUpfrontTransferCost(payload.clubAgreement, payload.playerContract);
     if (userClub.orcamentoAtual < upfrontCost) {
       showToast('Saldo insuficiente no caixa para concluir a contratação.');
-      return;
+      return false;
     }
 
-    const sellerClub = payload.sellerClubId
-      ? career.clubes.find((c) => c.id === payload.sellerClubId)
+    const effectiveSellerClubId =
+      payload.sellerClubId ?? (!payload.isFreeAgent ? player.clubId : undefined);
+    const sellerClub = effectiveSellerClubId
+      ? career.clubes.find((c) => c.id === effectiveSellerClubId)
       : undefined;
 
     const usedShirts = new Set(userPlayers.map((p) => p.numeroCamisa));
@@ -789,7 +794,37 @@ export default function App() {
     const clubUpfront = payload.clubAgreement?.valorEntradaBRL ?? 0;
     const updatedClubs = career.clubes.map((c) => {
       if (c.id === userClub.id) {
-        return { ...c, orcamentoAtual: c.orcamentoAtual - upfrontCost };
+        const currentStarters = c.tatica.titularesIds;
+        const currentBench = (c.tatica.reservasIds ?? []).filter(
+          (id) => id !== player.id && !currentStarters.includes(id)
+        );
+        let nextBench = currentBench;
+        if (!currentStarters.includes(player.id)) {
+          if (currentBench.length < MAX_BENCH_SIZE) {
+            nextBench = [player.id, ...currentBench];
+          } else {
+            const benchPlayers = currentBench
+              .map((id) => updatedPlayers.find((p) => p.id === id))
+              .filter((p): p is NonNullable<typeof p> => Boolean(p));
+            const gkBenchCount = benchPlayers.filter((p) => p.posicao === 'GOL').length;
+            const replaceable = benchPlayers
+              .filter((p) => !(p.posicao === 'GOL' && gkBenchCount <= 1))
+              .sort((a, b) => a.overall - b.overall);
+            const dropId = replaceable[0]?.id ?? currentBench[currentBench.length - 1];
+            nextBench = [player.id, ...currentBench.filter((id) => id !== dropId)].slice(
+              0,
+              MAX_BENCH_SIZE
+            );
+          }
+        }
+        return {
+          ...c,
+          orcamentoAtual: Math.max(0, c.orcamentoAtual - upfrontCost),
+          tatica: {
+            ...c.tatica,
+            reservasIds: nextBench,
+          },
+        };
       }
       if (sellerClub && c.id === sellerClub.id) {
         const remainingSellerPlayers = updatedPlayers.filter((p) => p.clubId === sellerClub.id);
@@ -801,6 +836,31 @@ export default function App() {
             ...c.tatica,
             titularesIds: bestXI,
             reservasIds: selectBestBench(remainingSellerPlayers, bestXI, MAX_BENCH_SIZE),
+            capitaoId:
+              c.tatica.capitaoId && bestXI.includes(c.tatica.capitaoId)
+                ? c.tatica.capitaoId
+                : bestXI[0],
+          },
+        };
+      }
+      // Garante defensivamente que o jogador contratado não permaneça listado em tática de nenhum outro clube
+      if (
+        c.tatica.titularesIds.includes(player.id) ||
+        (c.tatica.reservasIds ?? []).includes(player.id) ||
+        c.tatica.capitaoId === player.id
+      ) {
+        const clubSquad = updatedPlayers.filter((p) => p.clubId === c.id);
+        const bestXI = selectBestStartingXI(clubSquad, c.tatica.formacao);
+        return {
+          ...c,
+          tatica: {
+            ...c.tatica,
+            titularesIds: bestXI,
+            reservasIds: selectBestBench(clubSquad, bestXI, MAX_BENCH_SIZE),
+            capitaoId:
+              c.tatica.capitaoId && bestXI.includes(c.tatica.capitaoId)
+                ? c.tatica.capitaoId
+                : bestXI[0],
           },
         };
       }
@@ -856,15 +916,31 @@ export default function App() {
       valor: upfrontCost,
     };
 
-    setCareer({
+    const nextCareer: CareerSave = {
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: updatedClubs,
       jogadores: updatedPlayers,
       financasHistorico: [...career.financasHistorico, ...newTransactions],
       noticias: [signingNews, ...(career.noticias ?? [])].slice(0, 30),
+    };
+
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    skipNextAutoSaveRef.current = true;
+    setCareer(nextCareer);
+    soundEngine.playSaveConfirm();
+    showToast(`${player.nome} anunciado oficialmente pelo ${userClub.nome} e integrado ao elenco!`);
+
+    void cloud.saveCareerToCloud(nextCareer, { silent: true }).then((res) => {
+      if (!res.ok && res.error) {
+        showToast(`${player.nome} chegou ao ${userClub.nome}, mas falhou ao sincronizar: ${res.error}`);
+      }
     });
-    showToast(`${player.nome} anunciado oficialmente pelo ${userClub.nome}!`);
+
+    return true;
   };
 
   const handleUpdateClubLogoUrl = (clubId: string, rawUrl: string) => {

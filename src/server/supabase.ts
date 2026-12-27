@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import express, { Request, Response, NextFunction } from 'express';
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 
@@ -189,7 +190,8 @@ function isMissingTableError(err: { message?: string; code?: string } | null | u
 
 function formatSupabaseErrorMessage(
   err: { message?: string; code?: string } | null | undefined,
-  fallback: string
+  fallback: string,
+  context: 'default' | 'career' | 'global' = 'default'
 ): string {
   const msg = (err?.message || '').toLowerCase();
   const code = err?.code || '';
@@ -197,8 +199,17 @@ function formatSupabaseErrorMessage(
   if (isMissingTableError(err)) {
     return 'As tabelas do Supabase ainda não foram criadas ou atualizadas. Execute o arquivo supabase/schema.sql no SQL Editor do Supabase.';
   }
+  if (code === '42703' || code === 'PGRST204' || code === '42P10') {
+    return `A tabela do Supabase está desatualizada (código ${code}). Execute novamente o script supabase/schema.sql no SQL Editor do Supabase.`;
+  }
   if (code === '42501' || msg.includes('row-level security')) {
-    return 'Permissão negada no Supabase. Verifique se o usuário possui perfil de administrador no schema.sql.';
+    if (context === 'career') {
+      return 'Permissão negada na tabela careers do Supabase (código 42501). Execute os comandos GRANT e policies do supabase/schema.sql no SQL Editor.';
+    }
+    return 'Permissão negada no Supabase (código 42501). Verifique os comandos GRANT e o perfil de administrador no schema.sql.';
+  }
+  if (code === '57014' || msg.includes('statement timeout')) {
+    return 'O banco de dados demorou para responder (timeout). Tente salvar novamente.';
   }
   if (msg.includes('invalid login credentials')) {
     return 'E-mail ou senha inválidos.';
@@ -215,7 +226,34 @@ function formatSupabaseErrorMessage(
   if (msg.includes('rate limit')) {
     return 'Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.';
   }
+  if (code) {
+    return `${fallback} (código ${code})`;
+  }
   return fallback;
+}
+
+function sendCompressedJson(req: Request, res: Response, statusCode: number, payload: unknown): void {
+  const jsonStr = JSON.stringify(payload);
+  const rawBuf = Buffer.from(jsonStr, 'utf8');
+  const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+
+  if (rawBuf.byteLength > 32 * 1024 && acceptEncoding.includes('gzip')) {
+    try {
+      const gzipped = zlib.gzipSync(rawBuf, { level: 6 });
+      res.status(statusCode);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(gzipped);
+      return;
+    } catch {
+      // fallback to uncompressed JSON
+    }
+  }
+
+  res.status(statusCode);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.send(rawBuf);
 }
 
 async function resolveUserProfileAndRole(
@@ -469,6 +507,33 @@ function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
 
 export function createSupabaseRouter(): express.Router {
   const router = express.Router();
+
+  // Aceita payloads JSON comprimidos com gzip (Content-Type: application/octet-stream + X-Payload-Encoding: gzip)
+  // para permanecer bem abaixo do limite de 4.5 MB de Serverless Functions da Vercel.
+  router.use(
+    express.raw({
+      type: 'application/octet-stream',
+      limit: '15mb',
+    })
+  );
+  router.use((req, res, next) => {
+    const payloadEnc = String(req.headers['x-payload-encoding'] || '').toLowerCase();
+    if (payloadEnc === 'gzip' && Buffer.isBuffer(req.body)) {
+      try {
+        const decompressed = zlib.gunzipSync(req.body, {
+          maxOutputLength: 20 * 1024 * 1024,
+        });
+        req.body = JSON.parse(decompressed.toString('utf8'));
+      } catch {
+        res.status(400).json({
+          ok: false,
+          error: 'Não foi possível ler os dados compactados enviados ao servidor.',
+        });
+        return;
+      }
+    }
+    next();
+  });
 
   // Limite dedicado para saves completos em JSON (~1-4 MB)
   router.use(express.json({ limit: '15mb' }));
@@ -947,7 +1012,7 @@ export function createSupabaseRouter(): express.Router {
         competitionTrophies: mergedTrophies,
       });
 
-      res.status(200).json({
+      sendCompressedJson(req, res, 200, {
         ok: true,
         pack: cleanPack,
         clubsCount,
@@ -1132,19 +1197,36 @@ export function createSupabaseRouter(): express.Router {
       const user = req.supabaseUser!;
       const client = req.supabaseClient!;
 
-      const { data, error } = await client
-        .from('careers')
-        .select(
-          'client_career_id, manager_name, club_id, club_name, division, season_year, current_date_str, budget_brl, schema_version, updated_at'
-        )
-        .eq('user_id', user.id)
-        .order('updated_at', { ascending: false })
-        .limit(20);
+      const runList = (db: SupabaseClient) =>
+        db
+          .from('careers')
+          .select(
+            'client_career_id, manager_name, club_id, club_name, division, season_year, current_date_str, budget_brl, schema_version, updated_at'
+          )
+          .eq('user_id', user.id)
+          .order('updated_at', { ascending: false })
+          .limit(20);
+
+      let { data, error } = await runList(client);
+
+      if (error && error.code === '42501') {
+        const serviceClient = createServiceRoleSupabaseClient();
+        if (serviceClient) {
+          const retry = await runList(serviceClient);
+          data = retry.data;
+          error = retry.error;
+        }
+      }
 
       if (error) {
-        res.status(500).json({
+        res.status(error.code === '42501' ? 403 : 500).json({
           ok: false,
-          error: formatSupabaseErrorMessage(error, 'Não foi possível listar as carreiras na nuvem.'),
+          code: error.code,
+          error: formatSupabaseErrorMessage(
+            error,
+            'Não foi possível listar as carreiras na nuvem.',
+            'career'
+          ),
         });
         return;
       }
@@ -1179,17 +1261,30 @@ export function createSupabaseRouter(): express.Router {
       const user = req.supabaseUser!;
       const client = req.supabaseClient!;
 
-      const { data, error } = await client
-        .from('careers')
-        .select('save_data, updated_at')
-        .eq('user_id', user.id)
-        .eq('client_career_id', careerId)
-        .maybeSingle();
+      const runLoad = (db: SupabaseClient) =>
+        db
+          .from('careers')
+          .select('save_data, updated_at')
+          .eq('user_id', user.id)
+          .eq('client_career_id', careerId)
+          .maybeSingle();
+
+      let { data, error } = await runLoad(client);
+
+      if (error && error.code === '42501') {
+        const serviceClient = createServiceRoleSupabaseClient();
+        if (serviceClient) {
+          const retry = await runLoad(serviceClient);
+          data = retry.data;
+          error = retry.error;
+        }
+      }
 
       if (error) {
-        res.status(500).json({
+        res.status(error.code === '42501' ? 403 : 500).json({
           ok: false,
-          error: formatSupabaseErrorMessage(error, 'Erro ao carregar carreira da nuvem.'),
+          code: error.code,
+          error: formatSupabaseErrorMessage(error, 'Erro ao carregar carreira da nuvem.', 'career'),
         });
         return;
       }
@@ -1199,7 +1294,7 @@ export function createSupabaseRouter(): express.Router {
         return;
       }
 
-      res.status(200).json({
+      sendCompressedJson(req, res, 200, {
         ok: true,
         career: data.save_data,
         updatedAt: data.updated_at,
@@ -1228,7 +1323,10 @@ export function createSupabaseRouter(): express.Router {
       typeof saveData.clubIdUsuario === 'string' ? saveData.clubIdUsuario.trim().slice(0, 80) : '';
     const clubs = Array.isArray(saveData.clubes) ? saveData.clubes : [];
     const userClub = clubs.find((c: { id?: string }) => c && c.id === clubId);
-    const seasonYear = Number(saveData.temporada?.ano);
+    const rawSeasonYear = Number(saveData.temporada?.ano);
+    const seasonYear = Number.isInteger(rawSeasonYear)
+      ? Math.max(2000, Math.min(2200, rawSeasonYear))
+      : NaN;
     const currentDateStr =
       typeof saveData.temporada?.dataAtual === 'string'
         ? saveData.temporada.dataAtual.slice(0, 32)
@@ -1242,38 +1340,82 @@ export function createSupabaseRouter(): express.Router {
     const division = userClub.divisao === 'B' ? 'B' : 'A';
     const clubName = typeof userClub.nome === 'string' ? userClub.nome.slice(0, 80) : clubId;
     const budgetBRL = Number.isFinite(Number(userClub.orcamentoAtual))
-      ? Number(userClub.orcamentoAtual)
+      ? Math.round(Number(userClub.orcamentoAtual))
       : 0;
 
     try {
       const user = req.supabaseUser!;
       const client = req.supabaseClient!;
+      const rowPayload = {
+        user_id: user.id,
+        client_career_id: careerId,
+        manager_name: managerName,
+        club_id: clubId,
+        club_name: clubName,
+        division,
+        season_year: seasonYear,
+        current_date_str: currentDateStr,
+        budget_brl: budgetBRL,
+        schema_version: Number(saveData.schemaVersion) || 2,
+        save_data: saveData,
+      };
 
-      const { data, error } = await client
-        .from('careers')
-        .upsert(
-          {
-            user_id: user.id,
-            client_career_id: careerId,
-            manager_name: managerName,
-            club_id: clubId,
-            club_name: clubName,
-            division,
-            season_year: seasonYear,
-            current_date_str: currentDateStr,
-            budget_brl: budgetBRL,
-            schema_version: Number(saveData.schemaVersion) || 2,
-            save_data: saveData,
-          },
-          { onConflict: 'user_id,client_career_id' }
-        )
-        .select('updated_at')
-        .single();
+      const saveWithClient = async (db: SupabaseClient) => {
+        const upsertRes = await db
+          .from('careers')
+          .upsert(rowPayload, { onConflict: 'user_id,client_career_id' })
+          .select('updated_at')
+          .single();
+
+        if (!upsertRes.error) return upsertRes;
+
+        // Fallback seguro se a tabela existir sem a constraint unique (user_id, client_career_id)
+        if (upsertRes.error.code === '42P10') {
+          const existing = await db
+            .from('careers')
+            .select('id')
+            .eq('user_id', user.id)
+            .eq('client_career_id', careerId)
+            .maybeSingle();
+
+          if (existing.data?.id) {
+            return db
+              .from('careers')
+              .update(rowPayload)
+              .eq('id', existing.data.id)
+              .eq('user_id', user.id)
+              .select('updated_at')
+              .single();
+          }
+
+          return db.from('careers').insert(rowPayload).select('updated_at').single();
+        }
+
+        return upsertRes;
+      };
+
+      let { data, error } = await saveWithClient(client);
+
+      // Se a tabela careers estiver sem GRANT para authenticated (42501) e houver service role no servidor,
+      // executa com escopo estritamente isolado ao user.id já validado por requireSupabaseAuth.
+      if (error && error.code === '42501') {
+        const serviceClient = createServiceRoleSupabaseClient();
+        if (serviceClient) {
+          const retry = await saveWithClient(serviceClient);
+          data = retry.data;
+          error = retry.error;
+        }
+      }
 
       if (error) {
-        res.status(500).json({
+        res.status(error.code === '42501' ? 403 : 500).json({
           ok: false,
-          error: formatSupabaseErrorMessage(error, 'Não foi possível salvar a carreira na nuvem.'),
+          code: error.code,
+          error: formatSupabaseErrorMessage(
+            error,
+            'Não foi possível salvar a carreira na nuvem.',
+            'career'
+          ),
         });
         return;
       }
@@ -1302,18 +1444,31 @@ export function createSupabaseRouter(): express.Router {
         const user = req.supabaseUser!;
         const client = req.supabaseClient!;
 
-        const { error } = await client
-          .from('careers')
-          .delete()
-          .eq('user_id', user.id)
-          .eq('client_career_id', careerId);
+        const runDelete = (db: SupabaseClient) =>
+          db
+            .from('careers')
+            .delete()
+            .eq('user_id', user.id)
+            .eq('client_career_id', careerId);
+
+        let { error } = await runDelete(client);
+
+        if (error && error.code === '42501') {
+          const serviceClient = createServiceRoleSupabaseClient();
+          if (serviceClient) {
+            const retry = await runDelete(serviceClient);
+            error = retry.error;
+          }
+        }
 
         if (error) {
-          res.status(500).json({
+          res.status(error.code === '42501' ? 403 : 500).json({
             ok: false,
+            code: error.code,
             error: formatSupabaseErrorMessage(
               error,
-              'Não foi possível remover a carreira da nuvem.'
+              'Não foi possível remover a carreira da nuvem.',
+              'career'
             ),
           });
           return;

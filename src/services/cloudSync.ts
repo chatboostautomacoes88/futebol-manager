@@ -1,4 +1,4 @@
-import { CareerSave, Division } from '../types';
+import { CareerSave, Division, MatchEventType } from '../types';
 import { CustomDatabasePack } from '../engine/customDatabase';
 import { parseCareerJson } from '../engine/storage';
 
@@ -37,8 +37,99 @@ export interface CloudApiResult<T = unknown> {
   data?: T;
   error?: string;
   code?: string;
+  status?: number;
   requiresEmailConfirmation?: boolean;
   message?: string;
+}
+
+const KEY_BACKGROUND_EVENT_TYPES = new Set<MatchEventType>([
+  'GOL',
+  'GOL_PENALTI',
+  'GOL_CONTRA',
+  'CARTAO_AMARELO',
+  'CARTAO_VERMELHO',
+  'PENALTI_DISPUTA',
+]);
+
+/**
+ * Reduz o tamanho do save antes de enviar à nuvem sem perder nenhum dado jogável:
+ * mantém TODOS os eventos das partidas do usuário e preserva apenas gols/cartões/pênaltis
+ * nas partidas já finalizadas entre clubes controlados pela IA.
+ */
+export function compactCareerForCloud(career: CareerSave): CareerSave {
+  const userClubId = career.clubIdUsuario;
+  const compactPartidas = career.temporada.partidas.map((fixture) => {
+    if (
+      fixture.status !== 'FINALIZADO' ||
+      fixture.homeClubId === userClubId ||
+      fixture.awayClubId === userClubId ||
+      !Array.isArray(fixture.eventos) ||
+      fixture.eventos.length === 0
+    ) {
+      return fixture;
+    }
+
+    const filteredEvents = fixture.eventos
+      .filter((ev) => KEY_BACKGROUND_EVENT_TYPES.has(ev.tipo))
+      .map((ev) => ({
+        ...ev,
+        descricao: '',
+      }));
+
+    return {
+      ...fixture,
+      eventos: filteredEvents,
+    };
+  });
+
+  return {
+    ...career,
+    temporada: {
+      ...career.temporada,
+      partidas: compactPartidas,
+    },
+  };
+}
+
+/**
+ * Comprime payloads JSON grandes com gzip nativo do navegador (CompressionStream)
+ * para ficar bem abaixo do limite de 4.5 MB de Functions da Vercel e acelerar o envio.
+ */
+async function buildCompressedJsonRequest(payload: unknown): Promise<{
+  body: BodyInit;
+  headers: Record<string, string>;
+}> {
+  const jsonText = JSON.stringify(payload);
+
+  if (typeof CompressionStream === 'function' && jsonText.length > 24 * 1024) {
+    try {
+      const encoded = new TextEncoder().encode(jsonText);
+      const cs = new CompressionStream('gzip');
+      const writer = cs.writable.getWriter();
+      const writePromise = writer.write(encoded).then(() => writer.close());
+      const compressedBuf = await new Response(cs.readable).arrayBuffer();
+      await writePromise;
+
+      if (compressedBuf.byteLength > 0 && compressedBuf.byteLength < encoded.byteLength) {
+        return {
+          body: new Uint8Array(compressedBuf),
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Payload-Encoding': 'gzip',
+          },
+        };
+      }
+    } catch {
+      // Fallback silencioso para JSON puro se o navegador não concluir a compressão
+    }
+  }
+
+  return {
+    body: jsonText,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  };
 }
 
 async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
@@ -49,94 +140,140 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
+function buildHttpFallbackError(res: Response, defaultMessage: string): string {
+  if (res.status === 413) {
+    return 'O arquivo da carreira excedeu o limite de envio do servidor (HTTP 413). Tente novamente após atualizar a página.';
+  }
+  if (res.status === 401) {
+    return 'Sua sessão expirou. Faça login novamente para salvar na nuvem.';
+  }
+  if (res.status === 403) {
+    return 'Permissão negada no servidor ao salvar os dados (HTTP 403).';
+  }
+  if (res.status === 404 || res.status === 405) {
+    return `Rota de salvamento indisponível no servidor (HTTP ${res.status}). Verifique o deploy da API na Vercel.`;
+  }
+  if (res.status === 504 || res.status === 502) {
+    return `Tempo limite esgotado ao conectar com o banco de dados (HTTP ${res.status}). Tente novamente.`;
+  }
+  if (res.status >= 500) {
+    return `${defaultMessage} (HTTP ${res.status})`;
+  }
+  return defaultMessage;
+}
+
 export async function apiSignUp(
   email: string,
   password: string,
   displayName: string
 ): Promise<CloudApiResult<{ user: CloudUser; session: CloudSession }>> {
-  const res = await fetch('/api/supabase/auth/signup', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, displayName }),
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
-    return {
-      ok: false,
-      code: typeof body.code === 'string' ? body.code : undefined,
-      error: typeof body.error === 'string' ? body.error : 'Não foi possível criar a conta.',
-    };
-  }
-  if (body.requiresEmailConfirmation) {
+  try {
+    const res = await fetch('/api/supabase/auth/signup', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, displayName }),
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : undefined,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Não foi possível criar a conta.'),
+      };
+    }
+    if (body.requiresEmailConfirmation) {
+      return {
+        ok: true,
+        requiresEmailConfirmation: true,
+        message:
+          typeof body.message === 'string'
+            ? body.message
+            : 'Conta criada! Confirme seu e-mail para entrar.',
+      };
+    }
     return {
       ok: true,
-      requiresEmailConfirmation: true,
-      message:
-        typeof body.message === 'string'
-          ? body.message
-          : 'Conta criada! Confirme seu e-mail para entrar.',
+      data: {
+        user: body.user as CloudUser,
+        session: body.session as CloudSession,
+      },
     };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao criar conta.' };
   }
-  return {
-    ok: true,
-    data: {
-      user: body.user as CloudUser,
-      session: body.session as CloudSession,
-    },
-  };
 }
 
 export async function apiSignIn(
   email: string,
   password: string
 ): Promise<CloudApiResult<{ user: CloudUser; session: CloudSession }>> {
-  const res = await fetch('/api/supabase/auth/login', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
+  try {
+    const res = await fetch('/api/supabase/auth/login', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : undefined,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'E-mail ou senha inválidos.'),
+      };
+    }
     return {
-      ok: false,
-      code: typeof body.code === 'string' ? body.code : undefined,
-      error: typeof body.error === 'string' ? body.error : 'E-mail ou senha inválidos.',
+      ok: true,
+      data: {
+        user: body.user as CloudUser,
+        session: body.session as CloudSession,
+      },
     };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao fazer login.' };
   }
-  return {
-    ok: true,
-    data: {
-      user: body.user as CloudUser,
-      session: body.session as CloudSession,
-    },
-  };
 }
 
 export async function apiRefreshSession(
   refreshToken?: string
 ): Promise<CloudApiResult<{ user: CloudUser; session: CloudSession }>> {
-  const res = await fetch('/api/supabase/auth/refresh', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(refreshToken ? { refreshToken } : {}),
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
+  try {
+    const res = await fetch('/api/supabase/auth/refresh', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Sessão expirada.'),
+      };
+    }
     return {
-      ok: false,
-      error: typeof body.error === 'string' ? body.error : 'Sessão expirada.',
+      ok: true,
+      data: {
+        user: body.user as CloudUser,
+        session: body.session as CloudSession,
+      },
     };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao renovar sessão.' };
   }
-  return {
-    ok: true,
-    data: {
-      user: body.user as CloudUser,
-      session: body.session as CloudSession,
-    },
-  };
 }
 
 export async function apiRestoreSession(): Promise<
@@ -151,6 +288,7 @@ export async function apiRestoreSession(): Promise<
     if (!res.ok || !body.ok || !body.user || !body.session) {
       return {
         ok: false,
+        status: res.status,
         code: typeof body.code === 'string' ? body.code : undefined,
       };
     }
@@ -190,7 +328,11 @@ export async function apiLoadGlobalDb(
     if (!res.ok || !body.ok) {
       return {
         ok: false,
-        error: typeof body.error === 'string' ? body.error : 'Erro ao carregar Base Oficial.',
+        status: res.status,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Erro ao carregar Base Oficial.'),
       };
     }
     return {
@@ -208,90 +350,129 @@ export async function apiSaveGlobalDb(
   accessToken: string,
   pack: CustomDatabasePack
 ): Promise<CloudApiResult<{ clubsCount: number; trophiesCount: number; updatedAt: string }>> {
-  const res = await fetch('/api/supabase/global-db', {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({ pack }),
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
+  try {
+    const reqPayload = await buildCompressedJsonRequest({ pack });
+    const res = await fetch('/api/supabase/global-db', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {
+        ...reqPayload.headers,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: reqPayload.body,
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : undefined,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Erro ao publicar Base Oficial.'),
+      };
+    }
     return {
-      ok: false,
-      error: typeof body.error === 'string' ? body.error : 'Erro ao publicar Base Oficial.',
+      ok: true,
+      data: {
+        clubsCount: Number(body.clubsCount) || 0,
+        trophiesCount: Number(body.trophiesCount) || 0,
+        updatedAt: String(body.updatedAt ?? new Date().toISOString()),
+      },
     };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao publicar Base Oficial.' };
   }
-  return {
-    ok: true,
-    data: {
-      clubsCount: Number(body.clubsCount) || 0,
-      trophiesCount: Number(body.trophiesCount) || 0,
-      updatedAt: String(body.updatedAt ?? new Date().toISOString()),
-    },
-  };
 }
 
 export async function apiClearGlobalDb(accessToken: string): Promise<CloudApiResult<void>> {
-  const res = await fetch('/api/supabase/global-db', {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
-    return {
-      ok: false,
-      error: typeof body.error === 'string' ? body.error : 'Erro ao restaurar Base Oficial.',
-    };
+  try {
+    const res = await fetch('/api/supabase/global-db', {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Erro ao restaurar Base Oficial.'),
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao restaurar Base Oficial.' };
   }
-  return { ok: true };
 }
 
 export async function apiListCloudCareers(
   accessToken: string
 ): Promise<CloudApiResult<CloudCareerSummary[]>> {
-  const res = await fetch('/api/supabase/careers', {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
+  try {
+    const res = await fetch('/api/supabase/careers', {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : undefined,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Erro ao listar carreiras na nuvem.'),
+      };
+    }
     return {
-      ok: false,
-      code: typeof body.code === 'string' ? body.code : undefined,
-      error: typeof body.error === 'string' ? body.error : 'Erro ao listar carreiras na nuvem.',
+      ok: true,
+      data: Array.isArray(body.careers) ? (body.careers as CloudCareerSummary[]) : [],
     };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao listar carreiras.' };
   }
-  return {
-    ok: true,
-    data: Array.isArray(body.careers) ? (body.careers as CloudCareerSummary[]) : [],
-  };
 }
 
 export async function apiLoadCloudCareer(
   accessToken: string,
   careerId: string
 ): Promise<CloudApiResult<CareerSave>> {
-  const res = await fetch(`/api/supabase/careers/${encodeURIComponent(careerId)}`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok || !body.career) {
-    return {
-      ok: false,
-      error: typeof body.error === 'string' ? body.error : 'Não foi possível carregar a carreira.',
-    };
-  }
   try {
-    const validated = parseCareerJson(JSON.stringify(body.career));
-    return { ok: true, data: validated };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Save na nuvem inválido.',
-    };
+    const res = await fetch(`/api/supabase/careers/${encodeURIComponent(careerId)}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok || !body.career) {
+      return {
+        ok: false,
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : undefined,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Não foi possível carregar a carreira.'),
+      };
+    }
+    try {
+      const validated = parseCareerJson(JSON.stringify(body.career));
+      return { ok: true, data: validated };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Save na nuvem inválido.',
+      };
+    }
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao carregar a carreira.' };
   }
 }
 
@@ -299,41 +480,66 @@ export async function apiSaveCloudCareer(
   accessToken: string,
   career: CareerSave
 ): Promise<CloudApiResult<{ updatedAt: string }>> {
-  const res = await fetch(`/api/supabase/careers/${encodeURIComponent(career.id)}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({ career }),
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
+  try {
+    const compacted = compactCareerForCloud(career);
+    const reqPayload = await buildCompressedJsonRequest({ career: compacted });
+
+    const res = await fetch(`/api/supabase/careers/${encodeURIComponent(career.id)}`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {
+        ...reqPayload.headers,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: reqPayload.body,
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : undefined,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Não foi possível salvar na nuvem.'),
+      };
+    }
+    return {
+      ok: true,
+      data: { updatedAt: String(body.updatedAt ?? new Date().toISOString()) },
+    };
+  } catch {
     return {
       ok: false,
-      error: typeof body.error === 'string' ? body.error : 'Não foi possível salvar na nuvem.',
+      error: 'Erro de conexão ao salvar na nuvem. Verifique sua internet e tente novamente.',
     };
   }
-  return {
-    ok: true,
-    data: { updatedAt: String(body.updatedAt ?? new Date().toISOString()) },
-  };
 }
 
 export async function apiDeleteCloudCareer(
   accessToken: string,
   careerId: string
 ): Promise<CloudApiResult<void>> {
-  const res = await fetch(`/api/supabase/careers/${encodeURIComponent(careerId)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const body = await parseJsonSafe(res);
-  if (!res.ok || !body.ok) {
-    return {
-      ok: false,
-      error: typeof body.error === 'string' ? body.error : 'Erro ao excluir carreira na nuvem.',
-    };
+  try {
+    const res = await fetch(`/api/supabase/careers/${encodeURIComponent(careerId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error:
+          typeof body.error === 'string'
+            ? body.error
+            : buildHttpFallbackError(res, 'Erro ao excluir carreira na nuvem.'),
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Erro de conexão ao excluir carreira.' };
   }
-  return { ok: true };
 }

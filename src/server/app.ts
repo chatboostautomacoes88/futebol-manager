@@ -566,5 +566,41 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string } | null,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (!err) {
+        next();
+        return;
+      }
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (err.type === 'entity.too.large' || err.status === 413) {
+        res.status(413).json({
+          ok: false,
+          error: 'O tamanho do save excedeu o limite suportado pelo servidor (HTTP 413).',
+        });
+        return;
+      }
+      if (err.type === 'entity.parse.failed' || err.status === 400) {
+        res.status(400).json({
+          ok: false,
+          error: 'Formato dos dados enviados inválido (HTTP 400).',
+        });
+        return;
+      }
+      res.status(err.status && err.status >= 400 ? err.status : 500).json({
+        ok: false,
+        error: 'Erro interno ao processar a requisição no servidor.',
+      });
+    }
+  );
+
   return app;
 }

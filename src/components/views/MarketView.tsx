@@ -37,7 +37,7 @@ interface MarketViewProps {
   career: CareerSave;
   userClub: Club;
   isAdmin?: boolean;
-  onCompleteTransfer: (payload: CompletedTransferPayload) => void;
+  onCompleteTransfer: (payload: CompletedTransferPayload) => boolean | void;
   onSellPlayer: (playerId: string) => void;
   onAcceptOffer?: (offerId: string) => void;
   onRejectOffer?: (offerId: string) => void;
@@ -659,8 +659,11 @@ export function MarketView({
           player={negotiatingPlayer}
           onClose={() => setNegotiatingPlayer(null)}
           onCompleteTransfer={(payload) => {
-            onCompleteTransfer(payload);
-            setNegotiatingPlayer(null);
+            const ok = onCompleteTransfer(payload);
+            if (ok !== false) {
+              setNegotiatingPlayer(null);
+            }
+            return ok;
           }}
         />
       )}

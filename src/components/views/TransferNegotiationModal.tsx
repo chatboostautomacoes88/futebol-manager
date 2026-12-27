@@ -48,7 +48,7 @@ interface TransferNegotiationModalProps {
   userClub: Club;
   player: Player;
   onClose: () => void;
-  onCompleteTransfer: (payload: CompletedTransferPayload) => void;
+  onCompleteTransfer: (payload: CompletedTransferPayload) => boolean | void;
 }
 
 const GOAL_CLAUSES = [
@@ -130,12 +130,13 @@ export function TransferNegotiationModal({
     paymentMode === 'A_VISTA' ? offerBaseBRL : Math.round(offerBaseBRL * 0.5);
   const canAffordPhase1 = userClub.orcamentoAtual >= estimatedUpfrontPhase1;
 
-  const immediateTotalCost = getUpfrontTransferCost(clubAgreement, {
+  const activeContractForCost: PlayerContractTerms = finalContract ?? {
     salarioMensal: salaryOffer,
     anosContrato: contractYears,
     luvasBRL,
     papelElenco: squadRole,
-  });
+  };
+  const immediateTotalCost = getUpfrontTransferCost(clubAgreement, activeContractForCost);
   const canAffordFinal = userClub.orcamentoAtual >= immediateTotalCost;
 
   const handleSendClubOffer = () => {
@@ -751,6 +752,29 @@ export function TransferNegotiationModal({
                       <p className="leading-relaxed opacity-95">{playerResponse.mensagem}</p>
                     </div>
                   </div>
+
+                  {playerResponse.status === 'ACEITA' && finalContract && (
+                    <div className="pt-2 border-t border-emerald-800/50 space-y-2.5">
+                      {canAffordFinal ? (
+                        <button
+                          type="button"
+                          onClick={handleFinalizeDeal}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Assinar Contrato e Transferir {player.nome} para o {userClub.nome} (
+                          {formatCurrencyBRL(immediateTotalCost, true)})
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 text-xs text-rose-200 bg-rose-950/50 border border-rose-800/70 rounded-lg px-3 py-2">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                          <span>
+                            Caixa insuficiente para assinar ({formatCurrencyBRL(immediateTotalCost, true)} necessários; disponível {formatCurrencyBRL(userClub.orcamentoAtual, true)}).
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {playerResponse.status === 'CONTRAPROPOSTA' && playerResponse.contraproposta && (
                     <div className="pt-2 border-t border-amber-800/50 space-y-3">
