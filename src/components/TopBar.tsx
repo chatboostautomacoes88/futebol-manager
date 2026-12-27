@@ -1,6 +1,17 @@
-import { Calendar, CalendarClock, Menu, Play, Save, Trophy, Wallet } from 'lucide-react';
+import {
+  Calendar,
+  CalendarClock,
+  Menu,
+  Play,
+  Save,
+  Trophy,
+  Volume2,
+  VolumeX,
+  Wallet,
+} from 'lucide-react';
 import { Club, NavSection } from '../types';
 import { formatCurrencyBRL, formatDateBR } from '../engine/formatters';
+import { useSoundSettings } from '../hooks/useSoundSettings';
 
 interface TopBarProps {
   club: Club;
@@ -39,6 +50,8 @@ export function TopBar({
   onAdvanceDate,
   onOpenSeasonSummary,
 }: TopBarProps) {
+  const { muted, toggleMute } = useSoundSettings();
+
   return (
     <header className="h-16 bg-[#0E131E]/95 border-b border-slate-800/80 sticky top-0 z-20 backdrop-blur-sm">
       <div className="h-full px-4 sm:px-6 flex items-center justify-between gap-4">
@@ -87,8 +100,22 @@ export function TopBar({
           </div>
         </div>
 
-        {/* Zone 3: Primary Action */}
+        {/* Zone 3: Audio Toggle & Primary Action */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleMute}
+            title={muted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
+            aria-label={muted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
+            className={`p-2 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+              muted
+                ? 'bg-[#0B0F17] border-slate-800 text-slate-500 hover:text-slate-200 hover:border-slate-700'
+                : 'bg-slate-800/80 border-slate-700 text-emerald-400 hover:bg-slate-700'
+            }`}
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+
           {seasonComplete ? (
             <button
               type="button"

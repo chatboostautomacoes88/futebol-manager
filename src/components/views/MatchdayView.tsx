@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -11,6 +11,8 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Users,
+  Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import {
@@ -42,6 +44,8 @@ import {
   getPositionTextColor,
 } from '../../engine/formatters';
 import { resolveClubWithSquad } from '../../engine/clubResolver';
+import { soundEngine } from '../../engine/soundEffects';
+import { useSoundSettings } from '../../hooks/useSoundSettings';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge } from '../CompetitionBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
@@ -81,6 +85,12 @@ export function MatchdayView({
   const [speed, setSpeed] = useState<SpeedOption>(2);
   const [halfTimePaused, setHalfTimePaused] = useState(false);
   const [selectedOutId, setSelectedOutId] = useState<string | null>(null);
+  const { muted: soundMuted, volume: soundVolume, toggleMute, setVolume } = useSoundSettings();
+
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
+  const suppressEventAudioRef = useRef(false);
+  const prevFixtureIdRef = useRef<string | null>(null);
+  const prevFinalizadoRef = useRef(false);
 
   const nextFixture = useMemo(() => {
     return career.temporada.partidas
@@ -131,6 +141,114 @@ export function MatchdayView({
     return { unavailable, tired };
   }, [career.jogadores, userClub]);
 
+  // Controla som ambiente contínuo da torcida durante a partida ao vivo
+  useEffect(() => {
+    if (!liveMatch) {
+      soundEngine.stopCrowdAmbience();
+      return;
+    }
+
+    if (liveMatch.finalizado) {
+      soundEngine.setCrowdIntensity(0.08, 0.9);
+      return;
+    }
+
+    if (isPlaying) {
+      soundEngine.startCrowdAmbience(0.24);
+    } else if (halfTimePaused) {
+      soundEngine.setCrowdIntensity(0.09, 0.5);
+    } else {
+      soundEngine.setCrowdIntensity(0.11, 0.4);
+    }
+  }, [liveMatch?.fixtureId, liveMatch?.finalizado, isPlaying, halfTimePaused]);
+
+  // Garante limpeza da torcida ao sair da tela de jogo
+  useEffect(() => {
+    return () => {
+      soundEngine.stopCrowdAmbience();
+    };
+  }, []);
+
+  // Dispara efeitos sonoros para cada novo evento da partida ao vivo
+  useEffect(() => {
+    if (!liveMatch) {
+      seenEventIdsRef.current.clear();
+      prevFixtureIdRef.current = null;
+      prevFinalizadoRef.current = false;
+      return;
+    }
+
+    if (prevFixtureIdRef.current !== liveMatch.fixtureId) {
+      prevFixtureIdRef.current = liveMatch.fixtureId;
+      seenEventIdsRef.current = new Set(liveMatch.eventos.map((e) => e.id));
+      prevFinalizadoRef.current = liveMatch.finalizado;
+      return;
+    }
+
+    const newEvents = liveMatch.eventos.filter((e) => !seenEventIdsRef.current.has(e.id));
+    newEvents.forEach((e) => seenEventIdsRef.current.add(e.id));
+
+    if (!suppressEventAudioRef.current && newEvents.length > 0) {
+      // Prioriza eventos de maior impacto no mesmo minuto para evitar excesso de som em 4x
+      const hasGoal = newEvents.find(
+        (e) => e.tipo === 'GOL' || e.tipo === 'GOL_PENALTI' || e.tipo === 'GOL_CONTRA'
+      );
+      const hasRed = newEvents.find((e) => e.tipo === 'CARTAO_VERMELHO');
+      const hasYellow = newEvents.find((e) => e.tipo === 'CARTAO_AMARELO');
+      const hasInjury = newEvents.find((e) => e.tipo === 'LESAO');
+      const hasSave = newEvents.find((e) => e.tipo === 'DEFESA_DIFICIL');
+      const hasSub = newEvents.find((e) => e.tipo === 'SUBSTITUICAO');
+      const hasPenalty = newEvents.find((e) => e.tipo === 'PENALTI_DISPUTA');
+
+      if (hasGoal) {
+        soundEngine.playGoal(hasGoal.clubId === userClub.id);
+      } else if (hasRed) {
+        soundEngine.playRedCard();
+      } else if (hasYellow) {
+        soundEngine.playYellowCard();
+      } else if (hasInjury) {
+        soundEngine.playInjury();
+      } else if (hasSave) {
+        soundEngine.playBigSave();
+      } else if (hasSub) {
+        soundEngine.playSubstitution();
+      } else if (hasPenalty) {
+        soundEngine.playWhistle('penalty', 0.9);
+      }
+    }
+
+    if (liveMatch.finalizado && !prevFinalizadoRef.current) {
+      prevFinalizadoRef.current = true;
+      const userGoals = userSide === 'home' ? liveMatch.homeGols : liveMatch.awayGols;
+      const oppGoals = userSide === 'home' ? liveMatch.awayGols : liveMatch.homeGols;
+      const userPens =
+        userSide === 'home' ? liveMatch.penaltisHome : liveMatch.penaltisAway;
+      const oppPens =
+        userSide === 'home' ? liveMatch.penaltisAway : liveMatch.penaltisHome;
+      const outcome: 'win' | 'draw' | 'loss' =
+        userGoals > oppGoals ||
+        (userGoals === oppGoals &&
+          userPens !== null &&
+          userPens !== undefined &&
+          oppPens !== null &&
+          oppPens !== undefined &&
+          userPens > oppPens)
+          ? 'win'
+          : userGoals < oppGoals ||
+              (userGoals === oppGoals &&
+                userPens !== null &&
+                userPens !== undefined &&
+                oppPens !== null &&
+                oppPens !== undefined &&
+                userPens < oppPens)
+            ? 'loss'
+            : 'draw';
+      soundEngine.playFullTimeReaction(outcome);
+    }
+
+    suppressEventAudioRef.current = false;
+  }, [liveMatch, userClub.id, userSide]);
+
   // Loop de simulação ao vivo minuto a minuto
   useEffect(() => {
     if (!liveMatch || !isPlaying || liveMatch.finalizado || !homeClub || !awayClub) return;
@@ -149,6 +267,7 @@ export function MatchdayView({
         if (next.minuto === 45 && prev.minuto === 44) {
           setIsPlaying(false);
           setHalfTimePaused(true);
+          soundEngine.playWhistle('halftime', 0.95);
         }
 
         // Pausa automática se jogador do usuário sofrer lesão
@@ -169,6 +288,9 @@ export function MatchdayView({
 
   const handleStartLive = () => {
     if (!nextFixture || !homeClub || !awayClub) return;
+    soundEngine.unlock();
+    soundEngine.startCrowdAmbience(0.24);
+    soundEngine.playWhistle('kickoff', 1.0);
     const initial = createLiveMatchState(
       nextFixture,
       homeClub,
@@ -179,6 +301,10 @@ export function MatchdayView({
       career.temporada.partidas,
       career.dificuldade ?? 'FACIL'
     );
+    seenEventIdsRef.current.clear();
+    prevFixtureIdRef.current = initial.fixtureId;
+    prevFinalizadoRef.current = false;
+    suppressEventAudioRef.current = false;
     setLiveMatch(initial);
     setHalfTimePaused(false);
     setSelectedOutId(null);
@@ -187,6 +313,7 @@ export function MatchdayView({
 
   const handleQuickSim = () => {
     if (!nextFixture || !homeClub || !awayClub) return;
+    soundEngine.unlock();
     const finalState = simulateFullMatch(
       nextFixture,
       homeClub,
@@ -197,20 +324,33 @@ export function MatchdayView({
       userClub.id,
       career.dificuldade ?? 'FACIL'
     );
+    seenEventIdsRef.current = new Set(finalState.eventos.map((e) => e.id));
+    prevFixtureIdRef.current = finalState.fixtureId;
+    prevFinalizadoRef.current = true;
+    suppressEventAudioRef.current = true;
     setLiveMatch(finalState);
     setIsPlaying(false);
     setHalfTimePaused(false);
     setSelectedOutId(null);
+
+    const userGoals = userSide === 'home' ? finalState.homeGols : finalState.awayGols;
+    const oppGoals = userSide === 'home' ? finalState.awayGols : finalState.homeGols;
+    soundEngine.playFullTimeReaction(
+      userGoals > oppGoals ? 'win' : userGoals < oppGoals ? 'loss' : 'draw'
+    );
   };
 
   const handleFinishRemainingInstant = () => {
     if (!liveMatch || !homeClub || !awayClub) return;
+    soundEngine.unlock();
+    suppressEventAudioRef.current = true;
     setIsPlaying(false);
     setHalfTimePaused(false);
     let current = liveMatch;
     while (!current.finalizado && current.minuto < 90) {
       current = simulateNextMinute(current, homeClub.reputacao, awayClub.reputacao, userClub.id);
     }
+    seenEventIdsRef.current = new Set(current.eventos.map((e) => e.id));
     setLiveMatch(current);
   };
 
@@ -275,6 +415,7 @@ export function MatchdayView({
   const handleConfirmAndAdvance = () => {
     if (!liveMatch || !liveMatch.finalizado) return;
     const finished = liveMatch;
+    soundEngine.stopCrowdAmbience();
     setLiveMatch(null);
     setIsPlaying(false);
     setHalfTimePaused(false);
@@ -747,8 +888,16 @@ export function MatchdayView({
                   <button
                     type="button"
                     onClick={() => {
+                      soundEngine.unlock();
+                      const resumingSecondHalf = halfTimePaused && !isPlaying;
                       setHalfTimePaused(false);
-                      setIsPlaying((p) => !p);
+                      setIsPlaying((p) => {
+                        const nextPlaying = !p;
+                        if (resumingSecondHalf && nextPlaying) {
+                          soundEngine.playWhistle('kickoff', 0.95);
+                        }
+                        return nextPlaying;
+                      });
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
                   >
@@ -785,6 +934,36 @@ export function MatchdayView({
                         {s}x
                       </button>
                     ))}
+                  </div>
+
+                  {/* Stadium Sound Toggle & Volume */}
+                  <div className="flex items-center gap-2 px-2.5 py-1 bg-[#0B0F17] rounded-lg border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      title={soundMuted ? 'Ativar som do estádio' : 'Silenciar som do estádio'}
+                      aria-label={soundMuted ? 'Ativar som do estádio' : 'Silenciar som do estádio'}
+                      className={`p-1 rounded transition-colors cursor-pointer ${
+                        soundMuted
+                          ? 'text-slate-500 hover:text-slate-200'
+                          : 'text-emerald-400 hover:text-emerald-300'
+                      }`}
+                    >
+                      {soundMuted ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={soundMuted ? 0 : Math.round(soundVolume * 100)}
+                      onChange={(e) => setVolume(Number(e.target.value) / 100)}
+                      aria-label="Volume do estádio"
+                      className="w-16 h-1 accent-emerald-500 cursor-pointer hidden sm:block"
+                    />
                   </div>
                 </div>
 

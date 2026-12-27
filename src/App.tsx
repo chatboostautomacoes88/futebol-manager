@@ -68,6 +68,7 @@ import { DatabaseEditorView } from './components/views/DatabaseEditorView';
 import { SeasonSummaryModal } from './components/views/SeasonSummaryModal';
 import { AuthModal } from './components/AuthModal';
 import { useCloudAccount } from './hooks/useCloudAccount';
+import { soundEngine } from './engine/soundEffects';
 
 function getCareerIdFromUrl(): string | null {
   try {
@@ -496,6 +497,9 @@ export default function App() {
     skipNextAutoSaveRef.current = true;
     setCareer(updated);
     void cloud.saveCareerToCloud(updated, { silent: true }).then((res) => {
+      if (res.ok) {
+        soundEngine.playSaveConfirm();
+      }
       showToast(
         res.ok
           ? 'Tática e escalação salvas no banco de dados!'
@@ -530,6 +534,7 @@ export default function App() {
         toastMsg = `${targetPlayer.nome} listado! ${
           buyer ? buyer.nome : 'Um clube'
         } já demonstrou interesse — confira na aba Propostas.`;
+        soundEngine.playNotificationPing();
       }
     } else if (!willList) {
       // Remove propostas pendentes se o atleta for retirado do mercado? Mantém as recebidas até expirarem para realismo
@@ -640,6 +645,7 @@ export default function App() {
       ],
       noticias: [saleNews, ...(career.noticias ?? [])].slice(0, 35),
     });
+    soundEngine.playSaveConfirm();
     showToast(`${player.nome} vendido para o ${buyer.nome} por ${formatCurrencyBRL(offer.valorBRL, true)}!`);
   };
 
