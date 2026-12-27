@@ -104,54 +104,62 @@ export function FinancesView({
   return (
     <div className="space-y-6">
       {/* KPI Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#121824] border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Saldo em Caixa</div>
-          <div className="font-mono text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
+          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+            Saldo em Caixa
+          </div>
+          <div className="font-mono text-lg sm:text-2xl font-bold text-emerald-400 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
             {formatCurrencyBRL(userClub.orcamentoAtual, true)}
           </div>
-          <div className="text-xs text-slate-500 mt-1 tabular-nums">
+          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
             Inicial: {formatCurrencyBRL(userClub.orcamentoInicial, true)}
           </div>
         </div>
 
-        <div className="bg-[#121824] border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Folha Salarial Mensal</div>
-          <div className="font-mono text-2xl font-bold text-slate-100 mt-1 tabular-nums">
+        <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
+          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+            Folha Mensal
+          </div>
+          <div className="font-mono text-lg sm:text-2xl font-bold text-slate-100 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
             {formatCurrencyBRL(summary.folhaMensal, true)}
           </div>
-          <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            Projeção anual: {formatCurrencyBRL(annualPayroll, true)}
+          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+            Anual: {formatCurrencyBRL(annualPayroll, true)}
           </div>
         </div>
 
-        <div className="bg-[#121824] border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Patrocínio Master / Ano</div>
-          <div className="font-mono text-2xl font-bold text-sky-400 mt-1 tabular-nums">
+        <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
+          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+            Patrocínio / Ano
+          </div>
+          <div className="font-mono text-lg sm:text-2xl font-bold text-sky-400 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
             {activeSponsor && !sponsorExpired
               ? formatCurrencyBRL(activeSponsor.valorAnualBRL, true)
               : 'Sem contrato'}
           </div>
-          <div className="text-xs text-slate-500 mt-1 truncate">
+          <div className="text-[11px] text-slate-500 mt-1.5 truncate">
             {activeSponsor && !sponsorExpired
               ? `${activeSponsor.empresa} · ${formatCurrencyBRL(activeSponsor.valorMensalBRL, true)}/mês`
               : 'Assine um patrocinador abaixo'}
           </div>
         </div>
 
-        <div className="bg-[#121824] border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Bilheteria Estimada / Jogo</div>
-          <div className="font-mono text-2xl font-bold text-slate-100 mt-1 tabular-nums">
+        <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
+          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+            Bilheteria / Jogo
+          </div>
+          <div className="font-mono text-lg sm:text-2xl font-bold text-slate-100 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
             {formatCurrencyBRL(estimatedMatchdayRevenue, true)}
           </div>
-          <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            ~{formatNumberBR(estimatedAttendance)} pagantes (R$ {avgTicketPrice} méd.)
+          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+            ~{formatNumberBR(estimatedAttendance)} pagantes
           </div>
         </div>
       </section>
 
       {/* Master Sponsorship Management */}
-      <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+      <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Briefcase className="w-4 h-4 text-emerald-400" />

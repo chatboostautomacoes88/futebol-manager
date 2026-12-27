@@ -211,19 +211,19 @@ export function MarketView({
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
-      <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
+      <section className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded-xl border border-slate-800/80 overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => {
               setTab('scout');
               setPage(1);
             }}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'scout' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Clubes Séries A/B ({otherClubsPlayersCount})
+            Clubes ({otherClubsPlayersCount})
           </button>
           <button
             type="button"
@@ -231,13 +231,13 @@ export function MarketView({
               setTab('free');
               setPage(1);
             }}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'free'
                 ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Jogadores Livres ({freeAgentsCount})
+            Livres ({freeAgentsCount})
           </button>
           <button
             type="button"
@@ -245,7 +245,7 @@ export function MarketView({
               setTab('own');
               setPage(1);
             }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -262,7 +262,7 @@ export function MarketView({
               setTab('offers');
               setPage(1);
             }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'offers'
                 ? 'bg-amber-500/20 text-amber-300 font-semibold'
                 : 'text-slate-400 hover:text-slate-200'
@@ -278,10 +278,10 @@ export function MarketView({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+        <div className="flex items-center justify-between sm:justify-end gap-4 text-xs tabular-nums shrink-0">
           <div>
-            <span className="text-slate-400">Caixa Disponível: </span>
-            <span className="font-mono font-bold text-emerald-400">
+            <span className="text-slate-400">Caixa: </span>
+            <span className="font-mono font-bold text-emerald-400 whitespace-nowrap">
               {formatCurrencyBRL(userClub.orcamentoAtual, true)}
             </span>
           </div>

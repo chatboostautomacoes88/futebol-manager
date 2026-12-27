@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
 import {
   CareerSave,
   Club,
@@ -78,6 +77,7 @@ import { SaveLoadView } from './components/views/SaveLoadView';
 import { DatabaseEditorView } from './components/views/DatabaseEditorView';
 import { SeasonSummaryModal } from './components/views/SeasonSummaryModal';
 import { AuthModal } from './components/AuthModal';
+import { AppLoader } from './components/AppLoader';
 import { useCloudAccount } from './hooks/useCloudAccount';
 import { soundEngine } from './engine/soundEffects';
 
@@ -116,6 +116,7 @@ export default function App() {
   const [seasonSummaryOpen, setSeasonSummaryOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [importSquadClubId, setImportSquadClubId] = useState<string | null>(null);
+  const [loadingOverlay, setLoadingOverlay] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const cloud = useCloudAccount();
 
@@ -312,13 +313,17 @@ export default function App() {
     setCareerIdInUrl(freshCareer.id);
     setPreGameEditorOpen(false);
     setActiveSection('overview');
-    void cloud.saveCareerToCloud(freshCareer, { silent: true }).then((res) => {
-      if (res.ok) {
-        showToast('Nova carreira iniciada e salva na sua conta.');
-      } else {
-        showToast(`Carreira iniciada. Aviso ao sincronizar: ${res.error ?? 'tente salvar novamente.'}`);
-      }
-    });
+    setLoadingOverlay('Preparando sua nova carreira...');
+    void cloud
+      .saveCareerToCloud(freshCareer, { silent: true })
+      .then((res) => {
+        if (res.ok) {
+          showToast('Nova carreira iniciada e salva na sua conta.');
+        } else {
+          showToast(`Carreira iniciada. Aviso ao sincronizar: ${res.error ?? 'tente salvar novamente.'}`);
+        }
+      })
+      .finally(() => setLoadingOverlay(null));
   };
 
   const handleContinueCareer = () => {
@@ -337,35 +342,49 @@ export default function App() {
     const updated: CareerSave = { ...career, atualizadoEm: new Date().toISOString() };
     skipNextAutoSaveRef.current = true;
     setCareer(updated);
-    void cloud.saveCareerToCloud(updated).then((cloudRes) => {
-      showToast(
-        cloudRes.ok
-          ? 'Carreira salva no banco de dados com sucesso.'
-          : (cloudRes.error ?? 'Erro ao salvar carreira no banco de dados.')
-      );
-    });
+    setLoadingOverlay('Salvando carreira no banco de dados...');
+    void cloud
+      .saveCareerToCloud(updated)
+      .then((cloudRes) => {
+        showToast(
+          cloudRes.ok
+            ? 'Carreira salva no banco de dados com sucesso.'
+            : (cloudRes.error ?? 'Erro ao salvar carreira no banco de dados.')
+        );
+      })
+      .finally(() => setLoadingOverlay(null));
   };
 
   const handleCloudSignIn = async (email: string, password: string) => {
-    const res = await cloud.signIn(email, password);
-    if (res.ok) {
-      const pulled = await cloud.loadGlobalDbFromCloud();
-      if (pulled.ok && pulled.pack) {
-        setCustomDb(sanitizeCustomDatabasePack(pulled.pack));
+    setLoadingOverlay('Conectando à sua conta...');
+    try {
+      const res = await cloud.signIn(email, password);
+      if (res.ok) {
+        const pulled = await cloud.loadGlobalDbFromCloud();
+        if (pulled.ok && pulled.pack) {
+          setCustomDb(sanitizeCustomDatabasePack(pulled.pack));
+        }
+        setAuthModalOpen(false);
+        showToast('Conta conectada com sucesso.');
       }
-      setAuthModalOpen(false);
-      showToast('Conta conectada com sucesso.');
+      return res;
+    } finally {
+      setLoadingOverlay(null);
     }
-    return res;
   };
 
   const handleCloudSignUp = async (email: string, password: string, displayName: string) => {
-    const res = await cloud.signUp(email, password, displayName);
-    if (res.ok && !res.requiresEmailConfirmation) {
-      setAuthModalOpen(false);
-      showToast('Conta criada e conectada com sucesso.');
+    setLoadingOverlay('Criando sua conta...');
+    try {
+      const res = await cloud.signUp(email, password, displayName);
+      if (res.ok && !res.requiresEmailConfirmation) {
+        setAuthModalOpen(false);
+        showToast('Conta criada e conectada com sucesso.');
+      }
+      return res;
+    } finally {
+      setLoadingOverlay(null);
     }
-    return res;
   };
 
   const handleCloudSignOut = () => {
@@ -390,38 +409,53 @@ export default function App() {
     const updated: CareerSave = { ...career, atualizadoEm: new Date().toISOString() };
     skipNextAutoSaveRef.current = true;
     setCareer(updated);
-    const res = await cloud.saveCareerToCloud(updated);
-    showToast(
-      res.ok
-        ? 'Evolução da carreira salva no banco de dados com sucesso.'
-        : (res.error ?? 'Não foi possível salvar no banco de dados.')
-    );
+    setLoadingOverlay('Salvando carreira na nuvem...');
+    try {
+      const res = await cloud.saveCareerToCloud(updated);
+      showToast(
+        res.ok
+          ? 'Evolução da carreira salva no banco de dados com sucesso.'
+          : (res.error ?? 'Não foi possível salvar no banco de dados.')
+      );
+    } finally {
+      setLoadingOverlay(null);
+    }
   };
 
   const handleLoadCloudCareer = async (careerId: string) => {
-    const res = await cloud.loadCareerFromCloud(careerId);
-    if (!res.ok || !res.career) {
-      showToast(res.error ?? 'Não foi possível carregar a carreira.');
-      return;
+    setLoadingOverlay('Carregando carreira...');
+    try {
+      const res = await cloud.loadCareerFromCloud(careerId);
+      if (!res.ok || !res.career) {
+        showToast(res.error ?? 'Não foi possível carregar a carreira.');
+        return;
+      }
+      const overlaid = applyGlobalPackMetadataToCareer(res.career, customDb);
+      skipNextAutoSaveRef.current = true;
+      setCareer(overlaid.career);
+      setCareerIdInUrl(overlaid.career.id);
+      setPreGameEditorOpen(false);
+      setActiveSection('overview');
+      showToast('Carreira carregada do banco de dados.');
+    } finally {
+      setLoadingOverlay(null);
     }
-    const overlaid = applyGlobalPackMetadataToCareer(res.career, customDb);
-    skipNextAutoSaveRef.current = true;
-    setCareer(overlaid.career);
-    setCareerIdInUrl(overlaid.career.id);
-    setPreGameEditorOpen(false);
-    setActiveSection('overview');
-    showToast('Carreira carregada do banco de dados.');
   };
 
   const handleDeleteCloudCareer = async (careerId: string) => {
-    const res = await cloud.deleteCareerFromCloud(careerId);
-    if (res.ok && career?.id === careerId) {
-      setCareer(null);
-      setCareerIdInUrl(null);
+    setLoadingOverlay('Removendo carreira...');
+    try {
+      const res = await cloud.deleteCareerFromCloud(careerId);
+      if (res.ok && career?.id === careerId) {
+        setCareer(null);
+        setCareerIdInUrl(null);
+      }
+      showToast(
+        res.ok ? 'Carreira removida da sua conta.' : (res.error ?? 'Erro ao remover carreira.')
+      );
+    } finally {
+      setLoadingOverlay(null);
     }
-    showToast(
-      res.ok ? 'Carreira removida da sua conta.' : (res.error ?? 'Erro ao remover carreira.')
-    );
   };
 
   const handlePublishGlobalDb = async () => {
@@ -429,40 +463,50 @@ export default function App() {
       showToast('Apenas o administrador pode publicar a Base Oficial do jogo.');
       return;
     }
-    const res = await cloud.publishGlobalDbToCloud(customDb);
-    showToast(
-      res.ok
-        ? `Base Oficial publicada no Supabase para todos os jogadores (${res.clubsCount ?? 0} clubes, ${res.trophiesCount ?? 0} troféus).`
-        : (res.error ?? 'Erro ao publicar Base Oficial no Supabase.')
-    );
+    setLoadingOverlay('Publicando Base Oficial...');
+    try {
+      const res = await cloud.publishGlobalDbToCloud(customDb);
+      showToast(
+        res.ok
+          ? `Base Oficial publicada no Supabase para todos os jogadores (${res.clubsCount ?? 0} clubes, ${res.trophiesCount ?? 0} troféus).`
+          : (res.error ?? 'Erro ao publicar Base Oficial no Supabase.')
+      );
+    } finally {
+      setLoadingOverlay(null);
+    }
   };
 
   const handleReloadGlobalDb = async () => {
-    const res = await cloud.loadGlobalDbFromCloud();
-    if (!res.ok) {
-      showToast(res.error ?? 'Erro ao atualizar dados do servidor.');
-      return;
+    setLoadingOverlay('Atualizando dados do servidor...');
+    try {
+      const res = await cloud.loadGlobalDbFromCloud();
+      if (!res.ok) {
+        showToast(res.error ?? 'Erro ao atualizar dados do servidor.');
+        return;
+      }
+      if (!res.pack) {
+        showToast('Nenhuma atualização disponível no momento.');
+        return;
+      }
+      const normalized = sanitizeCustomDatabasePack(res.pack);
+      setCustomDb(normalized);
+      if (career && normalized.competitionTrophies) {
+        setCareer({
+          ...career,
+          atualizadoEm: new Date().toISOString(),
+          temporada: {
+            ...career.temporada,
+            competicoes: applyTrophiesToCompetitions(
+              career.temporada.competicoes,
+              normalized.competitionTrophies
+            ),
+          },
+        });
+      }
+      showToast('Dados atualizados com sucesso.');
+    } finally {
+      setLoadingOverlay(null);
     }
-    if (!res.pack) {
-      showToast('Nenhuma atualização disponível no momento.');
-      return;
-    }
-    const normalized = sanitizeCustomDatabasePack(res.pack);
-    setCustomDb(normalized);
-    if (career && normalized.competitionTrophies) {
-      setCareer({
-        ...career,
-        atualizadoEm: new Date().toISOString(),
-        temporada: {
-          ...career.temporada,
-          competicoes: applyTrophiesToCompetitions(
-            career.temporada.competicoes,
-            normalized.competitionTrophies
-          ),
-        },
-      });
-    }
-    showToast('Dados atualizados com sucesso.');
   };
 
   const handleImportCareerJson = (rawJson: string): { ok: boolean; message: string } => {
@@ -1768,17 +1812,10 @@ export default function App() {
   // Tela de carregamento inicial enquanto restaura sessão do servidor (sem piscar tela de login)
   if (cloud.hydrating || restoringCareer) {
     return (
-      <div className="min-h-screen bg-[#0B0F17] flex flex-col items-center justify-center gap-4 p-6">
-        <img
-          src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
-          alt="Brazuka Manager"
-          className="w-24 h-24 object-contain drop-shadow-[0_6px_18px_rgba(16,185,129,0.2)]"
-        />
-        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-300">
-          <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-          <span>{restoringCareer ? 'Carregando sua carreira...' : 'Restaurando sua sessão...'}</span>
-        </div>
-      </div>
+      <AppLoader
+        variant="fullscreen"
+        message={restoringCareer ? 'Carregando sua carreira...' : 'Restaurando sua sessão...'}
+      />
     );
   }
 
@@ -1793,6 +1830,7 @@ export default function App() {
           onSignIn={handleCloudSignIn}
           onSignUp={handleCloudSignUp}
         />
+        {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
         {toast && (
           <div
             role="status"
@@ -1825,6 +1863,7 @@ export default function App() {
             onResetCustomDatabase={handleResetCustomDatabase}
             onBack={() => setPreGameEditorOpen(false)}
           />
+          {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
           {toast && (
             <div
               role="status"
@@ -1862,6 +1901,7 @@ export default function App() {
           onSignIn={handleCloudSignIn}
           onSignUp={handleCloudSignUp}
         />
+        {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
         {toast && (
           <div
             role="status"
@@ -2102,6 +2142,9 @@ export default function App() {
           onClose={() => setSeasonSummaryOpen(false)}
         />
       )}
+
+      {/* Branded Logo Loading Overlay */}
+      {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
 
       {/* Subtle Toast Notification */}
       {toast && (
