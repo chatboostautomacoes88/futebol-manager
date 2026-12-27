@@ -6,7 +6,10 @@ import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const SCHEMA_SQL_PATH = path.resolve(__dirname, '../../supabase/schema.sql');
+const SCHEMA_SQL_CANDIDATES = [
+  path.resolve(process.cwd(), 'supabase/schema.sql'),
+  path.resolve(__dirname, '../../supabase/schema.sql'),
+];
 
 const CAREER_ID_REGEX = /^[a-zA-Z0-9_-]{1,120}$/;
 const MAX_URL_LENGTH = 2048;
@@ -472,17 +475,21 @@ export function createSupabaseRouter(): express.Router {
 
   // Download do schema SQL pronto para colar no Supabase SQL Editor
   router.get('/schema.sql', async (_req, res) => {
-    try {
-      const sql = await fs.readFile(SCHEMA_SQL_PATH, 'utf8');
-      res.setHeader('Content-Type', 'text/sql; charset=utf-8');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="brazuka-manager-supabase-schema.sql"'
-      );
-      res.status(200).send(sql);
-    } catch {
-      res.status(404).json({ ok: false, error: 'Arquivo schema.sql não encontrado.' });
+    for (const candidate of SCHEMA_SQL_CANDIDATES) {
+      try {
+        const sql = await fs.readFile(candidate, 'utf8');
+        res.setHeader('Content-Type', 'text/sql; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          'attachment; filename="brazuka-manager-supabase-schema.sql"'
+        );
+        res.status(200).send(sql);
+        return;
+      } catch {
+        // try next candidate path
+      }
     }
+    res.status(404).json({ ok: false, error: 'Arquivo schema.sql não encontrado.' });
   });
 
   // --------------------------------------------------------------------------
