@@ -85,15 +85,17 @@ export function TransferNegotiationModal({
 
   const marketValueEUR = useMemo(() => getPlayerMarketValueEUR(player), [player]);
 
+  const difficulty = career.dificuldade ?? 'FACIL';
+
   const initialValuation = useMemo(() => {
     if (!sellerClub) return null;
-    return getClubValuation(player, sellerClub, sellerSquad, userClub, career.temporada.ano);
-  }, [player, sellerClub, sellerSquad, userClub, career.temporada.ano]);
+    return getClubValuation(player, sellerClub, sellerSquad, userClub, career.temporada.ano, difficulty);
+  }, [player, sellerClub, sellerSquad, userClub, career.temporada.ano, difficulty]);
 
   const playerExpectation = useMemo(
     () =>
-      getPlayerExpectation(player, sellerClub, userClub, buyerSquad, career.temporada.ano),
-    [player, sellerClub, userClub, buyerSquad, career.temporada.ano]
+      getPlayerExpectation(player, sellerClub, userClub, buyerSquad, career.temporada.ano, difficulty),
+    [player, sellerClub, userClub, buyerSquad, career.temporada.ano, difficulty]
   );
 
   // Fase atual: 1 = Clube Vendedor | 2 = Jogador (Salário/Contrato)
@@ -153,7 +155,8 @@ export function TransferNegotiationModal({
         percentualVendaFutura: sellOnPercent,
         prazoRespostaDias: deadlineDays,
         rodada: nextRound,
-      }
+      },
+      difficulty
     );
     setClubRound(nextRound);
     setClubResponse(res);
@@ -209,7 +212,8 @@ export function TransferNegotiationModal({
         luvasBRL,
         papelElenco: squadRole,
         rodada: nextRound,
-      }
+      },
+      difficulty
     );
     setPlayerRound(nextRound);
     setPlayerResponse(res);

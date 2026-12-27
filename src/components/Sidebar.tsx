@@ -25,6 +25,8 @@ interface SidebarProps {
   seasonYear: number;
   activeSection: NavSection;
   cloudUser: CloudUser | null;
+  pendingOffersCount?: number;
+  difficulty?: 'FACIL' | 'DIFICIL';
   onSelectSection: (section: NavSection) => void;
   onQuickSave: () => void;
   onOpenAuth: () => void;
@@ -56,6 +58,8 @@ export function Sidebar({
   seasonYear,
   activeSection,
   cloudUser,
+  pendingOffersCount = 0,
+  difficulty,
   onSelectSection,
   onQuickSave,
   onOpenAuth,
@@ -74,11 +78,13 @@ export function Sidebar({
       {/* Brand + Close mobile */}
       <div className="h-16 px-5 flex items-center justify-between border-b border-slate-800/80 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-7 h-7 rounded-md bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-            <Trophy className="w-3.5 h-3.5" />
-          </div>
+          <img
+            src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+            alt="Brazuka Manager"
+            className="w-10 h-10 object-contain shrink-0 drop-shadow-sm"
+          />
           <span className="font-display font-bold text-sm tracking-tight text-slate-100 truncate">
-            Brasileiro Manager
+            Brazuka Manager
           </span>
         </div>
         <button
@@ -100,7 +106,18 @@ export function Sidebar({
             <div className="text-xs text-slate-400 truncate mt-0.5">
               Série {club.divisao} · {seasonYear}
             </div>
-            <div className="text-xs text-slate-500 truncate mt-0.5">Téc. {managerName}</div>
+            <div className="text-xs text-slate-500 truncate mt-0.5">
+              Téc. {managerName}
+              {difficulty && (
+                <span
+                  className={`ml-1.5 font-mono text-[10px] font-bold uppercase ${
+                    difficulty === 'DIFICIL' ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  · {difficulty === 'DIFICIL' ? 'Difícil' : 'Fácil'}
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -122,7 +139,12 @@ export function Sidebar({
               }`}
             >
               <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-emerald-400' : 'text-slate-500'}`} />
-              <span className="truncate">{item.label}</span>
+              <span className="truncate flex-1 text-left">{item.label}</span>
+              {item.id === 'market' && pendingOffersCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-[10px] font-bold leading-none shrink-0">
+                  {pendingOffersCount}
+                </span>
+              )}
             </button>
           );
         })}

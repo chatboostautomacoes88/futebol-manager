@@ -816,7 +816,7 @@ export function DatabaseEditorView({
 
   const handleExportAllClubs = () => {
     const content = exportBulkClubsJson(sortedClubs, players, undefined, competitionTrophies);
-    downloadTextFile(`brasileiro-manager-40-clubes-${seasonYear}.json`, content);
+    downloadTextFile(`brazuka-manager-40-clubes-${seasonYear}.json`, content);
     setFeedback({
       type: 'success',
       text: 'Arquivo JSON completo com os 40 clubes e troféus baixado com sucesso.',
@@ -845,7 +845,7 @@ export function DatabaseEditorView({
       customizedIds,
       competitionTrophies
     );
-    downloadTextFile(`brasileiro-manager-customizados-${customizedIds.length}-clubes.json`, content);
+    downloadTextFile(`brazuka-manager-customizados-${customizedIds.length}-clubes.json`, content);
     setFeedback({
       type: 'success',
       text: `Exportado JSON com ${customizedIds.length} clube(s) customizado(s)${

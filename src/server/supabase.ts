@@ -18,6 +18,8 @@ interface AuthenticatedRequest extends Request {
   supabaseUser?: User;
   supabaseClient?: SupabaseClient;
   userRole?: UserRole;
+  dbProfileRole?: UserRole | null;
+  dbProfileExists?: boolean;
 }
 
 function getConfiguredAdminEmail(): string {
@@ -52,6 +54,19 @@ function createAnonSupabaseClient(): SupabaseClient | null {
   const env = getSupabaseEnv();
   if (!env) return null;
   return createClient(env.url, env.anonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
+function createServiceRoleSupabaseClient(): SupabaseClient | null {
+  const env = getSupabaseEnv();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!env || !serviceKey) return null;
+  return createClient(env.url, serviceKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -98,6 +113,64 @@ function extractBearerToken(req: Request): string | null {
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice(7).trim();
   return token.length > 10 ? token : null;
+}
+
+const REFRESH_COOKIE_NAME = 'brazuka_rt';
+const REFRESH_COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 dias
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const forwarded = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return forwarded.includes('https');
+}
+
+function setRefreshCookie(req: Request, res: Response, refreshToken: string): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}`,
+    'Path=/api/supabase',
+    `Max-Age=${REFRESH_COOKIE_MAX_AGE_SEC}`,
+    'HttpOnly',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) {
+    attrs.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearRefreshCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${REFRESH_COOKIE_NAME}=`,
+    'Path=/api/supabase',
+    'Max-Age=0',
+    'HttpOnly',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) {
+    attrs.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
 function isMissingTableError(err: { message?: string; code?: string } | null | undefined): boolean {
@@ -149,11 +222,14 @@ async function resolveUserProfileAndRole(
   displayName: string;
   favoriteClubId: string | null;
   role: UserRole;
+  dbRole: UserRole | null;
+  dbProfileExists: boolean;
 }> {
   const userEmail = (user.email ?? '').trim().toLowerCase();
   const adminEmail = getConfiguredAdminEmail();
 
   let dbRole: UserRole | null = null;
+  let dbProfileExists = false;
   let dbDisplayName: string | null = null;
   let dbFavoriteClubId: string | null = null;
 
@@ -165,6 +241,7 @@ async function resolveUserProfileAndRole(
       .maybeSingle();
 
     if (prof) {
+      dbProfileExists = true;
       dbDisplayName = typeof prof.display_name === 'string' ? prof.display_name : null;
       dbFavoriteClubId = typeof prof.favorite_club_id === 'string' ? prof.favorite_club_id : null;
       if (prof.role === 'admin' || prof.role === 'player') {
@@ -187,6 +264,8 @@ async function resolveUserProfileAndRole(
     displayName: fallbackName,
     favoriteClubId: dbFavoriteClubId,
     role,
+    dbRole,
+    dbProfileExists,
   };
 }
 
@@ -253,6 +332,8 @@ async function requireSupabaseAuth(
     req.supabaseUser = data.user;
     req.supabaseClient = userClient;
     req.userRole = resolved.role;
+    req.dbProfileRole = resolved.dbRole;
+    req.dbProfileExists = resolved.dbProfileExists;
     next();
   } catch {
     res.status(401).json({
@@ -396,7 +477,7 @@ export function createSupabaseRouter(): express.Router {
       res.setHeader('Content-Type', 'text/sql; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="brasileiro-manager-supabase-schema.sql"'
+        'attachment; filename="brazuka-manager-supabase-schema.sql"'
       );
       res.status(200).send(sql);
     } catch {
@@ -476,6 +557,8 @@ export function createSupabaseRouter(): express.Router {
             role: (email === getConfiguredAdminEmail() ? 'admin' : 'player') as UserRole,
           };
 
+      setRefreshCookie(req, res, data.session.refresh_token);
+
       res.status(201).json({
         ok: true,
         requiresEmailConfirmation: false,
@@ -534,6 +617,8 @@ export function createSupabaseRouter(): express.Router {
             role: (email === getConfiguredAdminEmail() ? 'admin' : 'player') as UserRole,
           };
 
+      setRefreshCookie(req, res, data.session.refresh_token);
+
       res.status(200).json({
         ok: true,
         session: {
@@ -560,19 +645,25 @@ export function createSupabaseRouter(): express.Router {
       return;
     }
 
+    const cookies = parseCookies(req);
     const refreshToken =
-      typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+      (typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim()) ||
+      cookies[REFRESH_COOKIE_NAME] ||
+      '';
     if (!refreshToken) {
-      res.status(400).json({ ok: false, error: 'Token de renovação ausente.' });
+      res.status(401).json({ ok: false, error: 'Sessão ausente. Faça login novamente.' });
       return;
     }
 
     try {
       const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
       if (error || !data.session || !data.user) {
+        clearRefreshCookie(req, res);
         res.status(401).json({ ok: false, error: 'Sessão expirada. Faça login novamente.' });
         return;
       }
+
+      setRefreshCookie(req, res, data.session.refresh_token);
 
       const userClient = createUserSupabaseClient(data.session.access_token);
       const resolved = userClient
@@ -598,6 +689,70 @@ export function createSupabaseRouter(): express.Router {
   });
 
   // --------------------------------------------------------------------------
+  // AUTH: Restore Session from HttpOnly Cookie (sem localStorage)
+  // --------------------------------------------------------------------------
+  router.get('/auth/session', async (req, res) => {
+    const client = createAnonSupabaseClient();
+    if (!client) {
+      res.status(200).json({
+        ok: false,
+        code: 'SUPABASE_NOT_CONFIGURED',
+        error: 'Supabase não configurado.',
+      });
+      return;
+    }
+
+    const cookies = parseCookies(req);
+    const refreshToken = cookies[REFRESH_COOKIE_NAME] || '';
+    if (!refreshToken) {
+      res.status(200).json({ ok: false, unauthenticated: true });
+      return;
+    }
+
+    try {
+      const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
+      if (error || !data.session || !data.user) {
+        clearRefreshCookie(req, res);
+        res.status(200).json({ ok: false, unauthenticated: true });
+        return;
+      }
+
+      setRefreshCookie(req, res, data.session.refresh_token);
+
+      const userClient = createUserSupabaseClient(data.session.access_token);
+      const resolved = userClient
+        ? await resolveUserProfileAndRole(userClient, data.user)
+        : {
+            displayName: data.user.email?.split('@')[0] || 'Treinador',
+            favoriteClubId: null,
+            role: (data.user.email?.toLowerCase() === getConfiguredAdminEmail()
+              ? 'admin'
+              : 'player') as UserRole,
+          };
+
+      res.status(200).json({
+        ok: true,
+        session: {
+          accessToken: data.session.access_token,
+          refreshToken: data.session.refresh_token,
+          expiresAt: data.session.expires_at ?? null,
+        },
+        user: buildPublicUserPayload(data.user, resolved),
+      });
+    } catch {
+      res.status(200).json({ ok: false, unauthenticated: true });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // AUTH: Logout (limpa cookie de sessão)
+  // --------------------------------------------------------------------------
+  router.post('/auth/logout', (req, res) => {
+    clearRefreshCookie(req, res);
+    res.status(200).json({ ok: true });
+  });
+
+  // --------------------------------------------------------------------------
   // AUTH: Perfil Atual
   // --------------------------------------------------------------------------
   router.get('/auth/me', requireSupabaseAuth, async (req: AuthenticatedRequest, res) => {
@@ -617,39 +772,183 @@ export function createSupabaseRouter(): express.Router {
   // --------------------------------------------------------------------------
   // GLOBAL GAME DATABASE (Público para leitura; SOMENTE ADMIN pode escrever)
   // --------------------------------------------------------------------------
-  router.get('/global-db', async (_req, res) => {
-    const client = createAnonSupabaseClient();
+  router.get('/global-db', async (req, res) => {
+    const token = extractBearerToken(req);
+    const anonClient = createAnonSupabaseClient();
+    const userClient = token ? createUserSupabaseClient(token) : null;
+    const client = userClient ?? anonClient;
+
     if (!client) {
       res.status(200).json({ ok: true, pack: null, updatedAt: null });
       return;
     }
 
-    try {
-      const { data, error } = await client
-        .from('global_game_database')
-        .select('pack_data, clubs_count, trophies_count, updated_at')
-        .eq('id', 'official')
-        .maybeSingle();
+    const queryGlobalTables = (c: SupabaseClient) =>
+      Promise.all([
+        c
+          .from('global_game_database')
+          .select('pack_data, clubs_count, trophies_count, updated_at')
+          .eq('id', 'official')
+          .maybeSingle(),
+        c
+          .from('global_club_overrides')
+          .select(
+            'club_id, logo_url, nome, nome_completo, estadio, capacidade, reputacao, custom_squad, player_photos, updated_at'
+          ),
+        c
+          .from('global_competition_trophies')
+          .select('competition_key, trophy_url, updated_at'),
+      ]);
 
-      if (error) {
-        // Se a tabela ainda não foi criada, retorna vazio sem quebrar o jogo
+    try {
+      let [mainRes, clubsRes, trophiesRes] = await queryGlobalTables(client);
+
+      let allErrored = Boolean(mainRes.error && clubsRes.error && trophiesRes.error);
+      let firstErr = mainRes.error ?? clubsRes.error ?? trophiesRes.error;
+
+      // Fallback seguro apenas para leitura do catálogo público quando SUPABASE_SERVICE_ROLE_KEY existir no servidor
+      if (allErrored && firstErr?.code === '42501') {
+        const serviceClient = createServiceRoleSupabaseClient();
+        if (serviceClient) {
+          [mainRes, clubsRes, trophiesRes] = await queryGlobalTables(serviceClient);
+          allErrored = Boolean(mainRes.error && clubsRes.error && trophiesRes.error);
+          firstErr = mainRes.error ?? clubsRes.error ?? trophiesRes.error;
+        }
+      }
+
+      if (allErrored) {
+        const isPermDenied = firstErr?.code === '42501';
         res.status(200).json({
           ok: true,
           pack: null,
           updatedAt: null,
-          schemaMissing: isMissingTableError(error),
+          schemaMissing: isMissingTableError(firstErr),
+          permissionDenied: isPermDenied,
+          errorCode: firstErr?.code ?? null,
+          errorMessage: isPermDenied
+            ? 'Sem permissão de leitura nas tabelas globais do Supabase. Execute o comando GRANT SELECT no SQL Editor do Supabase.'
+            : formatSupabaseErrorMessage(
+                firstErr,
+                'Não foi possível ler a Base Oficial do Supabase.'
+              ),
         });
         return;
       }
 
+      // Base vinda de global_game_database.pack_data
+      const basePack =
+        mainRes.data?.pack_data && typeof mainRes.data.pack_data === 'object'
+          ? (mainRes.data.pack_data as Record<string, unknown>)
+          : {};
+
+      const mergedClubs: Record<string, Record<string, unknown>> = {};
+      if (basePack.clubs && typeof basePack.clubs === 'object') {
+        for (const [clubId, rawOverride] of Object.entries(
+          basePack.clubs as Record<string, Record<string, unknown>>
+        )) {
+          if (!rawOverride || typeof rawOverride !== 'object') continue;
+          mergedClubs[clubId] = { ...rawOverride, clubId };
+        }
+      }
+
+      // Mescla também as linhas normalizadas de global_club_overrides
+      if (Array.isArray(clubsRes.data)) {
+        for (const row of clubsRes.data as Array<Record<string, unknown>>) {
+          const clubId = typeof row.club_id === 'string' ? row.club_id.trim() : '';
+          if (!clubId) continue;
+          const prev: Record<string, unknown> = mergedClubs[clubId]
+            ? { ...mergedClubs[clubId] }
+            : { clubId };
+
+          const logo = sanitizeSafeHttpUrl(row.logo_url);
+          if (logo) prev.logoUrl = logo;
+          if (typeof row.nome === 'string' && row.nome.trim()) prev.nome = row.nome.trim();
+          if (typeof row.nome_completo === 'string' && row.nome_completo.trim()) {
+            prev.nomeCompleto = row.nome_completo.trim();
+          }
+          if (typeof row.estadio === 'string' && row.estadio.trim()) {
+            prev.estadio = row.estadio.trim();
+          }
+          if (typeof row.capacidade === 'number' && row.capacidade > 0) {
+            prev.capacidade = Math.round(row.capacidade);
+          }
+          if (typeof row.reputacao === 'number' && row.reputacao >= 1 && row.reputacao <= 100) {
+            prev.reputacao = Math.round(row.reputacao);
+          }
+          if (Array.isArray(row.custom_squad) && row.custom_squad.length >= 11) {
+            prev.customSquad = row.custom_squad;
+          }
+          if (row.player_photos && typeof row.player_photos === 'object') {
+            const existingPhotos =
+              prev.playerPhotoOverrides && typeof prev.playerPhotoOverrides === 'object'
+                ? { ...(prev.playerPhotoOverrides as Record<string, string>) }
+                : {};
+            for (const [k, v] of Object.entries(row.player_photos as Record<string, unknown>)) {
+              const safePhoto = sanitizeSafeHttpUrl(v);
+              if (safePhoto && k.trim()) {
+                existingPhotos[k.trim()] = safePhoto;
+              }
+            }
+            if (Object.keys(existingPhotos).length > 0) {
+              prev.playerPhotoOverrides = existingPhotos;
+            }
+          }
+
+          mergedClubs[clubId] = prev;
+        }
+      }
+
+      const mergedTrophies: Record<string, string> = {};
+      if (basePack.competitionTrophies && typeof basePack.competitionTrophies === 'object') {
+        for (const [k, v] of Object.entries(
+          basePack.competitionTrophies as Record<string, unknown>
+        )) {
+          const safe = sanitizeSafeHttpUrl(v);
+          if (safe && k.trim()) mergedTrophies[k.trim()] = safe;
+        }
+      }
+      if (Array.isArray(trophiesRes.data)) {
+        for (const row of trophiesRes.data as Array<Record<string, unknown>>) {
+          const key = typeof row.competition_key === 'string' ? row.competition_key.trim() : '';
+          const safe = sanitizeSafeHttpUrl(row.trophy_url);
+          if (key && safe) {
+            mergedTrophies[key] = safe;
+          }
+        }
+      }
+
+      const clubsCount = Object.keys(mergedClubs).length;
+      const trophiesCount = Object.keys(mergedTrophies).length;
+      const updatedAt = mainRes.data?.updated_at ?? null;
+
+      if (clubsCount === 0 && trophiesCount === 0 && !mainRes.data) {
+        res.status(200).json({
+          ok: true,
+          pack: null,
+          clubsCount: 0,
+          trophiesCount: 0,
+          updatedAt: null,
+          warningCode: firstErr?.code ?? null,
+        });
+        return;
+      }
+
+      const { cleanPack } = sanitizeCustomPackPayload({
+        version: 1,
+        updatedAt: updatedAt ?? new Date().toISOString(),
+        clubs: mergedClubs,
+        competitionTrophies: mergedTrophies,
+      });
+
       res.status(200).json({
         ok: true,
-        pack: data?.pack_data ?? null,
-        clubsCount: data?.clubs_count ?? 0,
-        trophiesCount: data?.trophies_count ?? 0,
-        updatedAt: data?.updated_at ?? null,
+        pack: cleanPack,
+        clubsCount,
+        trophiesCount,
+        updatedAt,
       });
-    } catch {
+    } catch (err) {
+      console.warn('[Supabase global-db unexpected error]', err instanceof Error ? err.message : err);
       res.status(200).json({ ok: true, pack: null, updatedAt: null });
     }
   });
@@ -686,33 +985,89 @@ export function createSupabaseRouter(): express.Router {
         );
 
         if (mainErr) {
-          res.status(500).json({
+          const rlsHint =
+            (mainErr.code === '42501' || (mainErr.message || '').toLowerCase().includes('row-level security')) &&
+            req.dbProfileRole !== 'admin'
+              ? req.dbProfileExists
+                ? ` O perfil em public.profiles está como "${req.dbProfileRole ?? 'indefinido'}" em vez de "admin".`
+                : ' O registro deste usuário ainda não existe em public.profiles.'
+              : '';
+          res.status(mainErr.code === '42501' ? 403 : 500).json({
             ok: false,
-            error: formatSupabaseErrorMessage(
+            code: mainErr.code,
+            dbProfileExists: req.dbProfileExists ?? false,
+            dbProfileRole: req.dbProfileRole ?? null,
+            error: `${formatSupabaseErrorMessage(
               mainErr,
               'Não foi possível salvar a Base Oficial do jogo no Supabase.'
-            ),
+            )}${rlsHint}`,
           });
           return;
         }
 
-        // Sincroniza tabela normalizada global_club_overrides
-        await client.from('global_club_overrides').delete().neq('club_id', '__never__');
+        // Sincroniza tabela normalizada global_club_overrides via upsert seguro
         if (clubRows.length > 0) {
-          await client.from('global_club_overrides').insert(
-            clubRows.map((row) => ({ ...row, updated_by: user.id }))
-          );
+          const { error: clubUpsertErr } = await client
+            .from('global_club_overrides')
+            .upsert(
+              clubRows.map((row) => ({ ...row, updated_by: user.id })),
+              { onConflict: 'club_id' }
+            );
+          if (clubUpsertErr) {
+            res.status(clubUpsertErr.code === '42501' ? 403 : 500).json({
+              ok: false,
+              code: clubUpsertErr.code,
+              error: formatSupabaseErrorMessage(
+                clubUpsertErr,
+                'A Base Oficial foi salva, mas falhou ao sincronizar os clubes/escudos em global_club_overrides.'
+              ),
+            });
+            return;
+          }
+        }
+        const activeClubIds = new Set(clubRows.map((r) => String(r.club_id)));
+        const { data: existingClubRows } = await client
+          .from('global_club_overrides')
+          .select('club_id');
+        const obsoleteClubIds = (existingClubRows ?? [])
+          .map((r) => String(r.club_id))
+          .filter((id) => !activeClubIds.has(id));
+        if (obsoleteClubIds.length > 0) {
+          await client.from('global_club_overrides').delete().in('club_id', obsoleteClubIds);
         }
 
-        // Sincroniza tabela normalizada global_competition_trophies
-        await client
-          .from('global_competition_trophies')
-          .delete()
-          .neq('competition_key', '__never__');
+        // Sincroniza tabela normalizada global_competition_trophies via upsert seguro
         if (trophyRows.length > 0) {
-          await client.from('global_competition_trophies').insert(
-            trophyRows.map((row) => ({ ...row, updated_by: user.id }))
-          );
+          const { error: trophyUpsertErr } = await client
+            .from('global_competition_trophies')
+            .upsert(
+              trophyRows.map((row) => ({ ...row, updated_by: user.id })),
+              { onConflict: 'competition_key' }
+            );
+          if (trophyUpsertErr) {
+            res.status(trophyUpsertErr.code === '42501' ? 403 : 500).json({
+              ok: false,
+              code: trophyUpsertErr.code,
+              error: formatSupabaseErrorMessage(
+                trophyUpsertErr,
+                'A Base Oficial foi salva, mas falhou ao sincronizar os troféus em global_competition_trophies.'
+              ),
+            });
+            return;
+          }
+        }
+        const activeTrophyKeys = new Set(trophyRows.map((r) => r.competition_key));
+        const { data: existingTrophyRows } = await client
+          .from('global_competition_trophies')
+          .select('competition_key');
+        const obsoleteTrophyKeys = (existingTrophyRows ?? [])
+          .map((r) => String(r.competition_key))
+          .filter((key) => !activeTrophyKeys.has(key));
+        if (obsoleteTrophyKeys.length > 0) {
+          await client
+            .from('global_competition_trophies')
+            .delete()
+            .in('competition_key', obsoleteTrophyKeys);
         }
 
         res.status(200).json({

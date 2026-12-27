@@ -4,6 +4,7 @@ import {
   ClubTactics,
   Fixture,
   FormationId,
+  GameDifficulty,
   MatchEvent,
   MatchStats,
   Mentality,
@@ -16,6 +17,7 @@ import {
 import {
   FORMATION_SLOTS,
   MAX_BENCH_SIZE,
+  autoReplaceUnavailableStarters,
   selectBestBench,
   selectBestStartingXI,
 } from './squadGenerator';
@@ -25,6 +27,7 @@ import {
   getAggregateBeforeSecondLeg,
   simulatePenaltyShootout,
 } from './tournamentEngine';
+import { processMarketInterestTick } from './transferWindow';
 
 export const MAX_SUBSTITUTIONS = 5;
 
@@ -42,6 +45,7 @@ export interface LiveTeamState {
   benchIds: string[]; // reservas disponíveis no banco (até 12)
   subbedOutIds: string[]; // já saíram
   sentOffIds: string[]; // expulsos
+  directRedSentOffIds?: string[]; // expulsos por vermelho direto (2 jogos de suspensão)
   injuredIds: Record<string, 'LEVE' | 'GRAVE'>; // lesionados durante o jogo
   yellowCards: Record<string, number>;
   substitutionsUsed: number;
@@ -75,6 +79,7 @@ export interface LiveMatchState {
   publico: number;
   renda: number;
   requiresUserAttention?: string | null; // ex: jogador do usuário lesionado em campo
+  difficulty?: GameDifficulty;
 }
 
 interface TeamPowerProfile {
@@ -360,11 +365,20 @@ export function createLiveMatchState(
   awayClub: Club,
   homePlayers: Player[],
   awayPlayers: Player[],
-  userClubId?: string,
-  allFixtures?: Fixture[]
+  _userClubId?: string,
+  allFixtures?: Fixture[],
+  difficulty?: GameDifficulty
 ): LiveMatchState {
-  const homeLineup = buildValidatedLineup(homeClub, homePlayers, homeClub.id !== userClubId);
-  const awayLineup = buildValidatedLineup(awayClub, awayPlayers, awayClub.id !== userClubId);
+  const homeHealed = {
+    ...homeClub,
+    tatica: autoReplaceUnavailableStarters(homeClub, homePlayers).tactics,
+  };
+  const awayHealed = {
+    ...awayClub,
+    tatica: autoReplaceUnavailableStarters(awayClub, awayPlayers).tactics,
+  };
+  const homeLineup = buildValidatedLineup(homeHealed, homePlayers, true);
+  const awayLineup = buildValidatedLineup(awayHealed, awayPlayers, true);
 
   const isKnockoutDecider = Boolean(fixture.isMataMata && (fixture.perna === 2 || !fixture.perna));
   const agg =
@@ -407,6 +421,7 @@ export function createLiveMatchState(
     isKnockoutDecider,
     firstLegHomeAgg: agg?.firstLegHomeGolsForCurrentHome ?? 0,
     firstLegAwayAgg: agg?.firstLegAwayGolsForCurrentAway ?? 0,
+    difficulty,
     home: {
       clubId: homeClub.id,
       clubNome: homeClub.nome,
@@ -421,6 +436,7 @@ export function createLiveMatchState(
       benchIds: homeLineup.benchIds,
       subbedOutIds: [],
       sentOffIds: [],
+      directRedSentOffIds: [],
       injuredIds: {},
       yellowCards: {},
       substitutionsUsed: 0,
@@ -439,6 +455,7 @@ export function createLiveMatchState(
       benchIds: awayLineup.benchIds,
       subbedOutIds: [],
       sentOffIds: [],
+      directRedSentOffIds: [],
       injuredIds: {},
       yellowCards: {},
       substitutionsUsed: 0,
@@ -614,6 +631,7 @@ export function simulateNextMinute(
       onPitchIds: [...prevState.home.onPitchIds],
       benchIds: [...prevState.home.benchIds],
       sentOffIds: [...prevState.home.sentOffIds],
+      directRedSentOffIds: [...(prevState.home.directRedSentOffIds ?? [])],
       injuredIds: { ...prevState.home.injuredIds },
       yellowCards: { ...prevState.home.yellowCards },
     },
@@ -622,26 +640,49 @@ export function simulateNextMinute(
       onPitchIds: [...prevState.away.onPitchIds],
       benchIds: [...prevState.away.benchIds],
       sentOffIds: [...prevState.away.sentOffIds],
+      directRedSentOffIds: [...(prevState.away.directRedSentOffIds ?? [])],
       injuredIds: { ...prevState.away.injuredIds },
       yellowCards: { ...prevState.away.yellowCards },
     },
     requiresUserAttention: null,
   };
 
-  const homePower = computeTeamMatchPower(
+  let homePower = computeTeamMatchPower(
     state.home,
     state.playersById,
     state.liveEnergy,
     true,
     homeClubReputation
   );
-  const awayPower = computeTeamMatchPower(
+  let awayPower = computeTeamMatchPower(
     state.away,
     state.playersById,
     state.liveEnergy,
     false,
     awayClubReputation
   );
+
+  // Ajuste de dificuldade para o adversário do usuário
+  if (userClubId && prevState.difficulty) {
+    const oppMult = prevState.difficulty === 'DIFICIL' ? 1.07 : 0.93;
+    if (state.home.clubId === userClubId) {
+      awayPower = {
+        ...awayPower,
+        attack: awayPower.attack * oppMult,
+        midfield: awayPower.midfield * oppMult,
+        defense: awayPower.defense * oppMult,
+        overall: awayPower.overall * oppMult,
+      };
+    } else if (state.away.clubId === userClubId) {
+      homePower = {
+        ...homePower,
+        attack: homePower.attack * oppMult,
+        midfield: homePower.midfield * oppMult,
+        defense: homePower.defense * oppMult,
+        overall: homePower.overall * oppMult,
+      };
+    }
+  }
 
   // 1. Atualiza minutos jogados e desgaste de energia por minuto
   const drainForSide = (team: LiveTeamState, drainFactor: number) => {
@@ -857,10 +898,11 @@ export function simulateNextMinute(
           id: `ev-red2-${nextMinute}-${culprit.id}`,
           minuto: nextMinute,
           tipo: 'CARTAO_VERMELHO',
+          cartaoTipo: 'SEGUNDO_AMARELO',
           clubId: team.clubId,
           playerId: culprit.id,
           playerNome: culprit.nome,
-          descricao: `Expulso! ${culprit.nome} (${team.clubNome}) recebe o segundo cartão amarelo e deixa a equipe com um a menos.`,
+          descricao: `Expulso! ${culprit.nome} (${team.clubNome}) recebe o segundo cartão amarelo (1 jogo de suspensão).`,
         });
       } else {
         team.yellowCards[culprit.id] = 1;
@@ -872,6 +914,7 @@ export function simulateNextMinute(
           id: `ev-yel-${nextMinute}-${culprit.id}`,
           minuto: nextMinute,
           tipo: 'CARTAO_AMARELO',
+          cartaoTipo: 'AMARELO',
           clubId: team.clubId,
           playerId: culprit.id,
           playerNome: culprit.nome,
@@ -879,10 +922,11 @@ export function simulateNextMinute(
         });
       }
     } else if (cardRoll < 0.161) {
-      // Vermelho Direto (raro)
+      // Vermelho Direto -> 2 jogos de suspensão!
       const culprit = outfield[Math.floor(Math.random() * outfield.length)];
       team.onPitchIds = team.onPitchIds.filter((id) => id !== culprit.id);
       team.sentOffIds.push(culprit.id);
+      team.directRedSentOffIds = [...(team.directRedSentOffIds ?? []), culprit.id];
       if (side === 'home') state.stats.cartoesVermelhosHome++;
       else state.stats.cartoesVermelhosAway++;
       state.ratings[culprit.id] = clamp((state.ratings[culprit.id] ?? 6.3) - 1.8, 4.0, 10.0);
@@ -891,10 +935,11 @@ export function simulateNextMinute(
         id: `ev-red-${nextMinute}-${culprit.id}`,
         minuto: nextMinute,
         tipo: 'CARTAO_VERMELHO',
+        cartaoTipo: 'VERMELHO_DIRETO',
         clubId: team.clubId,
         playerId: culprit.id,
         playerNome: culprit.nome,
-        descricao: `Cartão vermelho direto! ${culprit.nome} (${team.clubNome}) entra forte demais e é expulso de campo!`,
+        descricao: `Cartão vermelho direto! ${culprit.nome} (${team.clubNome}) é expulso e pegará 2 jogos de suspensão!`,
       });
     }
   };
@@ -1022,7 +1067,9 @@ export function simulateFullMatch(
   awayClub: Club,
   homePlayers: Player[],
   awayPlayers: Player[],
-  allFixtures?: Fixture[]
+  allFixtures?: Fixture[],
+  userClubId?: string,
+  difficulty?: GameDifficulty
 ): LiveMatchState {
   let state = createLiveMatchState(
     fixture,
@@ -1030,11 +1077,12 @@ export function simulateFullMatch(
     awayClub,
     homePlayers,
     awayPlayers,
-    undefined,
+    userClubId,
     allFixtures
   );
+  state = { ...state, difficulty };
   while (!state.finalizado && state.minuto < 90) {
-    state = simulateNextMinute(state, homeClub.reputacao, awayClub.reputacao);
+    state = simulateNextMinute(state, homeClub.reputacao, awayClub.reputacao, userClubId);
   }
   return state;
 }
@@ -1306,6 +1354,7 @@ export function commitMatchdayToCareer(
         ).length;
         const yellows = team.yellowCards[pid] ?? 0;
         const reds = team.sentOffIds.includes(pid) ? 1 : 0;
+        const isDirectRed = (team.directRedSentOffIds ?? []).includes(pid);
         const injuryType = team.injuredIds[pid];
         const injuryRounds =
           injuryType === 'GRAVE'
@@ -1323,6 +1372,8 @@ export function commitMatchdayToCareer(
           reds * 5;
 
         const endingEnergy = clamp(Math.round(res.liveEnergy[pid] ?? 75), 15, 100);
+        // Vermelho direto = 2 jogos de suspensão; 2º amarelo = 1 jogo
+        const redSuspension = isDirectRed ? 2 : reds > 0 ? 1 : 0;
 
         playerMatchDelta.set(pid, {
           played: true,
@@ -1334,7 +1385,7 @@ export function commitMatchdayToCareer(
           vermelhos: reds,
           rating,
           injuryRounds,
-          suspendedRounds: reds > 0 ? 1 : 0,
+          suspendedRounds: redSuspension,
         });
       }
     };
@@ -1384,10 +1435,23 @@ export function commitMatchdayToCareer(
       ) / 100;
 
     const prevYellows = p.estatisticas.cartoesAmarelos;
+    const prevAccum = p.estatisticas.amarelosAcumulados ?? (prevYellows % 3);
     const nextYellows = prevYellows + delta.amarelos;
-    // Regra do Brasileirão: suspensão automática a cada 3 cartões amarelos acumulados
-    const yellowSuspension =
-      Math.floor(nextYellows / 3) > Math.floor(prevYellows / 3) ? 1 : 0;
+    let nextAccum = prevAccum;
+    let yellowSuspension = 0;
+
+    // 2º amarelo no mesmo jogo já gera 1 jogo de suspensão (vermelho indireto)
+    // Vermelho direto gera 2 jogos de suspensão
+    // Cartão amarelo simples acumula; ao chegar no 3º -> 1 jogo de suspensão e zera o contador
+    if (delta.amarelos === 1 && delta.vermelhos === 0) {
+      const candidateAccum = prevAccum + 1;
+      if (candidateAccum >= 3) {
+        yellowSuspension = 1;
+        nextAccum = 0;
+      } else {
+        nextAccum = candidateAccum;
+      }
+    }
 
     return {
       ...p,
@@ -1405,6 +1469,7 @@ export function commitMatchdayToCareer(
         cartoesAmarelos: nextYellows,
         cartoesVermelhos: p.estatisticas.cartoesVermelhos + delta.vermelhos,
         notaMedia: nextNotaMedia,
+        amarelosAcumulados: nextAccum,
       },
     };
   });
@@ -1482,13 +1547,20 @@ export function commitMatchdayToCareer(
     return { ...comp, rodadaAtual };
   });
 
+  // Escala automaticamente substitutos da mesma posição para qualquer titular suspenso/lesionado
+  const healedClubs: Club[] = updatedClubs.map((c) => {
+    const squad = updatedPlayers.filter((p) => p.clubId === c.id);
+    const { tactics } = autoReplaceUnavailableStarters(c, squad);
+    return { ...c, tatica: tactics };
+  });
+
   // Avança data atual para 1 dia após o jogo disputado
   const nextDate = addDaysISO(userMatchResult.data, 1);
 
   const preAdvanceCareer: CareerSave = {
     ...career,
     atualizadoEm: new Date().toISOString(),
-    clubes: updatedClubs,
+    clubes: healedClubs,
     jogadores: updatedPlayers,
     financasHistorico: newTransactions,
     temporada: {
@@ -1502,6 +1574,7 @@ export function commitMatchdayToCareer(
     },
   };
 
-  // Avança fases de mata-mata (Estaduais, Copa do Brasil, Libertadores, Sul-Americana, Mundial) e credita premiações
-  return advanceAllTournaments(preAdvanceCareer);
+  // Avança fases de mata-mata e processa janelas de transferências + propostas por jogadores listados
+  const afterTournaments = advanceAllTournaments(preAdvanceCareer);
+  return processMarketInterestTick(afterTournaments, afterTournaments.temporada.dataAtual);
 }

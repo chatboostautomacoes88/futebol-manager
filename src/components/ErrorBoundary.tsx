@@ -23,7 +23,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: unknown) {
-    console.error('Brasileiro Manager ErrorBoundary:', error);
+    console.error('Brazuka Manager ErrorBoundary:', error);
   }
 
   render() {
@@ -39,7 +39,7 @@ export class ErrorBoundary extends React.Component<
                 Ops! Algo interrompeu esta tela
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Seu progresso continua salvo automaticamente no navegador. Clique abaixo para recarregar o jogo com segurança.
+                Seu progresso continua salvo na sua conta na nuvem. Clique abaixo para recarregar o jogo com segurança.
               </p>
             </div>
             <button

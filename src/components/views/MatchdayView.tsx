@@ -176,7 +176,8 @@ export function MatchdayView({
       homePlayers,
       awayPlayers,
       userClub.id,
-      career.temporada.partidas
+      career.temporada.partidas,
+      career.dificuldade ?? 'FACIL'
     );
     setLiveMatch(initial);
     setHalfTimePaused(false);
@@ -192,7 +193,9 @@ export function MatchdayView({
       awayClub,
       homePlayers,
       awayPlayers,
-      career.temporada.partidas
+      career.temporada.partidas,
+      userClub.id,
+      career.dificuldade ?? 'FACIL'
     );
     setLiveMatch(finalState);
     setIsPlaying(false);
@@ -206,7 +209,7 @@ export function MatchdayView({
     setHalfTimePaused(false);
     let current = liveMatch;
     while (!current.finalizado && current.minuto < 90) {
-      current = simulateNextMinute(current, homeClub.reputacao, awayClub.reputacao);
+      current = simulateNextMinute(current, homeClub.reputacao, awayClub.reputacao, userClub.id);
     }
     setLiveMatch(current);
   };
@@ -320,7 +323,8 @@ export function MatchdayView({
       homePlayers,
       awayPlayers,
       userClub.id,
-      career.temporada.partidas
+      career.temporada.partidas,
+      career.dificuldade ?? 'FACIL'
     );
     const homePower = computeTeamMatchPower(
       previewState.home,

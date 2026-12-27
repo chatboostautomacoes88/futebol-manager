@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
+  Bell,
+  CalendarDays,
   Camera,
   Check,
   ChevronLeft,
@@ -11,7 +13,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { CareerSave, Club, Division, Player, PlayerPosition } from '../../types';
+import { CareerSave, Club, Division, IncomingTransferOffer, Player, PlayerPosition } from '../../types';
 import {
   formatCurrencyBRL,
   formatCurrencyEUR,
@@ -26,6 +28,7 @@ import {
   getPlayerMarketValueEUR,
   isFreeAgentPlayer,
 } from '../../engine/transferNegotiation';
+import { getTransferWindowStatus } from '../../engine/transferWindow';
 import { ClubBadge } from '../ClubBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { TransferNegotiationModal } from './TransferNegotiationModal';
@@ -36,6 +39,8 @@ interface MarketViewProps {
   isAdmin?: boolean;
   onCompleteTransfer: (payload: CompletedTransferPayload) => void;
   onSellPlayer: (playerId: string) => void;
+  onAcceptOffer?: (offerId: string) => void;
+  onRejectOffer?: (offerId: string) => void;
   onToggleTransferList: (playerId: string) => void;
   onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
 }
@@ -48,10 +53,12 @@ export function MarketView({
   isAdmin = false,
   onCompleteTransfer,
   onSellPlayer,
+  onAcceptOffer,
+  onRejectOffer,
   onToggleTransferList,
   onUpdatePlayerPhotoUrl,
 }: MarketViewProps) {
-  const [tab, setTab] = useState<'scout' | 'free' | 'own'>('scout');
+  const [tab, setTab] = useState<'scout' | 'free' | 'own' | 'offers'>('scout');
   const [search, setSearch] = useState('');
   const [posFilter, setPosFilter] = useState<'ALL' | PlayerPosition>('ALL');
   const [divFilter, setDivFilter] = useState<'ALL' | Division>('ALL');
@@ -79,6 +86,21 @@ export function MarketView({
   const userSquadCount = useMemo(
     () => career.jogadores.filter((p) => p.clubId === userClub.id).length,
     [career.jogadores, userClub.id]
+  );
+
+  const windowStatus = useMemo(
+    () => getTransferWindowStatus(career.temporada.dataAtual),
+    [career.temporada.dataAtual]
+  );
+
+  const pendingOffers: IncomingTransferOffer[] = useMemo(
+    () => (career.propostasRecebidas ?? []).filter((o) => o.status === 'PENDENTE'),
+    [career.propostasRecebidas]
+  );
+
+  const playerMap = useMemo(
+    () => new Map(career.jogadores.map((p) => [p.id, p])),
+    [career.jogadores]
   );
 
   const otherClubsPlayersCount = career.jogadores.length - userSquadCount - freeAgentsCount;
@@ -200,6 +222,26 @@ export function MarketView({
           >
             Vendas &amp; Lista ({userSquadCount})
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('offers');
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              tab === 'offers'
+                ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            Propostas
+            {pendingOffers.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-[10px] font-bold leading-none">
+                {pendingOffers.length}
+              </span>
+            )}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
@@ -209,16 +251,123 @@ export function MarketView({
               {formatCurrencyBRL(userClub.orcamentoAtual, true)}
             </span>
           </div>
-          <span className="text-slate-700" aria-hidden="true">·</span>
-          <div>
-            <span className="text-slate-400">Janela: </span>
-            <span className="text-emerald-400 font-medium">
-              {career.temporada.janelaTransferenciasAberta ? 'Aberta' : 'Fechada'}
-            </span>
-          </div>
         </div>
       </section>
 
+      {/* Transfer Window Status Strip */}
+      <section className="bg-[#121824] border border-slate-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+        <div className="flex items-start sm:items-center gap-2.5">
+          <CalendarDays
+            className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
+              windowStatus.isInternationalOpen ? 'text-emerald-400' : 'text-amber-400'
+            }`}
+          />
+          <div>
+            <span
+              className={`font-semibold ${
+                windowStatus.isInternationalOpen ? 'text-emerald-400' : 'text-amber-300'
+              }`}
+            >
+              {windowStatus.activeWindowLabel}
+            </span>
+            <span className="text-slate-500 mx-1.5">·</span>
+            <span className="text-slate-300">{windowStatus.periodLabel}</span>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {windowStatus.nextWindowLabel}
+            </div>
+          </div>
+        </div>
+        <div className="text-[11px] font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-2.5 py-1.5 self-start sm:self-center whitespace-nowrap">
+          Mercado Brasileiro: Aberto (sem limite)
+        </div>
+      </section>
+
+      {tab === 'offers' ? (
+        <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Propostas de Clubes Interessados ({pendingOffers.length})
+            </h3>
+            <span className="text-xs text-slate-400">
+              Liste jogadores na aba Vendas &amp; Lista para receber ofertas
+            </span>
+          </div>
+          {pendingOffers.length === 0 ? (
+            <div className="p-8 text-center space-y-2">
+              <p className="text-sm text-slate-300 font-medium">
+                Nenhuma proposta pendente no momento.
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Coloque jogadores do seu elenco à venda na aba &quot;Vendas &amp; Lista&quot; para receber propostas de clubes interessados automaticamente.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/70">
+              {pendingOffers.map((offer) => {
+                const player = playerMap.get(offer.playerId);
+                const buyer = clubMap.get(offer.buyerClubId);
+                if (!player || !buyer) return null;
+                return (
+                  <div
+                    key={offer.id}
+                    className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-800/20"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <ClubBadge club={buyer} size="md" />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-bold text-slate-100">{buyer.nome}</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-400">Série {buyer.divisao}</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="font-mono text-amber-300 font-semibold">
+                            {formatCurrencyBRL(offer.valorBRL, true)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-slate-300">
+                          <PlayerAvatar player={player} club={userClub} size="xs" />
+                          <span className="font-medium">{player.nome}</span>
+                          <span className={`font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                            {player.posicao}
+                          </span>
+                          <span className="font-mono text-slate-400">OVR {player.overall}</span>
+                          <span className="text-slate-500">
+                            (Mercado: {formatCurrencyBRL(player.valorMercado, true)})
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-relaxed">{offer.mensagem}</p>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          Recebida em {offer.data.split('-').reverse().join('/')} · Válida até{' '}
+                          {offer.expiraEm.split('-').reverse().join('/')}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onRejectOffer?.(offer.id)}
+                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+                      >
+                        Recusar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAcceptOffer?.(offer.id)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Aceitar Venda
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
       {/* Filter Bar */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
         <div className="sm:col-span-2">
@@ -499,6 +648,8 @@ export function MarketView({
           </table>
         </div>
       </section>
+        </>
+      )}
 
       {/* Two-Phase Transfer Negotiation Modal */}
       {negotiatingPlayer && (

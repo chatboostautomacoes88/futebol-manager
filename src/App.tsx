@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CareerSave, Club, ClubTactics, FinancialTransaction, NavSection, NewsItem } from './types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import {
+  CareerSave,
+  Club,
+  ClubTactics,
+  FinancialTransaction,
+  GameDifficulty,
+  NavSection,
+  NewsItem,
+} from './types';
 import { createNewCareer } from './engine/scheduleGenerator';
 import {
   MAX_BENCH_SIZE,
+  autoReplaceUnavailableStarters,
   detectClubFromSquadJson,
   generateSquadForClub,
   parseExternalSquadJson,
@@ -21,27 +31,24 @@ import {
   SQUAD_ROLE_LABELS,
   getUpfrontTransferCost,
 } from './engine/transferNegotiation';
+import { createIncomingOffersForListedPlayer } from './engine/transferWindow';
 import { formatCurrencyBRL, formatDateBR, sanitizeImageUrl } from './engine/formatters';
-import {
-  loadCareerFromStorage,
-  parseCareerJson,
-  saveCareerToStorage,
-} from './engine/storage';
+import { parseCareerJson } from './engine/storage';
 import {
   CustomDatabasePack,
   ParsedBulkClubEntry,
   applyBulkEntriesToCareer,
   applyCustomDatabaseToData,
+  applyGlobalPackMetadataToCareer,
   applyTrophiesToCompetitions,
   buildPreviewDatabaseData,
-  clearCustomDatabase,
   countCustomizedClubs,
   countCustomizedTrophies,
+  createEmptyCustomDatabase,
   extractTrophyMapFromCompetitions,
   getCustomClubLogosMap,
-  loadCustomDatabase,
   mergeBulkEntriesIntoPack,
-  saveCustomDatabase,
+  sanitizeCustomDatabasePack,
   updatePackLogos,
   updatePackPlayerPhotos,
   updatePackTrophies,
@@ -62,13 +69,35 @@ import { SeasonSummaryModal } from './components/views/SeasonSummaryModal';
 import { AuthModal } from './components/AuthModal';
 import { useCloudAccount } from './hooks/useCloudAccount';
 
+function getCareerIdFromUrl(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('career')?.trim();
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+function setCareerIdInUrl(careerId: string | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (careerId) {
+      url.searchParams.set('career', careerId);
+    } else {
+      url.searchParams.delete('career');
+    }
+    window.history.replaceState({}, '', url.toString());
+  } catch {
+    // ignore history errors
+  }
+}
+
 export default function App() {
-  const [savedCareer, setSavedCareer] = useState<CareerSave | null>(() =>
-    loadCareerFromStorage()
-  );
-  const [customDb, setCustomDb] = useState<CustomDatabasePack>(() => loadCustomDatabase());
+  const [customDb, setCustomDb] = useState<CustomDatabasePack>(() => createEmptyCustomDatabase());
   const [preGameEditorOpen, setPreGameEditorOpen] = useState(false);
   const [career, setCareer] = useState<CareerSave | null>(null);
+  const [restoringCareer, setRestoringCareer] = useState<boolean>(() => Boolean(getCareerIdFromUrl()));
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newGameConfirmOpen, setNewGameConfirmOpen] = useState(false);
@@ -77,6 +106,10 @@ export default function App() {
   const [importSquadClubId, setImportSquadClubId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const cloud = useCloudAccount();
+
+  const skipNextAutoSaveRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const restoredCareerAttemptRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -89,17 +122,75 @@ export default function App() {
   }, [toast]);
 
   // Carrega automaticamente a Base Oficial do jogo publicada pelo Admin no Supabase
+  // (re-executa após login/restauração de sessão para enviar o token autenticado)
   useEffect(() => {
+    if (cloud.hydrating) return;
     let active = true;
     void cloud.loadGlobalDbFromCloud().then((res) => {
-      if (!active || !res.ok || !res.pack) return;
-      saveCustomDatabase(res.pack);
-      setCustomDb(loadCustomDatabase());
+      if (!active || !res.ok) return;
+      if (!res.pack) {
+        if (cloud.isAdmin && res.code === '42501') {
+          showToast(
+            res.message ??
+              'Permissão de leitura negada no Supabase (42501). Execute o GRANT SELECT no SQL Editor.'
+          );
+        }
+        return;
+      }
+      const normalized = sanitizeCustomDatabasePack(res.pack);
+      setCustomDb(normalized);
+      setCareer((prev) => {
+        if (!prev) return prev;
+        const overlaid = applyGlobalPackMetadataToCareer(prev, normalized);
+        if (!overlaid.changed) return prev;
+        skipNextAutoSaveRef.current = true;
+        return overlaid.career;
+      });
     });
     return () => {
       active = false;
     };
-  }, [cloud.loadGlobalDbFromCloud]);
+  }, [cloud.hydrating, cloud.user?.id, cloud.isAdmin, cloud.loadGlobalDbFromCloud, showToast]);
+
+  // Ao recarregar a página com sessão ativa e ?career=<id>, restaura diretamente do Supabase
+  useEffect(() => {
+    if (cloud.hydrating) return;
+    if (!cloud.user) {
+      setRestoringCareer(false);
+      restoredCareerAttemptRef.current = false;
+      return;
+    }
+    if (career || restoredCareerAttemptRef.current) {
+      setRestoringCareer(false);
+      return;
+    }
+    const urlCareerId = getCareerIdFromUrl();
+    if (!urlCareerId) {
+      setRestoringCareer(false);
+      return;
+    }
+
+    restoredCareerAttemptRef.current = true;
+    setRestoringCareer(true);
+    void cloud.loadCareerFromCloud(urlCareerId).then((res) => {
+      if (res.ok && res.career) {
+        const overlaid = applyGlobalPackMetadataToCareer(res.career, customDb);
+        skipNextAutoSaveRef.current = true;
+        setCareer(overlaid.career);
+        setActiveSection('overview');
+      } else {
+        setCareerIdInUrl(null);
+      }
+      setRestoringCareer(false);
+    });
+  }, [cloud.hydrating, cloud.user, cloud.loadCareerFromCloud, career, customDb]);
+
+  // Sincroniza ?career=<id> na URL para manter o usuário na carreira ao recarregar
+  useEffect(() => {
+    if (!cloud.hydrating && cloud.user) {
+      setCareerIdInUrl(career?.id ?? null);
+    }
+  }, [career?.id, cloud.hydrating, cloud.user]);
 
   // Se o usuário perder permissão de admin (ex.: logout), fecha telas exclusivas de edição
   useEffect(() => {
@@ -111,14 +202,26 @@ export default function App() {
     }
   }, [cloud.isAdmin, activeSection]);
 
-  // Auto-persistência em localStorage sempre que o estado da carreira mudar
+  // Auto-persistência EXCLUSIVA no banco de dados (Supabase) com debounce
   useEffect(() => {
-    if (!career) return;
-    const res = saveCareerToStorage(career);
-    if (res.ok) {
-      setSavedCareer(career);
+    if (!career || !cloud.user) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
     }
-  }, [career]);
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    const snapshot = career;
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void cloud.saveCareerToCloud(snapshot, { silent: true });
+    }, 1500);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [career, cloud.user, cloud.saveCareerToCloud]);
 
   const userClub: Club | null = useMemo(() => {
     if (!career) return null;
@@ -154,8 +257,12 @@ export default function App() {
     [career]
   );
 
-  const handleStartNewCareer = (managerName: string, clubId: string) => {
-    let freshCareer = createNewCareer(managerName, clubId, 2026);
+  const handleStartNewCareer = (
+    managerName: string,
+    clubId: string,
+    difficulty: GameDifficulty = 'FACIL'
+  ) => {
+    let freshCareer = createNewCareer(managerName, clubId, 2026, difficulty);
     const customizedClubs = countCustomizedClubs(customDb);
     const customizedTrophies = countCustomizedTrophies(customDb);
 
@@ -187,45 +294,43 @@ export default function App() {
       };
     }
 
-    saveCareerToStorage(freshCareer);
-    setSavedCareer(freshCareer);
+    skipNextAutoSaveRef.current = true;
     setCareer(freshCareer);
+    setCareerIdInUrl(freshCareer.id);
     setPreGameEditorOpen(false);
     setActiveSection('overview');
-    showToast(
-      customizedClubs > 0 || customizedTrophies > 0
-        ? `Nova carreira iniciada com personalizações da Base Global aplicadas (${customizedClubs} clubes, ${customizedTrophies} troféus).`
-        : 'Nova carreira iniciada e salva automaticamente.'
-    );
+    void cloud.saveCareerToCloud(freshCareer, { silent: true }).then((res) => {
+      if (res.ok) {
+        showToast('Nova carreira iniciada e salva na sua conta.');
+      } else {
+        showToast(`Carreira iniciada. Aviso ao sincronizar: ${res.error ?? 'tente salvar novamente.'}`);
+      }
+    });
   };
 
   const handleContinueCareer = () => {
-    if (!savedCareer) return;
-    setCareer(savedCareer);
-    setActiveSection('overview');
+    const mostRecent = cloud.cloudCareers[0];
+    if (mostRecent) {
+      void handleLoadCloudCareer(mostRecent.careerId);
+    }
   };
 
   const handleManualSave = () => {
     if (!career) return;
-    const updated: CareerSave = { ...career, atualizadoEm: new Date().toISOString() };
-    const res = saveCareerToStorage(updated);
-    if (res.ok) {
-      setCareer(updated);
-      setSavedCareer(updated);
-      if (cloud.user) {
-        void cloud.saveCareerToCloud(updated).then((cloudRes) => {
-          showToast(
-            cloudRes.ok
-              ? 'Carreira salva no navegador e na nuvem.'
-              : `Salvo localmente. Nuvem: ${cloudRes.error ?? 'erro ao sincronizar.'}`
-          );
-        });
-      } else {
-        showToast('Carreira salva no navegador.');
-      }
-    } else {
-      showToast(res.error ?? 'Erro ao salvar carreira.');
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
     }
+    const updated: CareerSave = { ...career, atualizadoEm: new Date().toISOString() };
+    skipNextAutoSaveRef.current = true;
+    setCareer(updated);
+    void cloud.saveCareerToCloud(updated).then((cloudRes) => {
+      showToast(
+        cloudRes.ok
+          ? 'Carreira salva no banco de dados com sucesso.'
+          : (cloudRes.error ?? 'Erro ao salvar carreira no banco de dados.')
+      );
+    });
   };
 
   const handleCloudSignIn = async (email: string, password: string) => {
@@ -233,10 +338,10 @@ export default function App() {
     if (res.ok) {
       const pulled = await cloud.loadGlobalDbFromCloud();
       if (pulled.ok && pulled.pack) {
-        saveCustomDatabase(pulled.pack);
-        setCustomDb(loadCustomDatabase());
+        setCustomDb(sanitizeCustomDatabasePack(pulled.pack));
       }
-      showToast('Conta conectada ao Supabase.');
+      setAuthModalOpen(false);
+      showToast('Conta conectada com sucesso.');
     }
     return res;
   };
@@ -244,52 +349,65 @@ export default function App() {
   const handleCloudSignUp = async (email: string, password: string, displayName: string) => {
     const res = await cloud.signUp(email, password, displayName);
     if (res.ok && !res.requiresEmailConfirmation) {
-      showToast('Conta criada e conectada ao Supabase.');
+      setAuthModalOpen(false);
+      showToast('Conta criada e conectada com sucesso.');
     }
     return res;
   };
 
   const handleCloudSignOut = () => {
-    cloud.signOut();
-    setPreGameEditorOpen(false);
-    if (activeSection === 'editor') {
-      setActiveSection('overview');
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
     }
-    showToast('Você saiu da sua conta na nuvem.');
+    cloud.signOut();
+    setCareer(null);
+    setCareerIdInUrl(null);
+    setPreGameEditorOpen(false);
+    setActiveSection('overview');
+    showToast('Você saiu da sua conta.');
   };
 
   const handleSaveCareerCloud = async () => {
     if (!career) return;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     const updated: CareerSave = { ...career, atualizadoEm: new Date().toISOString() };
-    saveCareerToStorage(updated);
+    skipNextAutoSaveRef.current = true;
     setCareer(updated);
-    setSavedCareer(updated);
     const res = await cloud.saveCareerToCloud(updated);
     showToast(
       res.ok
-        ? 'Evolução da carreira salva na nuvem com sucesso.'
-        : (res.error ?? 'Não foi possível salvar na nuvem.')
+        ? 'Evolução da carreira salva no banco de dados com sucesso.'
+        : (res.error ?? 'Não foi possível salvar no banco de dados.')
     );
   };
 
   const handleLoadCloudCareer = async (careerId: string) => {
     const res = await cloud.loadCareerFromCloud(careerId);
     if (!res.ok || !res.career) {
-      showToast(res.error ?? 'Não foi possível carregar a carreira da nuvem.');
+      showToast(res.error ?? 'Não foi possível carregar a carreira.');
       return;
     }
-    saveCareerToStorage(res.career);
-    setSavedCareer(res.career);
-    setCareer(res.career);
+    const overlaid = applyGlobalPackMetadataToCareer(res.career, customDb);
+    skipNextAutoSaveRef.current = true;
+    setCareer(overlaid.career);
+    setCareerIdInUrl(overlaid.career.id);
     setPreGameEditorOpen(false);
     setActiveSection('overview');
-    showToast('Carreira carregada da nuvem com sucesso.');
+    showToast('Carreira carregada do banco de dados.');
   };
 
   const handleDeleteCloudCareer = async (careerId: string) => {
     const res = await cloud.deleteCareerFromCloud(careerId);
+    if (res.ok && career?.id === careerId) {
+      setCareer(null);
+      setCareerIdInUrl(null);
+    }
     showToast(
-      res.ok ? 'Carreira removida da nuvem.' : (res.error ?? 'Erro ao remover carreira na nuvem.')
+      res.ok ? 'Carreira removida da sua conta.' : (res.error ?? 'Erro ao remover carreira.')
     );
   };
 
@@ -309,15 +427,14 @@ export default function App() {
   const handleReloadGlobalDb = async () => {
     const res = await cloud.loadGlobalDbFromCloud();
     if (!res.ok) {
-      showToast(res.error ?? 'Erro ao carregar Base Oficial do Supabase.');
+      showToast(res.error ?? 'Erro ao atualizar dados do servidor.');
       return;
     }
     if (!res.pack) {
-      showToast('Nenhuma Base Oficial publicada ainda no Supabase.');
+      showToast('Nenhuma atualização disponível no momento.');
       return;
     }
-    saveCustomDatabase(res.pack);
-    const normalized = loadCustomDatabase();
+    const normalized = sanitizeCustomDatabasePack(res.pack);
     setCustomDb(normalized);
     if (career && normalized.competitionTrophies) {
       setCareer({
@@ -332,18 +449,22 @@ export default function App() {
         },
       });
     }
-    showToast('Base Oficial atualizada do Supabase.');
+    showToast('Dados atualizados com sucesso.');
   };
 
   const handleImportCareerJson = (rawJson: string): { ok: boolean; message: string } => {
+    if (!cloud.isAdmin) {
+      return { ok: false, message: 'Apenas o administrador pode importar arquivos JSON.' };
+    }
     try {
       const imported = parseCareerJson(rawJson);
-      saveCareerToStorage(imported);
-      setSavedCareer(imported);
+      skipNextAutoSaveRef.current = true;
       setCareer(imported);
+      setCareerIdInUrl(imported.id);
       setActiveSection('overview');
-      showToast('Save importado com sucesso.');
-      return { ok: true, message: 'Save importado e carregado com sucesso.' };
+      void cloud.saveCareerToCloud(imported, { silent: true });
+      showToast('Save importado e sincronizado com o banco de dados.');
+      return { ok: true, message: 'Save importado e salvo no banco de dados.' };
     } catch (err) {
       return {
         ok: false,
@@ -361,15 +482,177 @@ export default function App() {
     });
   };
 
+  const handleSaveTactics = (tactics: ClubTactics) => {
+    if (!career || !userClub) return;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const updated: CareerSave = {
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      clubes: career.clubes.map((c) => (c.id === userClub.id ? { ...c, tatica: tactics } : c)),
+    };
+    skipNextAutoSaveRef.current = true;
+    setCareer(updated);
+    void cloud.saveCareerToCloud(updated, { silent: true }).then((res) => {
+      showToast(
+        res.ok
+          ? 'Tática e escalação salvas no banco de dados!'
+          : `Erro ao salvar tática: ${res.error ?? 'tente novamente.'}`
+      );
+    });
+  };
+
   const handleToggleTransferList = (playerId: string) => {
+    if (!career) return;
+    const targetPlayer = career.jogadores.find((p) => p.id === playerId);
+    if (!targetPlayer) return;
+    const willList = !targetPlayer.listadoTransferencia;
+
+    const updatedPlayers = career.jogadores.map((p) =>
+      p.id === playerId ? { ...p, listadoTransferencia: willList } : p
+    );
+
+    let nextOffers = career.propostasRecebidas ?? [];
+    let nextNews = career.noticias ?? [];
+    let toastMsg = willList
+      ? `${targetPlayer.nome} listado no mercado de transferências.`
+      : `${targetPlayer.nome} retirado da lista de transferências.`;
+
+    if (willList && targetPlayer.clubId === career.clubIdUsuario) {
+      const tempCareer: CareerSave = { ...career, jogadores: updatedPlayers };
+      const generated = createIncomingOffersForListedPlayer(tempCareer, targetPlayer, 1);
+      if (generated.offers.length > 0) {
+        nextOffers = [...generated.offers, ...nextOffers].slice(0, 40);
+        nextNews = [...generated.news, ...nextNews].slice(0, 35);
+        const buyer = career.clubes.find((c) => c.id === generated.offers[0].buyerClubId);
+        toastMsg = `${targetPlayer.nome} listado! ${
+          buyer ? buyer.nome : 'Um clube'
+        } já demonstrou interesse — confira na aba Propostas.`;
+      }
+    } else if (!willList) {
+      // Remove propostas pendentes se o atleta for retirado do mercado? Mantém as recebidas até expirarem para realismo
+    }
+
+    setCareer({
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      jogadores: updatedPlayers,
+      propostasRecebidas: nextOffers,
+      noticias: nextNews,
+    });
+    showToast(toastMsg);
+  };
+
+  const handleAcceptIncomingOffer = (offerId: string) => {
+    if (!career || !userClub) return;
+    const offer = (career.propostasRecebidas ?? []).find(
+      (o) => o.id === offerId && o.status === 'PENDENTE'
+    );
+    if (!offer) return;
+    const player = career.jogadores.find(
+      (p) => p.id === offer.playerId && p.clubId === userClub.id
+    );
+    const buyer = career.clubes.find((c) => c.id === offer.buyerClubId);
+    if (!player || !buyer) return;
+
+    const updatedPlayers = career.jogadores.map((p) =>
+      p.id === player.id
+        ? { ...p, clubId: buyer.id, listadoTransferencia: false }
+        : p
+    );
+
+    const remainingUserPlayers = updatedPlayers.filter((p) => p.clubId === userClub.id);
+    const updatedUserStarters = userClub.tatica.titularesIds.filter((id) => id !== player.id);
+    const nextXI =
+      updatedUserStarters.length === 11
+        ? updatedUserStarters
+        : selectBestStartingXI(remainingUserPlayers, userClub.tatica.formacao);
+    const nextBench = selectBestBench(remainingUserPlayers, nextXI, MAX_BENCH_SIZE);
+
+    const updatedClubs = career.clubes.map((c) => {
+      if (c.id === userClub.id) {
+        return {
+          ...c,
+          orcamentoAtual: c.orcamentoAtual + offer.valorBRL,
+          tatica: {
+            ...c.tatica,
+            titularesIds: nextXI,
+            reservasIds: nextBench,
+            capitaoId:
+              c.tatica.capitaoId && nextXI.includes(c.tatica.capitaoId)
+                ? c.tatica.capitaoId
+                : nextXI[0],
+          },
+        };
+      }
+      if (c.id === buyer.id) {
+        const buyerSquad = updatedPlayers.filter((p) => p.clubId === buyer.id);
+        const healedBuyer = autoReplaceUnavailableStarters(
+          { ...c, orcamentoAtual: Math.max(0, c.orcamentoAtual - offer.valorBRL) },
+          buyerSquad
+        );
+        return {
+          ...c,
+          orcamentoAtual: Math.max(0, c.orcamentoAtual - offer.valorBRL),
+          tatica: healedBuyer.tactics,
+        };
+      }
+      return c;
+    });
+
+    const saleNews: NewsItem = {
+      id: `news-accept-${Date.now()}`,
+      data: career.temporada.dataAtual,
+      titulo: `${userClub.nome} aceita proposta e vende ${player.nome} ao ${buyer.nome}`,
+      resumo: `Transferência concluída por ${formatCurrencyBRL(offer.valorBRL, true)}.`,
+      tipo: 'VENDA',
+      playerId: player.id,
+      clubId: buyer.id,
+      fromClubId: userClub.id,
+      valor: offer.valorBRL,
+    };
+
+    const nextOffers = (career.propostasRecebidas ?? []).map((o) => {
+      if (o.id === offerId) return { ...o, status: 'ACEITA' as const };
+      if (o.playerId === player.id && o.status === 'PENDENTE') {
+        return { ...o, status: 'RECUSADA' as const };
+      }
+      return o;
+    });
+
+    setCareer({
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      clubes: updatedClubs,
+      jogadores: updatedPlayers,
+      propostasRecebidas: nextOffers,
+      financasHistorico: [
+        ...career.financasHistorico,
+        {
+          id: `tx-offer-${Date.now()}`,
+          data: career.temporada.dataAtual,
+          descricao: `Venda de ${player.nome} para ${buyer.nome} (proposta aceita)`,
+          categoria: 'TRANSFERENCIA',
+          valor: offer.valorBRL,
+        },
+      ],
+      noticias: [saleNews, ...(career.noticias ?? [])].slice(0, 35),
+    });
+    showToast(`${player.nome} vendido para o ${buyer.nome} por ${formatCurrencyBRL(offer.valorBRL, true)}!`);
+  };
+
+  const handleRejectIncomingOffer = (offerId: string) => {
     if (!career) return;
     setCareer({
       ...career,
       atualizadoEm: new Date().toISOString(),
-      jogadores: career.jogadores.map((p) =>
-        p.id === playerId ? { ...p, listadoTransferencia: !p.listadoTransferencia } : p
+      propostasRecebidas: (career.propostasRecebidas ?? []).map((o) =>
+        o.id === offerId ? { ...o, status: 'RECUSADA' as const } : o
       ),
     });
+    showToast('Proposta recusada.');
   };
 
   const handleCommitMatchResult = (result: LiveMatchState) => {
@@ -796,14 +1079,14 @@ export default function App() {
         showToast('Apenas o administrador pode alterar a Base Oficial do jogo.');
         return;
       }
-      const res = saveCustomDatabase(nextPack);
       setCustomDb(nextPack);
-      if (!res.ok && res.error) {
-        showToast(res.error);
-      }
       void cloud.publishGlobalDbToCloud(nextPack).then((pubRes) => {
-        if (!pubRes.ok && pubRes.error) {
-          showToast(`Salvo localmente. Supabase: ${pubRes.error}`);
+        if (pubRes.ok) {
+          showToast(
+            `Base Oficial salva no Supabase (${pubRes.clubsCount ?? 0} clubes, ${pubRes.trophiesCount ?? 0} troféus).`
+          );
+        } else if (pubRes.error) {
+          showToast(`Erro ao salvar no Supabase: ${pubRes.error}`);
         }
       });
     },
@@ -814,6 +1097,10 @@ export default function App() {
     logoUpdates: Record<string, string>,
     alsoSaveGlobal: boolean
   ) => {
+    if (!cloud.isAdmin) {
+      showToast('Apenas o administrador pode alterar escudos oficiais.');
+      return;
+    }
     const count = Object.keys(logoUpdates).length;
     if (count === 0) return;
 
@@ -840,6 +1127,10 @@ export default function App() {
     updates: Array<{ playerId: string; clubId: string; playerName: string; photoUrl: string }>,
     alsoSaveGlobal: boolean
   ) => {
+    if (!cloud.isAdmin) {
+      showToast('Apenas o administrador pode alterar fotos oficiais.');
+      return;
+    }
     if (updates.length === 0) return;
 
     if (career) {
@@ -873,6 +1164,10 @@ export default function App() {
     trophyUpdates: Record<string, string>,
     alsoSaveGlobal: boolean
   ) => {
+    if (!cloud.isAdmin) {
+      showToast('Apenas o administrador pode alterar troféus oficiais.');
+      return;
+    }
     const count = Object.keys(trophyUpdates).length;
     if (count === 0) return;
 
@@ -902,6 +1197,10 @@ export default function App() {
     trophies: Record<string, string> | undefined,
     alsoSaveGlobal: boolean
   ) => {
+    if (!cloud.isAdmin) {
+      showToast('Apenas o administrador pode importar dados oficiais em lote.');
+      return;
+    }
     const trophyCount = trophies ? Object.keys(trophies).length : 0;
     if (entries.length === 0 && trophyCount === 0) return;
 
@@ -943,13 +1242,58 @@ export default function App() {
       showToast('Apenas o administrador pode restaurar a Base Oficial do jogo.');
       return;
     }
-    const emptyPack = clearCustomDatabase();
+    const emptyPack = createEmptyCustomDatabase();
     setCustomDb(emptyPack);
-    void cloud.clearGlobalDbInCloud();
-    showToast('Base Oficial restaurada para o padrão original.');
+    void cloud.clearGlobalDbInCloud().then((res) => {
+      showToast(
+        res.ok
+          ? 'Base Oficial restaurada no Supabase.'
+          : (res.error ?? 'Erro ao restaurar Base Oficial.')
+      );
+    });
   };
 
-  // Tela Inicial (Novo Jogo / Continuar Carreira / Editor Global Pré-Jogo somente Admin)
+  // Tela de carregamento inicial enquanto restaura sessão do servidor (sem piscar tela de login)
+  if (cloud.hydrating || restoringCareer) {
+    return (
+      <div className="min-h-screen bg-[#0B0F17] flex flex-col items-center justify-center gap-4 p-6">
+        <img
+          src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+          alt="Brazuka Manager"
+          className="w-24 h-24 object-contain drop-shadow-[0_6px_18px_rgba(16,185,129,0.2)]"
+        />
+        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-300">
+          <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+          <span>{restoringCareer ? 'Carregando sua carreira...' : 'Restaurando sua sessão...'}</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Tela de Login / Cadastro (obrigatória pois não há salvamento local)
+  if (!cloud.user) {
+    return (
+      <>
+        <AuthModal
+          open
+          variant="gate"
+          busy={cloud.busy}
+          onSignIn={handleCloudSignIn}
+          onSignUp={handleCloudSignUp}
+        />
+        {toast && (
+          <div
+            role="status"
+            className="fixed bottom-5 right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
+          >
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // Tela Inicial (Novo Jogo / Carreiras na Nuvem / Editor Global Pré-Jogo somente Admin)
   if (!career || !userClub) {
     if (cloud.isAdmin && preGameEditorOpen && preGamePreviewData) {
       return (
@@ -984,7 +1328,7 @@ export default function App() {
     return (
       <>
         <NewGameScreen
-          existingSave={savedCareer}
+          existingSave={null}
           customDbCount={customDbCount}
           customClubLogos={customClubLogos}
           cloudUser={cloud.user}
@@ -1031,6 +1375,10 @@ export default function App() {
         seasonYear={career.temporada.ano}
         activeSection={activeSection}
         cloudUser={cloud.user}
+        pendingOffersCount={
+          (career.propostasRecebidas ?? []).filter((o) => o.status === 'PENDENTE').length
+        }
+        difficulty={career.dificuldade ?? 'FACIL'}
         onSelectSection={setActiveSection}
         onQuickSave={handleManualSave}
         onOpenAuth={() => setAuthModalOpen(true)}
@@ -1089,6 +1437,7 @@ export default function App() {
               isCustomSquad={career.elencosCustomizadosIds.includes(userClub.id)}
               isAdmin={cloud.isAdmin}
               onUpdateTactics={handleUpdateTactics}
+              onSaveTactics={handleSaveTactics}
               onToggleTransferList={handleToggleTransferList}
               onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
               onOpenSquadImport={() => {
@@ -1123,6 +1472,8 @@ export default function App() {
               isAdmin={cloud.isAdmin}
               onCompleteTransfer={handleCompleteTransfer}
               onSellPlayer={handleSellPlayer}
+              onAcceptOffer={handleAcceptIncomingOffer}
+              onRejectOffer={handleRejectIncomingOffer}
               onToggleTransferList={handleToggleTransferList}
               onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
             />
@@ -1182,7 +1533,7 @@ export default function App() {
           <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
             <h3 className="text-base font-bold text-slate-100">Voltar para Novo Jogo?</h3>
             <p className="text-sm text-slate-300 leading-relaxed">
-              Sua carreira atual com o <strong>{userClub.nome}</strong> já está salva automaticamente no navegador. Você poderá retomá-la ou iniciar uma nova carreira escolhendo outro clube.
+              Sua carreira atual com o <strong>{userClub.nome}</strong> está vinculada e salva na sua conta na nuvem. Você poderá retomá-la ou iniciar uma nova carreira escolhendo outro clube.
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button

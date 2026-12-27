@@ -27,41 +27,18 @@ function normalizePressingStyle(raw: unknown, legacyMentality: unknown): Pressin
   return 'Normal';
 }
 
-export function saveCareerToStorage(career: CareerSave): { ok: boolean; error?: string } {
-  try {
-    const updated: CareerSave = {
-      ...career,
-      atualizadoEm: new Date().toISOString(),
-    };
-    localStorage.setItem(CAREER_STORAGE_KEY, JSON.stringify(updated));
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error:
-        err instanceof Error
-          ? `Não foi possível salvar no navegador: ${err.message}`
-          : 'Erro desconhecido ao salvar no localStorage.',
-    };
-  }
+// Persistência de carreiras centralizada exclusivamente no banco de dados (Supabase).
+// Helpers de localStorage mantidos como no-op apenas por compatibilidade interna.
+export function saveCareerToStorage(_career: CareerSave): { ok: boolean; error?: string } {
+  return { ok: true };
 }
 
 export function loadCareerFromStorage(): CareerSave | null {
-  try {
-    const raw = localStorage.getItem(CAREER_STORAGE_KEY);
-    if (!raw) return null;
-    return parseCareerJson(raw);
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export function clearCareerFromStorage(): void {
-  try {
-    localStorage.removeItem(CAREER_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
+  // no-op: sem persistência local
 }
 
 export function exportCareerToJson(career: CareerSave): string {
@@ -97,7 +74,7 @@ export function parseCareerJson(rawJson: string): CareerSave {
     !Array.isArray(candidate.temporada.competicoes)
   ) {
     throw new Error(
-      'Este arquivo não corresponde a um save válido do Brasileiro Manager (faltam clubes, jogadores ou temporada).'
+      'Este arquivo não corresponde a um save válido do Brazuka Manager (faltam clubes, jogadores ou temporada).'
     );
   }
 

@@ -1,5 +1,6 @@
 import {
   Club,
+  ClubTactics,
   ExternalPlayerInput,
   ExternalSquadImportPayload,
   FormationId,
@@ -404,6 +405,86 @@ export function selectBestStartingXI(players: Player[], formation: FormationId):
   }
 
   return chosenIds;
+}
+
+export interface AutoReplacementRecord {
+  outPlayerId: string;
+  outPlayerNome: string;
+  inPlayerId: string;
+  inPlayerNome: string;
+  posicao: PlayerPosition;
+  reason: 'SUSPENSO' | 'LESIONADO';
+}
+
+/**
+ * Substitui automaticamente qualquer titular suspenso ou lesionado pelo melhor jogador
+ * disponível da mesma posição (priorizando banco -> elenco completo -> posição secundária).
+ */
+export function autoReplaceUnavailableStarters(
+  club: Club,
+  players: Player[]
+): { tactics: ClubTactics; replacements: AutoReplacementRecord[] } {
+  const byId = new Map(players.map((p) => [p.id, p]));
+  const currentStarters = [...club.tatica.titularesIds];
+  const currentBenchSet = new Set(club.tatica.reservasIds ?? []);
+  const replacements: AutoReplacementRecord[] = [];
+  const nextStarters = [...currentStarters];
+  const starterSet = new Set(nextStarters);
+
+  const isAvailable = (p: Player) => p.lesionadoRodadas <= 0 && p.suspensoRodadas <= 0;
+
+  for (let i = 0; i < nextStarters.length; i++) {
+    const outId = nextStarters[i];
+    const outPlayer = byId.get(outId);
+    if (!outPlayer || isAvailable(outPlayer)) continue;
+
+    const targetPos = outPlayer.posicao;
+    const candidates = players.filter((p) => !starterSet.has(p.id) && isAvailable(p));
+    if (candidates.length === 0) continue;
+
+    const scoreCandidate = (p: Player) => {
+      const samePos = p.posicao === targetPos ? 200 : p.posicoesSecundarias.includes(targetPos) ? 100 : 0;
+      const avoidGkSwap = targetPos !== 'GOL' && p.posicao === 'GOL' ? -500 : targetPos === 'GOL' && p.posicao !== 'GOL' ? -500 : 0;
+      const benchBonus = currentBenchSet.has(p.id) ? 6 : 0;
+      const energyBonus = p.atributos.energia >= 70 ? 4 : p.atributos.energia < 50 ? -8 : 0;
+      return samePos + avoidGkSwap + benchBonus + energyBonus + p.overall;
+    };
+
+    const bestIn = candidates.sort((a, b) => scoreCandidate(b) - scoreCandidate(a))[0];
+    if (!bestIn) continue;
+
+    starterSet.delete(outId);
+    starterSet.add(bestIn.id);
+    nextStarters[i] = bestIn.id;
+    replacements.push({
+      outPlayerId: outPlayer.id,
+      outPlayerNome: outPlayer.nome,
+      inPlayerId: bestIn.id,
+      inPlayerNome: bestIn.nome,
+      posicao: targetPos,
+      reason: outPlayer.suspensoRodadas > 0 ? 'SUSPENSO' : 'LESIONADO',
+    });
+  }
+
+  if (replacements.length === 0) {
+    return { tactics: club.tatica, replacements: [] };
+  }
+
+  const nextBench = selectBestBench(players, nextStarters, MAX_BENCH_SIZE);
+  const nextCapitao =
+    club.tatica.capitaoId && starterSet.has(club.tatica.capitaoId)
+      ? club.tatica.capitaoId
+      : nextStarters[0];
+
+  return {
+    tactics: {
+      ...club.tatica,
+      titularesIds: nextStarters,
+      reservasIds: nextBench,
+      capitaoId: nextCapitao,
+    },
+    replacements,
+  };
 }
 
 /**

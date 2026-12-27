@@ -1,5 +1,5 @@
 -- ============================================================================
--- Brasileiro Manager — Schema Completo para Supabase (PostgreSQL + Auth + RLS)
+-- Brazuka Manager — Schema Completo para Supabase (PostgreSQL + Auth + RLS)
 -- Inclui controle de perfil (Admin vs Jogador) e Base Oficial Global do Jogo.
 -- Execute este script no SQL Editor do seu projeto Supabase.
 -- ============================================================================
@@ -69,6 +69,8 @@ as $$
       and role = 'admin'
   );
 $$;
+
+grant execute on function public.is_admin() to anon, authenticated;
 
 -- Cria automaticamente o perfil ao registrar um novo usuário no Supabase Auth
 -- Promove automaticamente chatboostpro@gmail.com como administrador do jogo
@@ -322,3 +324,13 @@ drop policy if exists "global_competition_trophies_admin_delete" on public.globa
 create policy "global_competition_trophies_admin_delete"
   on public.global_competition_trophies for delete
   using (public.is_admin());
+
+-- Garantir privilégios básicos de schema/tabela (RLS continua restringindo escrita ao admin)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.careers to authenticated;
+grant select on public.global_game_database, public.global_club_overrides, public.global_competition_trophies to anon, authenticated;
+grant insert, update, delete on public.global_game_database, public.global_club_overrides, public.global_competition_trophies to authenticated;
+
+-- Força recarga do cache de schema do PostgREST
+notify pgrst, 'reload schema';

@@ -11,11 +11,10 @@ import {
   Search,
   Shield,
   Trash2,
-  Trophy,
   Upload,
   User,
 } from 'lucide-react';
-import { CareerSave, Club, Division } from '../types';
+import { CareerSave, Club, Division, GameDifficulty } from '../types';
 import { INITIAL_CLUBS } from '../data/clubs';
 import { formatCurrencyBRL, formatDateBR, formatDateTimeBR, formatNumberBR } from '../engine/formatters';
 import { CloudCareerSummary, CloudUser } from '../services/cloudSync';
@@ -34,7 +33,7 @@ interface NewGameScreenProps {
   onDeleteCloudCareer: (careerId: string) => void;
   onOpenDatabaseEditor: () => void;
   onContinueCareer: () => void;
-  onStartNewCareer: (managerName: string, clubId: string) => void;
+  onStartNewCareer: (managerName: string, clubId: string, difficulty: GameDifficulty) => void;
   onImportCareerJson: (rawJson: string) => { ok: boolean; message: string };
 }
 
@@ -55,6 +54,7 @@ export function NewGameScreen({
   onImportCareerJson,
 }: NewGameScreenProps) {
   const [managerName, setManagerName] = useState('Carlos Alberto');
+  const [difficulty, setDifficulty] = useState<GameDifficulty>('FACIL');
   const [divisionFilter, setDivisionFilter] = useState<'ALL' | Division>('A');
   const [stateFilter, setStateFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -118,7 +118,7 @@ export function NewGameScreen({
     e.preventDefault();
     const cleaned = managerName.trim();
     if (!cleaned) return;
-    onStartNewCareer(cleaned, selectedClub.id);
+    onStartNewCareer(cleaned, selectedClub.id, difficulty);
   };
 
   return (
@@ -127,11 +127,13 @@ export function NewGameScreen({
       <header className="border-b border-slate-800/80 bg-[#0E131E]/95 sticky top-0 z-30 backdrop-blur-sm">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-8">
           <div className="flex items-center gap-2.5 whitespace-nowrap min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <Trophy className="w-4 h-4" />
-            </div>
+            <img
+              src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+              alt="Brazuka Manager"
+              className="w-11 h-11 object-contain shrink-0 drop-shadow-sm"
+            />
             <span className="font-display font-bold text-base sm:text-lg tracking-tight text-slate-100 truncate">
-              Brasileiro Manager
+              Brazuka Manager
             </span>
           </div>
 
@@ -142,7 +144,7 @@ export function NewGameScreen({
             <span aria-hidden="true">·</span>
             <span>960 Jogadores Gerados</span>
             <span aria-hidden="true">·</span>
-            <span>Salvamento Local Automático</span>
+            <span>Salvamento Automático na Nuvem</span>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -192,23 +194,27 @@ export function NewGameScreen({
                 )}
               </button>
             )}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5 text-slate-400" />
-              <span className="hidden xs:inline">
-                Importar<span className="hidden md:inline"> JSON</span>
-              </span>
-            </button>
+            {cloudUser?.isAdmin && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="hidden xs:inline">
+                    Importar<span className="hidden md:inline"> JSON</span>
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -537,7 +543,13 @@ export function NewGameScreen({
                   <div>
                     <div className="text-xs text-slate-400">Orçamento Inicial</div>
                     <div className="font-mono text-base font-semibold text-emerald-400 mt-0.5 tabular-nums">
-                      {formatCurrencyBRL(selectedClub.orcamentoInicial, true)}
+                      {formatCurrencyBRL(
+                        Math.round(selectedClub.orcamentoInicial * (difficulty === 'DIFICIL' ? 0.85 : 1.2)),
+                        true
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      {difficulty === 'DIFICIL' ? '-15% (Nível Difícil)' : '+20% (Nível Fácil)'}
                     </div>
                   </div>
                   <div>
@@ -580,6 +592,43 @@ export function NewGameScreen({
                       Meta da Diretoria
                     </span>
                     <span className="text-slate-200 text-right">{selectedClub.expectativaDiretoria}</span>
+                  </div>
+                </div>
+
+                {/* Difficulty Selector */}
+                <div>
+                  <span className="block text-xs font-medium text-slate-300 mb-2">
+                    Nível do Jogo
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDifficulty('FACIL')}
+                      className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                        difficulty === 'FACIL'
+                          ? 'bg-emerald-500/15 border-emerald-500/70 text-emerald-200'
+                          : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">Fácil</div>
+                      <div className="text-[10px] opacity-80 mt-0.5 leading-snug">
+                        +20% caixa · Mercado mais flexível
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDifficulty('DIFICIL')}
+                      className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                        difficulty === 'DIFICIL'
+                          ? 'bg-rose-500/15 border-rose-500/70 text-rose-200'
+                          : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">Difícil</div>
+                      <div className="text-[10px] opacity-80 mt-0.5 leading-snug">
+                        -15% caixa · IA mais forte e exigente
+                      </div>
+                    </button>
                   </div>
                 </div>
 

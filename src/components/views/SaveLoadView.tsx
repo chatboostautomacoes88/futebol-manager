@@ -211,7 +211,7 @@ export function SaveLoadView({
 
   const handleExportCareer = () => {
     const content = exportCareerToJson(career);
-    const filename = `brasileiro-manager-${userClub.id}-${career.temporada.ano}.json`;
+    const filename = `brazuka-manager-${userClub.id}-${career.temporada.ano}.json`;
     downloadJsonFile(filename, content);
     setFeedback({ type: 'success', text: `Save completo exportado como "${filename}".` });
   };
@@ -325,13 +325,15 @@ export function SaveLoadView({
         </div>
       )}
 
-      {/* Career Save & Backup Section */}
+      {/* Career Save Section */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
           <div>
             <h2 className="text-base font-bold text-slate-100">Persistência da Carreira</h2>
             <p className="text-xs text-slate-400 mt-1">
-              O jogo salva automaticamente no localStorage do navegador a cada alteração. Exporte backups em JSON para guardar ou transferir entre dispositivos.
+              {isAdmin
+                ? 'O progresso é salvo automaticamente no banco de dados (Supabase). Como administrador, você também pode exportar ou importar backups em JSON.'
+                : 'O progresso da sua carreira é salvo automaticamente no banco de dados da sua conta.'}
             </p>
           </div>
           <div className="text-xs text-slate-400 font-mono tabular-nums shrink-0 flex items-center gap-1.5">
@@ -340,48 +342,49 @@ export function SaveLoadView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className={`grid grid-cols-1 gap-3 ${isAdmin ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-2'}`}>
           <button
             type="button"
+            disabled={cloudBusy}
             onClick={() => {
               onManualSave();
-              setFeedback({
-                type: 'success',
-                text: 'Carreira salva com sucesso no armazenamento local (localStorage).',
-              });
             }}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
+            className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
           >
-            <Save className="w-4 h-4" />
+            {cloudBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             Salvar Agora
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportCareer}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium text-xs transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-emerald-400" />
-            Exportar Carreira JSON
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportCareer}
+                className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium text-xs transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-emerald-400" />
+                Exportar Carreira JSON
+              </button>
 
-          <div>
-            <input
-              ref={careerFileRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={handleCareerFileUpload}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => careerFileRef.current?.click()}
-              className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium text-xs transition-colors cursor-pointer"
-            >
-              <Upload className="w-4 h-4 text-sky-400" />
-              Importar Carreira JSON
-            </button>
-          </div>
+              <div>
+                <input
+                  ref={careerFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleCareerFileUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => careerFileRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium text-xs transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-sky-400" />
+                  Importar Carreira JSON
+                </button>
+              </div>
+            </>
+          )}
 
           <button
             type="button"
@@ -485,7 +488,7 @@ export function SaveLoadView({
 
                   <a
                     href="/api/supabase/schema.sql"
-                    download="brasileiro-manager-supabase-schema.sql"
+                    download="brazuka-manager-supabase-schema.sql"
                     className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium text-xs transition-colors"
                   >
                     <Database className="w-4 h-4 text-slate-400" />
@@ -500,7 +503,7 @@ export function SaveLoadView({
                   className="flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-100 font-medium text-xs transition-colors cursor-pointer"
                 >
                   <CloudDownload className="w-4 h-4 text-sky-400" />
-                  Atualizar Base Oficial do Jogo
+                  Sincronizar Dados do Jogo
                 </button>
               )}
             </div>
@@ -605,7 +608,7 @@ export function SaveLoadView({
               Personalização Visual — Escudos &amp; Fotos (URL)
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Cole URLs leves (<code className="text-slate-300">https://...</code>), links compartilhados do Google (<code className="text-slate-300">share.google/...</code>) ou Google Drive para exibir escudos reais e fotos dos jogadores. Apenas o endereço final é salvo no localStorage, com fallback automático.
+              Cole URLs leves (<code className="text-slate-300">https://...</code>), links compartilhados do Google (<code className="text-slate-300">share.google/...</code>) ou Google Drive para exibir escudos reais e fotos dos jogadores. Apenas o endereço final é salvo no banco de dados (Supabase), com fallback automático.
             </p>
           </div>
         </div>

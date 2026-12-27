@@ -56,6 +56,7 @@ export async function apiSignUp(
 ): Promise<CloudApiResult<{ user: CloudUser; session: CloudSession }>> {
   const res = await fetch('/api/supabase/auth/signup', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, displayName }),
   });
@@ -92,6 +93,7 @@ export async function apiSignIn(
 ): Promise<CloudApiResult<{ user: CloudUser; session: CloudSession }>> {
   const res = await fetch('/api/supabase/auth/login', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
   });
@@ -113,12 +115,13 @@ export async function apiSignIn(
 }
 
 export async function apiRefreshSession(
-  refreshToken: string
+  refreshToken?: string
 ): Promise<CloudApiResult<{ user: CloudUser; session: CloudSession }>> {
   const res = await fetch('/api/supabase/auth/refresh', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
+    body: JSON.stringify(refreshToken ? { refreshToken } : {}),
   });
   const body = await parseJsonSafe(res);
   if (!res.ok || !body.ok) {
@@ -136,9 +139,53 @@ export async function apiRefreshSession(
   };
 }
 
-export async function apiLoadGlobalDb(): Promise<CloudApiResult<CustomDatabasePack | null>> {
+export async function apiRestoreSession(): Promise<
+  CloudApiResult<{ user: CloudUser; session: CloudSession }>
+> {
   try {
-    const res = await fetch('/api/supabase/global-db', { method: 'GET' });
+    const res = await fetch('/api/supabase/auth/session', {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok || !body.ok || !body.user || !body.session) {
+      return {
+        ok: false,
+        code: typeof body.code === 'string' ? body.code : undefined,
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        user: body.user as CloudUser,
+        session: body.session as CloudSession,
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function apiSignOut(): Promise<void> {
+  try {
+    await fetch('/api/supabase/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // ignore network error on logout
+  }
+}
+
+export async function apiLoadGlobalDb(
+  accessToken?: string
+): Promise<CloudApiResult<CustomDatabasePack | null>> {
+  try {
+    const res = await fetch('/api/supabase/global-db', {
+      method: 'GET',
+      credentials: 'include',
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+    });
     const body = await parseJsonSafe(res);
     if (!res.ok || !body.ok) {
       return {
@@ -149,6 +196,8 @@ export async function apiLoadGlobalDb(): Promise<CloudApiResult<CustomDatabasePa
     return {
       ok: true,
       data: (body.pack as CustomDatabasePack | null) ?? null,
+      code: typeof body.errorCode === 'string' ? body.errorCode : undefined,
+      message: typeof body.errorMessage === 'string' ? body.errorMessage : undefined,
     };
   } catch {
     return { ok: false, error: 'Erro de rede ao carregar Base Oficial.' };

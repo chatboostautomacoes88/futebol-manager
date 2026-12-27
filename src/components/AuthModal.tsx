@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Cloud, Download, Loader2, Lock, Mail, User, X } from 'lucide-react';
+import { Download, Loader2, Lock, Mail, User, X } from 'lucide-react';
 
 interface AuthModalProps {
   open: boolean;
   busy: boolean;
-  onClose: () => void;
+  variant?: 'modal' | 'gate';
+  onClose?: () => void;
   onSignIn: (
     email: string,
     password: string
@@ -22,7 +23,14 @@ interface AuthModalProps {
   }>;
 }
 
-export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModalProps) {
+export function AuthModal({
+  open,
+  busy,
+  variant = 'modal',
+  onClose,
+  onSignIn,
+  onSignUp,
+}: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -32,7 +40,8 @@ export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModal
     text: string;
   } | null>(null);
 
-  if (!open) return null;
+  const isGate = variant === 'gate';
+  if (!isGate && !open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +51,7 @@ export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModal
       const res = await onSignIn(email, password);
       if (res.ok) {
         setPassword('');
-        onClose();
+        onClose?.();
         return;
       }
       setFeedback({
@@ -66,7 +75,7 @@ export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModal
         return;
       }
       setPassword('');
-      onClose();
+      onClose?.();
       return;
     }
 
@@ -78,38 +87,55 @@ export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModal
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
+      className={
+        isGate
+          ? 'min-h-screen w-full bg-[#0B0F17] flex items-center justify-center p-4'
+          : 'fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4'
+      }
+      role={isGate ? 'main' : 'dialog'}
+      aria-modal={isGate ? undefined : 'true'}
       aria-labelledby="auth-modal-title"
     >
       <div className="bg-[#121824] border border-slate-700/90 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-800 bg-[#151D2C] flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-b border-slate-800 bg-[#151D2C] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <Cloud className="w-4 h-4" />
-            </div>
+            <img
+              src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+              alt="Brazuka Manager"
+              className="w-8 h-8 object-contain shrink-0"
+            />
             <div className="min-w-0">
               <h2 id="auth-modal-title" className="text-sm font-bold text-slate-100 truncate">
-                Conta na Nuvem
+                Brazuka Manager
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                Sincronize carreiras, clubes, fotos e troféus
+                Acesse sua conta para jogar na nuvem
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar janela de conta"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!isGate && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar janela de conta"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         <div className="p-5 space-y-4">
+          {/* Brand Logo */}
+          <div className="flex flex-col items-center justify-center pt-1 pb-0.5">
+            <img
+              src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+              alt="Logotipo Brazuka Manager"
+              className="w-28 h-28 object-contain drop-shadow-[0_6px_18px_rgba(16,185,129,0.2)]"
+            />
+          </div>
+
           {/* Mode Tabs */}
           <div className="grid grid-cols-2 gap-1 p-1 bg-[#0B0F17] border border-slate-800 rounded-lg">
             <button
@@ -162,7 +188,7 @@ export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModal
                   </p>
                   <a
                     href="/api/supabase/schema.sql"
-                    download="brasileiro-manager-supabase-schema.sql"
+                    download="brazuka-manager-supabase-schema.sql"
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -245,7 +271,7 @@ export function AuthModal({ open, busy, onClose, onSignIn, onSignUp }: AuthModal
           </form>
 
           <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-            Suas carreiras continuam sendo salvas localmente mesmo sem login.
+            Todo o progresso da sua carreira é salvo automaticamente no banco de dados da sua conta.
           </p>
         </div>
       </div>

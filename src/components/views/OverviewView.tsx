@@ -166,7 +166,7 @@ export function OverviewView({
               </span>
               <span aria-hidden="true">·</span>
               <span>Reputação {userClub.reputacao}/100</span>
-              {isCustomSquad && (
+              {isAdmin && isCustomSquad && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-emerald-400">Elenco Customizado (JSON)</span>
@@ -635,16 +635,20 @@ export function OverviewView({
                             className={`font-mono font-bold uppercase ${
                               item.tipo === 'CONTRATACAO'
                                 ? 'text-emerald-400'
-                                : item.tipo === 'VENDA'
-                                  ? 'text-amber-400'
-                                  : 'text-sky-400'
+                                : item.tipo === 'PROPOSTA'
+                                  ? 'text-amber-300'
+                                  : item.tipo === 'VENDA'
+                                    ? 'text-amber-400'
+                                    : 'text-sky-400'
                             }`}
                           >
                             {item.tipo === 'CONTRATACAO'
                               ? 'Contratação Oficial'
-                              : item.tipo === 'VENDA'
-                                ? 'Venda Concluída'
-                                : 'Clube'}
+                              : item.tipo === 'PROPOSTA'
+                                ? 'Proposta Recebida'
+                                : item.tipo === 'VENDA'
+                                  ? 'Venda Concluída'
+                                  : 'Clube'}
                           </span>
                           <span className="font-mono text-slate-500">
                             {formatDateShortBR(item.data)}

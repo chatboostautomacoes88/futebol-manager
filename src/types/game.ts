@@ -48,18 +48,32 @@ export interface PlayerSeasonStats {
   cartoesAmarelos: number;
   cartoesVermelhos: number;
   notaMedia: number;
+  amarelosAcumulados?: number; // 0..2; zera ao atingir 3 (1 jogo de suspensão)
 }
+
+export type GameDifficulty = 'FACIL' | 'DIFICIL';
 
 export type SquadRolePromise = 'ESTRELA' | 'TITULAR' | 'ROTACAO' | 'PROMESSA';
 
 export type TransferPaymentMode = 'A_VISTA' | 'PARCELADO';
+
+export interface IncomingTransferOffer {
+  id: string;
+  playerId: string;
+  buyerClubId: string;
+  valorBRL: number;
+  data: string;
+  expiraEm: string;
+  status: 'PENDENTE' | 'ACEITA' | 'RECUSADA';
+  mensagem: string;
+}
 
 export interface NewsItem {
   id: string;
   data: string;
   titulo: string;
   resumo: string;
-  tipo: 'CONTRATACAO' | 'VENDA' | 'CLUBE';
+  tipo: 'CONTRATACAO' | 'VENDA' | 'CLUBE' | 'PROPOSTA';
   playerId?: string;
   clubId?: string;
   fromClubId?: string;
@@ -188,6 +202,7 @@ export interface MatchEvent {
   subOutPlayerId?: string;
   subOutPlayerNome?: string;
   gravidadeLesao?: 'LEVE' | 'GRAVE';
+  cartaoTipo?: 'AMARELO' | 'SEGUNDO_AMARELO' | 'VERMELHO_DIRETO';
   descricao: string;
 }
 
@@ -310,6 +325,8 @@ export interface CareerSave {
   elencosCustomizadosIds: string[]; // clubIds que tiveram elenco importado via JSON
   historicoTemporadas?: SeasonHistoryEntry[];
   noticias?: NewsItem[];
+  dificuldade?: GameDifficulty;
+  propostasRecebidas?: IncomingTransferOffer[];
 }
 
 /**

@@ -1,5 +1,6 @@
 import {
   Club,
+  GameDifficulty,
   Player,
   SquadRolePromise,
   TransferPaymentMode,
@@ -147,7 +148,8 @@ export function getClubValuation(
   sellerClub: Club,
   sellerSquad: Player[],
   buyerClub: Club,
-  currentYear: number
+  currentYear: number,
+  difficulty: GameDifficulty = 'FACIL'
 ): ClubValuationBreakdown {
   const sortedByOvr = [...sellerSquad].sort((a, b) => b.overall - a.overall);
   const rankInSquad = sortedByOvr.findIndex((p) => p.id === player.id);
@@ -243,9 +245,27 @@ export function getClubValuation(
     fatores.push('Concorrente direto na mesma divisão (+8%)');
   }
 
+  if (difficulty === 'DIFICIL') {
+    multiplier *= 1.12;
+    fatores.push('Mercado exigente no nível Difícil (+12%)');
+  } else {
+    multiplier *= 0.9;
+  }
+
   const baseMarket = Math.max(250_000, player.valorMercado);
   const valorPedidoBRL = roundTransferValue(baseMarket * multiplier);
-  const minRatio = importance === 'INEGOCIAVEL' ? 0.97 : importance === 'ESTRELA' ? 0.92 : 0.87;
+  const minRatio =
+    importance === 'INEGOCIAVEL'
+      ? difficulty === 'DIFICIL'
+        ? 0.98
+        : 0.95
+      : importance === 'ESTRELA'
+        ? difficulty === 'DIFICIL'
+          ? 0.94
+          : 0.89
+        : difficulty === 'DIFICIL'
+          ? 0.9
+          : 0.83;
   const valorMinimoAceitavelBRL = roundTransferValue(valorPedidoBRL * minRatio);
 
   return {
@@ -268,9 +288,10 @@ export function evaluateClubOffer(
   sellerSquad: Player[],
   buyerClub: Club,
   currentYear: number,
-  offer: ClubOfferInput
+  offer: ClubOfferInput,
+  difficulty: GameDifficulty = 'FACIL'
 ): ClubNegotiationResponse {
-  const valuation = getClubValuation(player, sellerClub, sellerSquad, buyerClub, currentYear);
+  const valuation = getClubValuation(player, sellerClub, sellerSquad, buyerClub, currentYear, difficulty);
 
   // Peso real da proposta na ótica financeira da diretoria vendedora
   const paymentFactor = offer.formaPagamento === 'A_VISTA' ? 1.03 : 0.95;
@@ -418,7 +439,8 @@ export function getPlayerExpectation(
   sellerClub: Club | null,
   buyerClub: Club,
   buyerSquad: Player[],
-  currentYear: number
+  currentYear: number,
+  difficulty: GameDifficulty = 'FACIL'
 ): PlayerExpectationBreakdown {
   const isFree = isFreeAgentPlayer(player) || !sellerClub;
   const sellerRep = sellerClub ? sellerClub.reputacao : Math.max(58, player.overall - 4);
@@ -475,6 +497,12 @@ export function getPlayerExpectation(
     fatores.push('Contrato perto do fim aumenta abertura para novo projeto');
   }
 
+  if (difficulty === 'DIFICIL') {
+    salaryMultiplier *= 1.1;
+  } else {
+    salaryMultiplier *= 0.92;
+  }
+
   const salarioEsperado = roundSalary(Math.max(18_000, player.salarioMensal * salaryMultiplier));
 
   // Luvas: jogadores livres ou estrelas pedem luvas mais robustas
@@ -506,9 +534,10 @@ export function evaluatePlayerOffer(
   buyerClub: Club,
   buyerSquad: Player[],
   currentYear: number,
-  offer: PlayerOfferInput
+  offer: PlayerOfferInput,
+  difficulty: GameDifficulty = 'FACIL'
 ): PlayerNegotiationResponse {
-  const expectativa = getPlayerExpectation(player, sellerClub, buyerClub, buyerSquad, currentYear);
+  const expectativa = getPlayerExpectation(player, sellerClub, buyerClub, buyerSquad, currentYear, difficulty);
 
   // Salário efetivo mensal considerando diluição das luvas ao longo do contrato
   const amortizedLuvasMonthly = offer.luvasBRL / Math.max(12, offer.anosContrato * 12);

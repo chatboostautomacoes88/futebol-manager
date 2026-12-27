@@ -24,7 +24,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   market: 'Mercado de Transferências',
   finances: 'Finanças do Clube',
   editor: 'Editor de Base (40 Clubes)',
-  save: 'Salvar, Exportar e Elencos JSON',
+  save: 'Salvar / Carregar',
 };
 
 export function TopBar({

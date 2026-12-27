@@ -477,6 +477,7 @@ async function resolveExternalImageUrl(rawUrl: string): Promise<{
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use('/api/supabase', createSupabaseRouter());
 
   app.get('/api/resolve-image', async (req, res) => {
@@ -600,7 +601,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Brasileiro Manager server running on http://0.0.0.0:${PORT}`);
+    console.log(`Brazuka Manager server running on http://0.0.0.0:${PORT}`);
   });
 }
 

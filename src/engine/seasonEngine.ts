@@ -15,6 +15,7 @@ import { buildAllClubsMap, resolveClubWithSquad } from './clubResolver';
 import { advanceAllTournaments } from './tournamentEngine';
 import {
   MAX_BENCH_SIZE,
+  autoReplaceUnavailableStarters,
   calculateMarketValue,
   calculateMonthlySalary,
   calculateOverall,
@@ -29,6 +30,7 @@ import {
   recoverPlayersForRestDays,
   simulateFullMatch,
 } from './matchEngine';
+import { processMarketInterestTick } from './transferWindow';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(v)));
@@ -79,7 +81,7 @@ function simulateBackgroundFixtures(
   const daysElapsed = diffDaysISO(career.temporada.dataAtual, effectiveNewDate);
 
   if (fixturesToSim.length === 0) {
-    return advanceAllTournaments({
+    const afterT = advanceAllTournaments({
       ...career,
       atualizadoEm: new Date().toISOString(),
       jogadores: recoverPlayersForRestDays(career.jogadores, daysElapsed),
@@ -88,6 +90,7 @@ function simulateBackgroundFixtures(
         dataAtual: effectiveNewDate,
       },
     });
+    return processMarketInterestTick(afterT, afterT.temporada.dataAtual);
   }
 
   const orderedToSim = [...fixturesToSim].sort(
@@ -180,6 +183,7 @@ function simulateBackgroundFixtures(
         ).length;
         const amarelos = team.yellowCards[pid] ?? 0;
         const vermelhos = team.sentOffIds.includes(pid) ? 1 : 0;
+        const isDirectRed = (team.directRedSentOffIds ?? []).includes(pid);
         const inj = team.injuredIds[pid];
         const injuryRounds =
           inj === 'GRAVE'
@@ -198,7 +202,7 @@ function simulateBackgroundFixtures(
           vermelhos,
           rating,
           injuryRounds,
-          suspendedRounds: vermelhos > 0 ? 1 : 0,
+          suspendedRounds: isDirectRed ? 2 : vermelhos > 0 ? 1 : 0,
         });
       }
     };
@@ -240,8 +244,20 @@ function simulateBackgroundFixtures(
     const nextNota =
       Math.round(((p.estatisticas.notaMedia * prevJ + delta.rating) / nextJ) * 100) / 100;
     const prevY = p.estatisticas.cartoesAmarelos;
+    const prevAccum = p.estatisticas.amarelosAcumulados ?? (prevY % 3);
     const nextY = prevY + delta.amarelos;
-    const yellowSusp = Math.floor(nextY / 3) > Math.floor(prevY / 3) ? 1 : 0;
+    let nextAccum = prevAccum;
+    let yellowSusp = 0;
+
+    if (delta.amarelos === 1 && delta.vermelhos === 0) {
+      const candidateAccum = prevAccum + 1;
+      if (candidateAccum >= 3) {
+        yellowSusp = 1;
+        nextAccum = 0;
+      } else {
+        nextAccum = candidateAccum;
+      }
+    }
 
     return {
       ...p,
@@ -259,13 +275,20 @@ function simulateBackgroundFixtures(
         cartoesAmarelos: nextY,
         cartoesVermelhos: p.estatisticas.cartoesVermelhos + delta.vermelhos,
         notaMedia: nextNota,
+        amarelosAcumulados: nextAccum,
       },
     };
   });
 
   const updatedClubs = career.clubes.map((c) => {
     const inc = revenueByClub.get(c.id) ?? 0;
-    return inc > 0 ? { ...c, orcamentoAtual: c.orcamentoAtual + inc } : c;
+    const squad = updatedPlayers.filter((p) => p.clubId === c.id);
+    const { tactics } = autoReplaceUnavailableStarters(c, squad);
+    return {
+      ...c,
+      orcamentoAtual: inc > 0 ? c.orcamentoAtual + inc : c.orcamentoAtual,
+      tatica: tactics,
+    };
   });
 
   const updatedStandings: Record<string, StandingRow[]> = {
@@ -289,7 +312,7 @@ function simulateBackgroundFixtures(
     return { ...comp, rodadaAtual };
   });
 
-  return advanceAllTournaments({
+  const afterTournaments = advanceAllTournaments({
     ...career,
     atualizadoEm: new Date().toISOString(),
     clubes: updatedClubs,
@@ -304,6 +327,7 @@ function simulateBackgroundFixtures(
       classificacoes: updatedStandings,
     },
   });
+  return processMarketInterestTick(afterTournaments, afterTournaments.temporada.dataAtual);
 }
 
 export interface AdvanceDateResult {
@@ -388,7 +412,9 @@ export function advanceDateOrRound(
       awayResolved.club,
       homeResolved.players,
       awayResolved.players,
-      career.temporada.partidas
+      career.temporada.partidas,
+      career.clubIdUsuario,
+      career.dificuldade ?? 'FACIL'
     );
 
     const pendingBefore = career.temporada.partidas.filter((f) => f.status === 'AGENDADO').length;

@@ -239,11 +239,9 @@ export function createEmptyCustomDatabase(): CustomDatabasePack {
   };
 }
 
-export function loadCustomDatabase(): CustomDatabasePack {
+export function sanitizeCustomDatabasePack(rawPack: unknown): CustomDatabasePack {
   try {
-    const raw = window.localStorage.getItem(CUSTOM_DB_STORAGE_KEY);
-    if (!raw) return createEmptyCustomDatabase();
-    const parsed = JSON.parse(raw) as Partial<CustomDatabasePack>;
+    const parsed = rawPack as Partial<CustomDatabasePack>;
     if (!parsed || typeof parsed !== 'object') {
       return createEmptyCustomDatabase();
     }
@@ -316,33 +314,15 @@ export function loadCustomDatabase(): CustomDatabasePack {
   }
 }
 
-export function saveCustomDatabase(pack: CustomDatabasePack): { ok: boolean; error?: string } {
-  try {
-    const payload: CustomDatabasePack = {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      clubs: pack.clubs,
-      competitionTrophies: pack.competitionTrophies ?? {},
-    };
-    window.localStorage.setItem(CUSTOM_DB_STORAGE_KEY, JSON.stringify(payload));
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error:
-        err instanceof Error
-          ? `Não foi possível salvar a base customizada (${err.message}).`
-          : 'Espaço de armazenamento insuficiente para salvar a base customizada.',
-    };
-  }
+export function loadCustomDatabase(): CustomDatabasePack {
+  return createEmptyCustomDatabase();
+}
+
+export function saveCustomDatabase(_pack: CustomDatabasePack): { ok: boolean; error?: string } {
+  return { ok: true };
 }
 
 export function clearCustomDatabase(): CustomDatabasePack {
-  try {
-    window.localStorage.removeItem(CUSTOM_DB_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
   return createEmptyCustomDatabase();
 }
 
@@ -882,6 +862,7 @@ export function mergeBulkEntriesIntoPack(
     version: 1,
     updatedAt: new Date().toISOString(),
     clubs: nextClubs,
+    competitionTrophies: pack.competitionTrophies ?? {},
   };
 }
 
@@ -914,6 +895,7 @@ export function updatePackLogos(
     version: 1,
     updatedAt: new Date().toISOString(),
     clubs: nextClubs,
+    competitionTrophies: pack.competitionTrophies ?? {},
   };
 }
 
@@ -979,6 +961,101 @@ export function updatePackPlayerPhotos(
     version: 1,
     updatedAt: new Date().toISOString(),
     clubs: nextClubs,
+    competitionTrophies: pack.competitionTrophies ?? {},
+  };
+}
+
+/**
+ * Sobrepõe escudos, metadados de clube, fotos de jogadores e troféus salvos no Supabase
+ * sobre uma carreira já carregada, sem apagar transferências ou evolução da temporada.
+ */
+export function applyGlobalPackMetadataToCareer(
+  career: CareerSave,
+  pack: CustomDatabasePack
+): { career: CareerSave; changed: boolean } {
+  const clubOverrides = pack.clubs ?? {};
+  const trophies = pack.competitionTrophies ?? {};
+  const hasClubs = Object.keys(clubOverrides).length > 0;
+  const hasTrophies = Object.keys(trophies).length > 0;
+
+  if (!hasClubs && !hasTrophies) {
+    return { career, changed: false };
+  }
+
+  let changed = false;
+
+  // Constrói mapa de fotos por (clubId -> normalizedName -> photoUrl) e global fallback
+  const clubPhotoMaps = new Map<string, Record<string, string>>();
+  for (const [clubId, override] of Object.entries(clubOverrides)) {
+    const map: Record<string, string> = {};
+    if (override.playerPhotoOverrides) {
+      for (const [k, url] of Object.entries(override.playerPhotoOverrides)) {
+        const clean = sanitizeImageUrl(url);
+        if (clean && k.trim()) map[normalizeTextKey(k)] = clean;
+      }
+    }
+    if (Array.isArray(override.customSquad)) {
+      for (const p of override.customSquad) {
+        const name = String(p.name ?? p.nome ?? '').trim();
+        const clean = sanitizeImageUrl(p.photoUrl);
+        if (name && clean) map[normalizeTextKey(name)] = clean;
+      }
+    }
+    if (Object.keys(map).length > 0) {
+      clubPhotoMaps.set(clubId, map);
+    }
+  }
+
+  const nextClubs = career.clubes.map((club) => {
+    const override = clubOverrides[club.id];
+    if (!override) return club;
+    const cleanLogo = sanitizeImageUrl(override.logoUrl);
+    if (cleanLogo && club.logoUrl !== cleanLogo) {
+      changed = true;
+      return { ...club, logoUrl: cleanLogo };
+    }
+    return club;
+  });
+
+  const nextPlayers = career.jogadores.map((player) => {
+    const map = clubPhotoMaps.get(player.clubId);
+    if (!map) return player;
+    const matchedPhoto = map[normalizeTextKey(player.nome)];
+    if (matchedPhoto && player.photoUrl !== matchedPhoto) {
+      changed = true;
+      return { ...player, photoUrl: matchedPhoto };
+    }
+    return player;
+  });
+
+  let nextCompetitions = career.temporada.competicoes;
+  if (hasTrophies) {
+    nextCompetitions = career.temporada.competicoes.map((comp) => {
+      const baseKey = getCompetitionBaseKey(comp.id);
+      const cleanTrophy = sanitizeImageUrl(trophies[baseKey]);
+      if (cleanTrophy && comp.trophyUrl !== cleanTrophy) {
+        changed = true;
+        return { ...comp, trophyUrl: cleanTrophy };
+      }
+      return comp;
+    });
+  }
+
+  if (!changed) {
+    return { career, changed: false };
+  }
+
+  return {
+    changed: true,
+    career: {
+      ...career,
+      clubes: nextClubs,
+      jogadores: nextPlayers,
+      temporada: {
+        ...career.temporada,
+        competicoes: nextCompetitions,
+      },
+    },
   };
 }
 

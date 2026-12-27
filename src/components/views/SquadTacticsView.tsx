@@ -9,6 +9,7 @@ import {
   Download,
   Loader2,
   RefreshCw,
+  Save,
   Search,
   Sparkles,
   Upload,
@@ -28,6 +29,7 @@ import {
 import {
   FORMATION_SLOTS,
   MAX_BENCH_SIZE,
+  autoReplaceUnavailableStarters,
   exportClubSquadToJson,
   selectBestBench,
   selectBestStartingXI,
@@ -51,6 +53,7 @@ interface SquadTacticsViewProps {
   isCustomSquad: boolean;
   isAdmin?: boolean;
   onUpdateTactics: (tactics: ClubTactics) => void;
+  onSaveTactics?: (tactics: ClubTactics) => void;
   onToggleTransferList: (playerId: string) => void;
   onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
   onOpenSquadImport: () => void;
@@ -84,6 +87,7 @@ export function SquadTacticsView({
   isCustomSquad,
   isAdmin = false,
   onUpdateTactics,
+  onSaveTactics,
   onToggleTransferList,
   onUpdatePlayerPhotoUrl,
   onOpenSquadImport,
@@ -102,6 +106,7 @@ export function SquadTacticsView({
   const [photoDraft, setPhotoDraft] = useState('');
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [savingPhoto, setSavingPhoto] = useState(false);
+  const [tacticsJustSaved, setTacticsJustSaved] = useState(false);
 
   const titularesIds = club.tatica.titularesIds;
   const reservasIds = club.tatica.reservasIds ?? [];
@@ -250,6 +255,24 @@ export function SquadTacticsView({
       reservasIds: bestBench,
     });
     setSwapSourceId(null);
+  };
+
+  const handleAutoReplaceUnavailable = () => {
+    const { tactics, replacements } = autoReplaceUnavailableStarters(club, players);
+    if (replacements.length > 0) {
+      onUpdateTactics(tactics);
+      setSwapSourceId(null);
+    }
+  };
+
+  const handleSaveTacticsClick = () => {
+    if (onSaveTactics) {
+      onSaveTactics(club.tatica);
+    } else {
+      onUpdateTactics(club.tatica);
+    }
+    setTacticsJustSaved(true);
+    window.setTimeout(() => setTacticsJustSaved(false), 2000);
   };
 
   /**
@@ -593,7 +616,7 @@ export function SquadTacticsView({
               <span>
                 Média XI: <strong className="font-mono text-slate-100">{summary.mediaTitulares.toFixed(1)}</strong>
               </span>
-              {isCustomSquad && (
+              {isAdmin && isCustomSquad && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-emerald-400">JSON Custom</span>
@@ -603,6 +626,32 @@ export function SquadTacticsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={handleSaveTacticsClick}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer ${
+                tacticsJustSaved
+                  ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300'
+                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+              }`}
+            >
+              {tacticsJustSaved ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              {tacticsJustSaved ? 'Tática Salva!' : 'Salvar Tática'}
+            </button>
+            {(starterAlerts.injured.length > 0 || starterAlerts.suspended.length > 0) && (
+              <button
+                type="button"
+                onClick={handleAutoReplaceUnavailable}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-semibold text-rose-200 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                Substituir Indisponíveis
+              </button>
+            )}
             {hasStartersToRest && (
               <button
                 type="button"
@@ -1154,6 +1203,33 @@ export function SquadTacticsView({
                     : `Suspenso — cumpre ${selectedPlayer.suspensoRodadas} rodada(s) de gancho.`}
                 </div>
               )}
+
+              {(() => {
+                const accum =
+                  selectedPlayer.estatisticas.amarelosAcumulados ??
+                  (selectedPlayer.estatisticas.cartoesAmarelos % 3);
+                return (
+                  <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-[11px] tabular-nums">
+                    <span className="text-slate-400">
+                      Cartões:{' '}
+                      <strong className="text-amber-300 font-mono">
+                        {selectedPlayer.estatisticas.cartoesAmarelos}A
+                      </strong>{' '}
+                      ·{' '}
+                      <strong className="text-rose-400 font-mono">
+                        {selectedPlayer.estatisticas.cartoesVermelhos}V
+                      </strong>
+                    </span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        accum === 2 ? 'text-amber-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {accum === 2 ? 'PENDURADO (2/3)' : `Amarelos: ${accum}/3`}
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2 pt-2 border-t border-slate-800/80">
                 {(

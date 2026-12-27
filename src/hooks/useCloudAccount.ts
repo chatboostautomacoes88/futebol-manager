@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CareerSave } from '../types';
 import { CustomDatabasePack } from '../engine/customDatabase';
 import {
@@ -11,17 +11,21 @@ import {
   apiLoadCloudCareer,
   apiLoadGlobalDb,
   apiRefreshSession,
+  apiRestoreSession,
   apiSaveCloudCareer,
   apiSaveGlobalDb,
   apiSignIn,
+  apiSignOut,
   apiSignUp,
 } from '../services/cloudSync';
 
 export interface CloudAccountState {
   user: CloudUser | null;
   isAdmin: boolean;
+  hydrating: boolean;
   cloudCareers: CloudCareerSummary[];
   busy: boolean;
+  syncing: boolean;
   lastSyncedAt: string | null;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string; code?: string }>;
   signUp: (
@@ -37,10 +41,19 @@ export interface CloudAccountState {
   }>;
   signOut: () => void;
   refreshCloudCareers: () => Promise<CloudCareerSummary[]>;
-  saveCareerToCloud: (career: CareerSave) => Promise<{ ok: boolean; error?: string }>;
+  saveCareerToCloud: (
+    career: CareerSave,
+    options?: { silent?: boolean }
+  ) => Promise<{ ok: boolean; error?: string }>;
   loadCareerFromCloud: (careerId: string) => Promise<{ ok: boolean; career?: CareerSave; error?: string }>;
   deleteCareerFromCloud: (careerId: string) => Promise<{ ok: boolean; error?: string }>;
-  loadGlobalDbFromCloud: () => Promise<{ ok: boolean; pack?: CustomDatabasePack | null; error?: string }>;
+  loadGlobalDbFromCloud: () => Promise<{
+    ok: boolean;
+    pack?: CustomDatabasePack | null;
+    error?: string;
+    code?: string;
+    message?: string;
+  }>;
   publishGlobalDbToCloud: (
     pack: CustomDatabasePack
   ) => Promise<{ ok: boolean; clubsCount?: number; trophiesCount?: number; error?: string }>;
@@ -48,12 +61,35 @@ export interface CloudAccountState {
 }
 
 export function useCloudAccount(): CloudAccountState {
-  // Tokens de sessão mantidos exclusivamente em memória (nunca em localStorage)
+  // Tokens de sessão mantidos apenas em memória + cookie HttpOnly no servidor (sem localStorage)
   const sessionRef = useRef<CloudSession | null>(null);
   const [user, setUser] = useState<CloudUser | null>(null);
+  const [hydrating, setHydrating] = useState(true);
   const [cloudCareers, setCloudCareers] = useState<CloudCareerSummary[]>([]);
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void apiRestoreSession().then(async (res) => {
+      if (!active) return;
+      if (res.ok && res.data) {
+        sessionRef.current = res.data.session;
+        setUser(res.data.user);
+        const listRes = await apiListCloudCareers(res.data.session.accessToken);
+        if (active && listRes.ok && listRes.data) {
+          setCloudCareers(listRes.data);
+        }
+      }
+      if (active) {
+        setHydrating(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const getValidAccessToken = useCallback(async (): Promise<string | null> => {
     const current = sessionRef.current;
@@ -136,15 +172,23 @@ export function useCloudAccount(): CloudAccountState {
     setUser(null);
     setCloudCareers([]);
     setLastSyncedAt(null);
+    void apiSignOut();
   }, []);
 
   const saveCareerToCloud = useCallback(
-    async (career: CareerSave): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      career: CareerSave,
+      options?: { silent?: boolean }
+    ): Promise<{ ok: boolean; error?: string }> => {
       const token = await getValidAccessToken();
       if (!token) {
         return { ok: false, error: 'Entre na sua conta para salvar sua evolução na nuvem.' };
       }
-      setBusy(true);
+      if (options?.silent) {
+        setSyncing(true);
+      } else {
+        setBusy(true);
+      }
       try {
         const res = await apiSaveCloudCareer(token, career);
         if (!res.ok) {
@@ -154,7 +198,11 @@ export function useCloudAccount(): CloudAccountState {
         await refreshCloudCareers();
         return { ok: true };
       } finally {
-        setBusy(false);
+        if (options?.silent) {
+          setSyncing(false);
+        } else {
+          setBusy(false);
+        }
       }
     },
     [getValidAccessToken, refreshCloudCareers]
@@ -205,13 +253,21 @@ export function useCloudAccount(): CloudAccountState {
     ok: boolean;
     pack?: CustomDatabasePack | null;
     error?: string;
+    code?: string;
+    message?: string;
   }> => {
-    const res = await apiLoadGlobalDb();
+    const token = await getValidAccessToken();
+    const res = await apiLoadGlobalDb(token ?? undefined);
     if (!res.ok) {
       return { ok: false, error: res.error };
     }
-    return { ok: true, pack: res.data ?? null };
-  }, []);
+    return {
+      ok: true,
+      pack: res.data ?? null,
+      code: res.code,
+      message: res.message,
+    };
+  }, [getValidAccessToken]);
 
   const publishGlobalDbToCloud = useCallback(
     async (
@@ -252,8 +308,10 @@ export function useCloudAccount(): CloudAccountState {
   return {
     user,
     isAdmin: Boolean(user?.isAdmin),
+    hydrating,
     cloudCareers,
     busy,
+    syncing,
     lastSyncedAt,
     signIn,
     signUp,
