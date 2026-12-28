@@ -177,7 +177,7 @@ export function NewGameScreen({
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {cloudUser ? (
-              <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-lg bg-[#121824] border border-slate-700/80 text-xs text-slate-200 max-w-[210px]">
+              <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-lg bg-[#121824] border border-slate-700/80 text-xs text-slate-200 max-w-[155px] sm:max-w-[220px]">
                 <Cloud className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
                 <span className="truncate font-medium">{cloudUser.displayName}</span>
                 {cloudUser.isAdmin && (
@@ -250,7 +250,7 @@ export function NewGameScreen({
       <main id="main-content" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {showTutorialStep1 && onDismissTutorial && (
           <PreGameTutorialBanner
-            selectedClubName={selectedClub.nome}
+            selectedClub={selectedClub}
             onDismiss={onDismissTutorial}
           />
         )}
@@ -326,15 +326,15 @@ export function NewGameScreen({
                 return (
                   <div
                     key={item.careerId}
-                    className="bg-[#0E131E] border border-slate-800 rounded-lg p-3.5 flex items-center justify-between gap-3"
+                    className="bg-[#0E131E] border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       {clubInfo && <ClubBadge club={clubInfo} size="md" />}
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="text-sm font-semibold text-slate-100 truncate">
                           {item.clubName} · {item.seasonYear}
                         </div>
-                        <div className="text-xs text-slate-400 truncate">
+                        <div className="text-xs text-slate-300 truncate">
                           Téc. {item.managerName} · Série {item.division} · {formatDateBR(item.currentDate)}
                         </div>
                         <div className="text-xs text-slate-400 font-mono tabular-nums mt-0.5">
@@ -343,7 +343,7 @@ export function NewGameScreen({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center justify-end gap-2 shrink-0">
                       {confirmDeleteId === item.careerId ? (
                         <>
                           <button

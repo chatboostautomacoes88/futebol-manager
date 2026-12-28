@@ -2462,6 +2462,7 @@ export default function App() {
     return (
       <>
         <WelcomeScreen
+          customClubLogos={customClubLogos}
           onOpenSignUp={() => {
             setAuthModalMode('signup');
             setAuthModalOpen(true);
@@ -2650,7 +2651,7 @@ export default function App() {
             <InCareerTutorialBanner
               step={tutorial.step}
               activeSection={activeSection}
-              clubName={userClub.nome}
+              club={userClub}
               onNavigate={setActiveSection}
               onSimulateFirstRound={handleSimulateRound}
               onAdvanceStep={tutorial.advanceFromStep}

@@ -1,99 +1,537 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
   Check,
-  Compass,
+  ChevronLeft,
+  ChevronRight,
   FastForward,
   Play,
   Users,
   X,
 } from 'lucide-react';
-import { NavSection } from '../types';
+import { Club, NavSection } from '../types';
 import { TUTORIAL_STEPS, TutorialStepId } from '../hooks/useOnboardingTutorial';
+import { ClubBadge } from './ClubBadge';
+import heroStadiumImg from '../assets/images/hero_stadium_night_1798495236000.jpg';
+import touchlineImg from '../assets/images/feature_touchline_matchday_1798495237115.jpg';
+import tunnelImg from '../assets/images/feature_stadium_tunnel_1798495241529.jpg';
+
+interface TutorialCardModel {
+  id: TutorialStepId;
+  num: string;
+  title: string;
+  caption: string;
+  visual: 'club' | 'tactics' | 'matchday' | 'market';
+  action?: {
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    onClick: () => void;
+    variant: 'primary' | 'secondary';
+  };
+  secondaryAction?: {
+    label: string;
+    onClick: () => void;
+  };
+}
+
+function MiniPitchGraphic() {
+  const dots = [
+    { x: 50, y: 86, role: 'GK' },
+    { x: 18, y: 68 },
+    { x: 39, y: 71 },
+    { x: 61, y: 71 },
+    { x: 82, y: 68 },
+    { x: 30, y: 48 },
+    { x: 50, y: 53 },
+    { x: 70, y: 48 },
+    { x: 22, y: 26 },
+    { x: 50, y: 20 },
+    { x: 78, y: 26 },
+  ];
+
+  return (
+    <div className="relative w-full h-full bg-gradient-to-b from-[#0E2A1F] via-[#0B2219] to-[#091A14] flex items-center justify-center overflow-hidden">
+      {/* Subtle mowing stripes */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 opacity-25"
+        style={{
+          backgroundImage:
+            'repeating-linear-gradient(0deg, rgba(16,185,129,0.18) 0px, rgba(16,185,129,0.18) 14px, transparent 14px, transparent 28px)',
+        }}
+      />
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="w-[82%] h-[88%] relative z-10"
+        aria-hidden="true"
+      >
+        <rect
+          x="4"
+          y="4"
+          width="92"
+          height="92"
+          rx="2"
+          fill="none"
+          stroke="rgba(167,243,208,0.28)"
+          strokeWidth="1.2"
+        />
+        <line x1="4" y1="50" x2="96" y2="50" stroke="rgba(167,243,208,0.24)" strokeWidth="1" />
+        <circle cx="50" cy="50" r="11" fill="none" stroke="rgba(167,243,208,0.24)" strokeWidth="1" />
+        <rect
+          x="26"
+          y="4"
+          width="48"
+          height="16"
+          fill="none"
+          stroke="rgba(167,243,208,0.24)"
+          strokeWidth="1"
+        />
+        <rect
+          x="26"
+          y="80"
+          width="48"
+          height="16"
+          fill="none"
+          stroke="rgba(167,243,208,0.24)"
+          strokeWidth="1"
+        />
+        {dots.map((d, idx) => (
+          <g key={idx}>
+            <circle
+              cx={d.x}
+              cy={d.y}
+              r={d.role === 'GK' ? 3.5 : 3.2}
+              fill={d.role === 'GK' ? '#FBBF24' : '#34D399'}
+              stroke="#08131A"
+              strokeWidth="1"
+            />
+          </g>
+        ))}
+      </svg>
+      <span className="absolute bottom-2 right-2.5 z-10 font-mono text-[10px] font-semibold text-emerald-200/90 tracking-wide">
+        4-3-3
+      </span>
+    </div>
+  );
+}
+
+interface TutorialDeckProps {
+  cards: TutorialCardModel[];
+  activeStepId: TutorialStepId;
+  selectedClub?: Club | null;
+  dismissLabel: string;
+  onDismiss: () => void;
+}
+
+function TutorialSwipeDeck({
+  cards,
+  activeStepId,
+  selectedClub,
+  dismissLabel,
+  onDismiss,
+}: TutorialDeckProps) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<Array<HTMLElement | null>>([]);
+  const dragStateRef = useRef({ active: false, startX: 0, scrollLeft: 0, moved: false });
+
+  const activeStepIndex = Math.max(
+    0,
+    cards.findIndex((c) => c.id === activeStepId)
+  );
+  const [visibleIndex, setVisibleIndex] = useState<number>(activeStepIndex);
+  const [hasInteracted, setHasInteracted] = useState(false);
+
+  const scrollToCard = useCallback((index: number) => {
+    const clamped = Math.max(0, Math.min(cards.length - 1, index));
+    const el = cardRefs.current[clamped];
+    const track = trackRef.current;
+    if (el && track) {
+      const targetLeft = el.offsetLeft - (track.clientWidth - el.clientWidth) / 2;
+      track.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+    }
+    setVisibleIndex(clamped);
+  }, [cards.length]);
+
+  useEffect(() => {
+    setVisibleIndex(activeStepIndex);
+    const el = cardRefs.current[activeStepIndex];
+    const track = trackRef.current;
+    if (el && track && activeStepIndex > 0) {
+      const targetLeft = el.offsetLeft - 16;
+      track.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+    }
+  }, [activeStepIndex]);
+
+  const handleTrackScroll = () => {
+    const track = trackRef.current;
+    if (!track) return;
+    const trackCenter = track.scrollLeft + track.clientWidth / 2;
+    let closestIdx = 0;
+    let minDist = Number.POSITIVE_INFINITY;
+    cardRefs.current.forEach((el, idx) => {
+      if (!el) return;
+      const cardCenter = el.offsetLeft + el.clientWidth / 2;
+      const dist = Math.abs(cardCenter - trackCenter);
+      if (dist < minDist) {
+        minDist = dist;
+        closestIdx = idx;
+      }
+    });
+    if (closestIdx !== visibleIndex) {
+      setVisibleIndex(closestIdx);
+      setHasInteracted(true);
+    }
+  };
+
+  // Mouse drag-to-scroll on desktop (preserving clicks on buttons)
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button, a')) return;
+    const track = trackRef.current;
+    if (!track) return;
+    dragStateRef.current = {
+      active: true,
+      startX: e.pageX - track.offsetLeft,
+      scrollLeft: track.scrollLeft,
+      moved: false,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    const track = trackRef.current;
+    if (!track) return;
+    const x = e.pageX - track.offsetLeft;
+    const walk = x - dragStateRef.current.startX;
+    if (Math.abs(walk) > 6) {
+      dragStateRef.current.moved = true;
+      setHasInteracted(true);
+      e.preventDefault();
+      track.scrollLeft = dragStateRef.current.scrollLeft - walk;
+    }
+  };
+
+  const endMouseDrag = () => {
+    dragStateRef.current.active = false;
+  };
+
+  const renderCardVisual = (visual: TutorialCardModel['visual']) => {
+    if (visual === 'club') {
+      return (
+        <div className="relative w-full h-full overflow-hidden bg-[#0E1622]">
+          <img
+            src={heroStadiumImg}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover opacity-55"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0F1623] via-[#0F1623]/45 to-transparent" />
+          <div className="absolute inset-0 flex items-center justify-center">
+            {selectedClub ? (
+              <div className="flex flex-col items-center gap-1">
+                <ClubBadge club={selectedClub} size="lg" className="drop-shadow-lg" />
+                <span className="text-[11px] font-semibold text-white drop-shadow-sm">
+                  {selectedClub.nome}
+                </span>
+              </div>
+            ) : (
+              <img
+                src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+                alt=""
+                aria-hidden="true"
+                className="w-14 h-14 object-contain drop-shadow-lg"
+              />
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (visual === 'tactics') {
+      return <MiniPitchGraphic />;
+    }
+
+    if (visual === 'matchday') {
+      return (
+        <div className="relative w-full h-full overflow-hidden bg-[#0E1622]">
+          <img
+            src={touchlineImg}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover opacity-65"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0F1623] via-[#0F1623]/40 to-transparent" />
+          <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-100">
+            <span className="font-bold text-emerald-300">68&apos; AO VIVO</span>
+            <span className="text-slate-200">Posse 57% · 5 trocas</span>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="relative w-full h-full overflow-hidden bg-[#0E1622]">
+        <img
+          src={tunnelImg}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover opacity-65"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0F1623] via-[#0F1623]/40 to-transparent" />
+        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-100">
+          <span className="font-bold text-amber-300">JANELA ABERTA</span>
+          <span className="text-slate-200">Propostas · Base</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section aria-label="Guia rápido da primeira carreira" className="mb-6 space-y-3">
+      {/* Compact single-row header */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h2 className="font-display text-sm sm:text-base font-bold text-slate-100 whitespace-nowrap">
+            Primeiros Passos
+          </h2>
+          <span aria-hidden="true" className="text-slate-600">
+            ·
+          </span>
+          <span className="font-mono text-xs text-emerald-400 font-semibold tabular-nums whitespace-nowrap">
+            {visibleIndex + 1} / {cards.length}
+          </span>
+          {!hasInteracted && (
+            <span className="text-xs text-slate-400 truncate hidden xs:inline sm:inline">
+              Arraste para o lado →
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => scrollToCard(visibleIndex - 1)}
+            disabled={visibleIndex <= 0}
+            aria-label="Card anterior do guia"
+            className="hidden sm:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-lg bg-[#121824] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToCard(visibleIndex + 1)}
+            disabled={visibleIndex >= cards.length - 1}
+            aria-label="Próximo card do guia"
+            className="hidden sm:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-lg bg-[#121824] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dispensar tutorial inicial"
+            className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <span>{dismissLabel}</span>
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Swipeable / Draggable horizontal card track */}
+      <div
+        ref={trackRef}
+        onScroll={handleTrackScroll}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={endMouseDrag}
+        onMouseLeave={endMouseDrag}
+        className="flex gap-3.5 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-1.5 -mx-4 px-4 sm:mx-0 sm:px-0 cursor-grab active:cursor-grabbing select-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {cards.map((card, idx) => {
+          const isCurrent = idx === activeStepIndex;
+          const isDone = idx < activeStepIndex;
+          const ActionIcon = card.action?.icon;
+
+          return (
+            <article
+              key={card.id}
+              ref={(el) => {
+                cardRefs.current[idx] = el;
+              }}
+              className={`snap-center shrink-0 w-[84%] sm:w-[300px] lg:w-[calc(25%-10.5px)] lg:min-w-[260px] rounded-2xl overflow-hidden bg-[#121824] border transition-colors flex flex-col ${
+                isCurrent
+                  ? 'border-emerald-500/60 shadow-lg shadow-emerald-950/30'
+                  : 'border-slate-800/90 hover:border-slate-700'
+              }`}
+            >
+              {/* Visual header */}
+              <div className="h-[112px] w-full shrink-0 border-b border-slate-800/70">
+                {renderCardVisual(card.visual)}
+              </div>
+
+              {/* Clean low-text body */}
+              <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span
+                      className={`font-mono font-bold tabular-nums ${
+                        isCurrent
+                          ? 'text-emerald-400'
+                          : isDone
+                            ? 'text-emerald-400/80'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {card.num}
+                    </span>
+                    {isDone ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        Feito
+                      </span>
+                    ) : isCurrent ? (
+                      <span className="text-[11px] font-semibold text-emerald-300">Agora</span>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">A seguir</span>
+                    )}
+                  </div>
+
+                  <h3 className="font-display text-sm sm:text-[15px] font-bold text-slate-100 leading-snug">
+                    {card.title}
+                  </h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">{card.caption}</p>
+                </div>
+
+                {card.action && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={card.action.onClick}
+                      className={`min-h-[42px] sm:min-h-[36px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        card.action.variant === 'primary'
+                          ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                          : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100'
+                      }`}
+                    >
+                      {ActionIcon && <ActionIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                      {card.action.label}
+                    </button>
+                    {card.secondaryAction && (
+                      <button
+                        type="button"
+                        onClick={card.secondaryAction.onClick}
+                        className="min-h-[42px] sm:min-h-[36px] px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        {card.secondaryAction.label}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Interactive swipe progress bars */}
+      <div
+        role="tablist"
+        aria-label="Navegar entre os cards do guia"
+        className="flex items-center justify-center gap-2 pt-0.5 sm:hidden"
+      >
+        {cards.map((card, idx) => {
+          const isViewed = idx === visibleIndex;
+          const isDone = idx < activeStepIndex;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              role="tab"
+              aria-selected={isViewed}
+              aria-label={`Ir para passo ${idx + 1}: ${card.title}`}
+              onClick={() => scrollToCard(idx)}
+              className="py-2 px-0.5 cursor-pointer"
+            >
+              <span
+                className={`block h-1.5 rounded-full transition-all duration-200 ${
+                  isViewed
+                    ? 'w-7 bg-emerald-400'
+                    : isDone
+                      ? 'w-3 bg-emerald-500/45'
+                      : 'w-3 bg-slate-700'
+                }`}
+              />
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 interface PreGameTutorialBannerProps {
-  selectedClubName: string;
+  selectedClub: Club;
   onDismiss: () => void;
 }
 
 /**
- * Passo 1 do tutorial curto: exibido no topo da tela de escolha de clube.
- * Dispensável a qualquer momento sem bloquear nenhum controle da página.
+ * Passo 1 do tutorial em cards arrastáveis na tela de escolha de clube.
  */
 export function PreGameTutorialBanner({
-  selectedClubName,
+  selectedClub,
   onDismiss,
 }: PreGameTutorialBannerProps) {
+  const cards: TutorialCardModel[] = [
+    {
+      id: 'choose_club',
+      num: '01.',
+      title: `Assuma o ${selectedClub.nome}`,
+      caption: 'Escolha seu clube na lista abaixo, selecione o patrocínio e inicie.',
+      visual: 'club',
+    },
+    {
+      id: 'setup_xi',
+      num: '02.',
+      title: 'Monte o XI titular',
+      caption: 'Ajuste formação, pressão e poupe atletas cansados antes do apito.',
+      visual: 'tactics',
+    },
+    {
+      id: 'play_round',
+      num: '03.',
+      title: 'Comande a 1ª rodada',
+      caption: 'Acompanhe minuto a minuto com 5 trocas ou simule a rodada.',
+      visual: 'matchday',
+    },
+    {
+      id: 'explore_market',
+      num: '04.',
+      title: 'Negocie no Mercado',
+      caption: 'Contrate reforços, renove vínculos e entregue as metas da diretoria.',
+      visual: 'market',
+    },
+  ];
+
   return (
-    <section
-      aria-label="Guia rápido da primeira carreira"
-      className="mb-6 bg-[#121824] border border-emerald-500/40 rounded-2xl p-4 sm:p-5 space-y-3.5"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
-            <Compass className="w-4 h-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-400 font-semibold">
-              <span>Guia da 1ª Carreira</span>
-              <span aria-hidden="true" className="text-slate-500">
-                ·
-              </span>
-              <span className="font-mono tabular-nums text-slate-300">Passo 1 de 4</span>
-            </div>
-            <h2 className="text-sm sm:text-base font-bold text-slate-100">
-              Escolha seu clube e assuma o comando
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-3xl">
-              Selecione qualquer equipe da Série A ou B na lista abaixo, ajuste o nível de
-              dificuldade e o patrocinador master à direita, e clique em{' '}
-              <strong className="text-emerald-300">&quot;Assumir o {selectedClubName}&quot;</strong>.
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label="Dispensar tutorial inicial"
-          className="min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <span>Pular guia</span>
-          <X className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      {/* 4-Step Progress Strip */}
-      <ol
-        aria-label="Etapas do tutorial"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-xs"
-      >
-        {TUTORIAL_STEPS.map((s) => {
-          const isCurrent = s.id === 'choose_club';
-          return (
-            <li
-              key={s.id}
-              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg ${
-                isCurrent
-                  ? 'bg-emerald-500/12 border border-emerald-500/35 text-emerald-300 font-semibold'
-                  : 'text-slate-400'
-              }`}
-            >
-              <span className="font-mono text-[11px] tabular-nums">{s.index}.</span>
-              <span className="truncate">{s.shortLabel}</span>
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+    <TutorialSwipeDeck
+      cards={cards}
+      activeStepId="choose_club"
+      selectedClub={selectedClub}
+      dismissLabel="Pular"
+      onDismiss={onDismiss}
+    />
   );
 }
 
 interface InCareerTutorialBannerProps {
   step: TutorialStepId;
   activeSection: NavSection;
-  clubName: string;
+  club: Club;
   onNavigate: (section: NavSection) => void;
   onSimulateFirstRound: () => void;
   onAdvanceStep: (step: TutorialStepId) => void;
@@ -102,14 +540,12 @@ interface InCareerTutorialBannerProps {
 }
 
 /**
- * Passos 2, 3 e 4 do tutorial curto dentro da primeira carreira:
- * Montar XI -> Avançar/Simular 1ª rodada -> Explorar Mercado.
- * Fica inline no topo do conteúdo principal (não ocupa espaço sticky no mobile) e é 100% dispensável.
+ * Passos 2, 3 e 4 do tutorial em cards arrastáveis dentro da primeira carreira.
  */
 export function InCareerTutorialBanner({
   step,
   activeSection,
-  clubName,
+  club,
   onNavigate,
   onSimulateFirstRound,
   onAdvanceStep,
@@ -117,191 +553,129 @@ export function InCareerTutorialBanner({
   onDismiss,
 }: InCareerTutorialBannerProps) {
   const effectiveStep: TutorialStepId = step === 'choose_club' ? 'setup_xi' : step;
-  const stepMeta = TUTORIAL_STEPS.find((s) => s.id === effectiveStep) ?? TUTORIAL_STEPS[1];
+  const activeMeta = TUTORIAL_STEPS.find((s) => s.id === effectiveStep) ?? TUTORIAL_STEPS[1];
 
-  const content = (() => {
-    if (effectiveStep === 'setup_xi') {
-      const onSquad = activeSection === 'squad';
-      return {
-        title: onSquad
-          ? `Revise o XI titular e a tática do ${clubName}`
-          : 'Monte seu XI titular e defina a tática',
-        description: onSquad
-          ? 'Toque em dois jogadores para trocar posições, teste formações ou clique em "Salvar Tática". Quando estiver pronto, avance para a 1ª rodada.'
-          : 'Antes de entrar em campo, confira sua escalação inicial, formação e energia do elenco na tela de Elenco & Tática.',
-        primaryAction: onSquad
-          ? {
-              label: 'XI pronto — Ir para 1ª Rodada',
-              icon: ArrowRight,
-              onClick: () => {
-                onAdvanceStep('setup_xi');
-                onNavigate('matchday');
-              },
-            }
+  const onSquad = activeSection === 'squad';
+  const onMatchday = activeSection === 'matchday';
+  const onMarket = activeSection === 'market';
+
+  const cards: TutorialCardModel[] = [
+    {
+      id: 'choose_club',
+      num: '01.',
+      title: `${club.nome} no comando`,
+      caption: 'Clube definido. Sua primeira temporada já começou.',
+      visual: 'club',
+    },
+    {
+      id: 'setup_xi',
+      num: '02.',
+      title: 'Monte o XI titular',
+      caption: onSquad
+        ? 'Toque em dois atletas para trocar posições e salve a tática.'
+        : 'Confira escalação, formação e energia antes da estreia.',
+      visual: 'tactics',
+      action:
+        activeMeta.id === 'setup_xi'
+          ? onSquad
+            ? {
+                label: 'Ir para 1ª Rodada',
+                icon: ArrowRight,
+                variant: 'primary',
+                onClick: () => {
+                  onAdvanceStep('setup_xi');
+                  onNavigate('matchday');
+                },
+              }
+            : {
+                label: 'Abrir Elenco',
+                icon: Users,
+                variant: 'primary',
+                onClick: () => onNavigate('squad'),
+              }
           : {
-              label: 'Abrir Elenco & Tática',
+              label: 'Ver Elenco',
               icon: Users,
+              variant: 'secondary',
               onClick: () => onNavigate('squad'),
             },
-        secondaryAction: onSquad
-          ? null
+    },
+    {
+      id: 'play_round',
+      num: '03.',
+      title: 'Dispute a 1ª rodada',
+      caption: onMatchday
+        ? 'Inicie ao vivo com 5 substituições ou simule instantâneo.'
+        : 'Entre em campo na estreia ou simule a rodada agora.',
+      visual: 'matchday',
+      action:
+        activeMeta.id === 'play_round'
+          ? onMatchday
+            ? {
+                label: 'Simular Rodada',
+                icon: FastForward,
+                variant: 'primary',
+                onClick: onSimulateFirstRound,
+              }
+            : {
+                label: 'Dia de Jogo',
+                icon: Play,
+                variant: 'primary',
+                onClick: () => onNavigate('matchday'),
+              }
           : {
-              label: 'Pular para 1ª Rodada',
-              onClick: () => onAdvanceStep('setup_xi'),
-            },
-      };
-    }
-
-    if (effectiveStep === 'play_round') {
-      const onMatchday = activeSection === 'matchday';
-      return {
-        title: onMatchday
-          ? 'Inicie sua estreia ao vivo ou simule a partida'
-          : 'Avance e dispute sua primeira rodada',
-        description: onMatchday
-          ? 'Use "Iniciar Partida" para acompanhar minuto a minuto com substituições e ajustes táticos, ou clique em "Simular Instantâneo" para avançar rápido.'
-          : 'Você pode comandar a estreia ao vivo em Dia de Jogo ou simular a 1ª rodada agora para ver a tabela, notícias e evolução em ação.',
-        primaryAction: onMatchday
-          ? {
-              label: 'Simular 1ª Rodada Agora',
-              icon: FastForward,
-              onClick: onSimulateFirstRound,
-            }
-          : {
-              label: 'Ir para Dia de Jogo',
+              label: 'Dia de Jogo',
               icon: Play,
+              variant: 'secondary',
               onClick: () => onNavigate('matchday'),
             },
-        secondaryAction: onMatchday
+      secondaryAction:
+        activeMeta.id === 'play_round' && !onMatchday
           ? {
-              label: 'Avançar guia para Mercado',
-              onClick: () => onAdvanceStep('play_round'),
-            }
-          : {
-              label: 'Simular 1ª Rodada',
+              label: 'Simular',
               onClick: onSimulateFirstRound,
+            }
+          : undefined,
+    },
+    {
+      id: 'explore_market',
+      num: '04.',
+      title: 'Explore o Mercado',
+      caption: onMarket
+        ? 'Busque reforços, renove vínculos ou liste atletas para receber propostas.'
+        : 'Veja alvos disponíveis, empréstimos e contratos do elenco.',
+      visual: 'market',
+      action:
+        activeMeta.id === 'explore_market'
+          ? onMarket
+            ? {
+                label: 'Concluir Guia',
+                icon: Check,
+                variant: 'primary',
+                onClick: onComplete,
+              }
+            : {
+                label: 'Abrir Mercado',
+                icon: ArrowLeftRight,
+                variant: 'primary',
+                onClick: () => onNavigate('market'),
+              }
+          : {
+              label: 'Mercado',
+              icon: ArrowLeftRight,
+              variant: 'secondary',
+              onClick: () => onNavigate('market'),
             },
-      };
-    }
-
-    const onMarket = activeSection === 'market';
-    return {
-      title: onMarket
-        ? 'Explore o Mercado, contratos e propostas'
-        : 'Conheça o Mercado de Transferências',
-      description: onMarket
-        ? 'Aqui você busca reforços de outros clubes, contrata livres, renova contratos e responde a propostas. Liste atletas em "Elenco & Contratos" para atrair ofertas.'
-        : 'Por fim, visite o Mercado para ver jogadores disponíveis, renovar vínculos e entender como receber propostas da IA.',
-      primaryAction: onMarket
-        ? {
-            label: 'Concluir Guia Inicial',
-            icon: Check,
-            onClick: onComplete,
-          }
-        : {
-            label: 'Explorar Mercado',
-            icon: ArrowLeftRight,
-            onClick: () => onNavigate('market'),
-          },
-      secondaryAction: onMarket
-        ? null
-        : {
-            label: 'Concluir agora',
-            onClick: onComplete,
-          },
-    };
-  })();
-
-  const PrimaryIcon = content.primaryAction.icon;
+    },
+  ];
 
   return (
-    <section
-      aria-label="Tutorial rápido da primeira carreira"
-      className="mb-5 bg-[#121824] border border-emerald-500/40 rounded-2xl p-4 sm:p-5 space-y-3.5"
-    >
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
-            <Compass className="w-4 h-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-400 font-semibold">
-              <span>Guia da 1ª Carreira</span>
-              <span aria-hidden="true" className="text-slate-500">
-                ·
-              </span>
-              <span className="font-mono tabular-nums text-slate-300">
-                Passo {stepMeta.index} de 4
-              </span>
-            </div>
-            <h2 className="text-sm sm:text-base font-bold text-slate-100">{content.title}</h2>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
-              {content.description}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={content.primaryAction.onClick}
-            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <PrimaryIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            {content.primaryAction.label}
-          </button>
-
-          {content.secondaryAction && (
-            <button
-              type="button"
-              onClick={content.secondaryAction.onClick}
-              className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
-            >
-              {content.secondaryAction.label}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Dispensar tutorial"
-            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <span>Dispensar</span>
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      {/* Step progress bar */}
-      <ol
-        aria-label="Progresso do tutorial"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2.5 border-t border-slate-800/80 text-xs"
-      >
-        {TUTORIAL_STEPS.map((s) => {
-          const done = s.index < stepMeta.index;
-          const active = s.index === stepMeta.index;
-          return (
-            <li
-              key={s.id}
-              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg ${
-                active
-                  ? 'bg-emerald-500/12 border border-emerald-500/35 text-emerald-300 font-semibold'
-                  : done
-                    ? 'text-emerald-400/90'
-                    : 'text-slate-400'
-              }`}
-            >
-              {done ? (
-                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              ) : (
-                <span className="font-mono text-[11px] tabular-nums">{s.index}.</span>
-              )}
-              <span className="truncate">{s.shortLabel}</span>
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+    <TutorialSwipeDeck
+      cards={cards}
+      activeStepId={effectiveStep}
+      selectedClub={club}
+      dismissLabel="Dispensar"
+      onDismiss={onDismiss}
+    />
   );
 }
