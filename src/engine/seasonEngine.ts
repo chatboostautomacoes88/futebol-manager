@@ -1,4 +1,5 @@
 import {
+  BoardSeasonEvaluation,
   CareerSave,
   Club,
   Division,
@@ -12,6 +13,7 @@ import {
   StandingRow,
 } from '../types';
 import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames';
+import { formatCurrencyBRL } from './formatters';
 import { buildSeasonState, SeasonQualificationContext } from './fixtureGenerator';
 import { buildAllClubsMap, resolveClubWithSquad } from './clubResolver';
 import { advanceAllTournaments } from './tournamentEngine';
@@ -53,6 +55,13 @@ import {
   generateInjuryDetails,
   serveCompetitionSuspension,
 } from './playerCondition';
+import {
+  createInitialBoardState,
+  ensureCareerBoardState,
+  evaluateSeasonEndBoard,
+  getInitialManagerReputation,
+  processBoardMonthlyFinanceTick,
+} from './boardEngine';
 import {
   applySeasonEndPlayerDevelopment,
   ensureCareerDevelopmentState,
@@ -462,7 +471,18 @@ function simulateBackgroundFixtures(
     afterTournaments,
     afterTournaments.temporada.dataAtual
   );
-  return processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
+  let afterDev = processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
+  const closedMonth = afterDev.financasEstado?.ultimoMesFechado;
+  if (closedMonth && closedMonth !== afterDev.diretoria?.ultimoMesFinanceiroAvaliado) {
+    afterDev = processBoardMonthlyFinanceTick(
+      afterDev,
+      closedMonth,
+      afterDev.temporada.dataAtual
+    );
+  } else {
+    afterDev = ensureCareerBoardState(afterDev);
+  }
+  return afterDev;
 }
 
 export interface AdvanceDateResult {
@@ -704,6 +724,7 @@ export interface SeasonSummaryData {
   evolvingUserPlayersCount: number;
   decliningUserPlayersCount: number;
   returningLoansCount: number;
+  boardEvaluation: BoardSeasonEvaluation | null;
 }
 
 function calculateSeasonPrize(divisao: Division, posicao: number): number {
@@ -832,6 +853,7 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
     evolvingUserPlayersCount,
     decliningUserPlayersCount,
     returningLoansCount,
+    boardEvaluation: evaluateSeasonEndBoard(career),
   };
 }
 
@@ -956,6 +978,11 @@ export function executeSeasonRollover(
     }
 
     const prizeBonus = c.id === career.clubIdUsuario ? summary.prizeMoney : 0;
+    const boardBonus =
+      c.id === career.clubIdUsuario ? (summary.boardEvaluation?.bonusOrcamentoBRL ?? 0) : 0;
+    if (c.id === career.clubIdUsuario && summary.boardEvaluation?.deltaReputacaoClube) {
+      nextRep = clamp(nextRep + summary.boardEvaluation.deltaReputacaoClube, 55, 99);
+    }
     const activeSponsor = career.patrocinioAtivo;
     const wonSponsorBonus =
       c.id === career.clubIdUsuario &&
@@ -974,7 +1001,7 @@ export function executeSeasonRollover(
       divisao: nextDiv,
       reputacao: nextRep,
       expectativaDiretoria: nextExp,
-      orcamentoAtual: c.orcamentoAtual + prizeBonus + sponsorBonus,
+      orcamentoAtual: c.orcamentoAtual + prizeBonus + sponsorBonus + boardBonus,
     };
   });
 
@@ -1353,6 +1380,9 @@ export function executeSeasonRollover(
       ? activeSponsor.bonusTituloBRL
       : 0;
 
+  const boardEval = summary.boardEvaluation;
+  const boardBonusBRL = boardEval?.bonusOrcamentoBRL ?? 0;
+
   const rolloverTransactions = [
     {
       id: `tx-prize-${previousYear}-${Date.now()}`,
@@ -1361,6 +1391,17 @@ export function executeSeasonRollover(
       categoria: 'PREMIACAO' as const,
       valor: summary.prizeMoney,
     },
+    ...(boardBonusBRL > 0 && boardEval
+      ? [
+          {
+            id: `tx-board-bonus-${previousYear}-${Date.now()}`,
+            data: nextSeasonState.dataAtual,
+            descricao: `Bônus da Diretoria — Avaliação ${boardEval.nota} (${previousYear})`,
+            categoria: 'PREMIACAO' as const,
+            valor: boardBonusBRL,
+          },
+        ]
+      : []),
     ...(sponsorBonusEarned > 0 && activeSponsor
       ? [
           {
@@ -1382,10 +1423,77 @@ export function executeSeasonRollover(
     nextSeasonState.dataAtual
   );
 
-  const youthRolloverNews = [...loanAndYouth.news, ...rolloverExtraNews].map((n) => ({
-    ...n,
-    data: nextSeasonState.dataAtual,
-  }));
+  const currentManagerRep =
+    settledCareer.reputacaoTecnico ??
+    (rolloverUserClub ? getInitialManagerReputation(rolloverUserClub) : 60);
+  const nextManagerRep = clamp(
+    currentManagerRep + (boardEval?.deltaReputacaoTecnico ?? 0),
+    20,
+    99
+  );
+  const difficulty = settledCareer.dificuldade ?? 'FACIL';
+  const isHard = difficulty === 'DIFICIL';
+  const nextInitialConfidence = boardEval
+    ? boardEval.veredito === 'SUPEROU_META'
+      ? isHard
+        ? 72
+        : 82
+      : boardEval.veredito === 'CUMPRIU_META'
+        ? isHard
+          ? 64
+          : 74
+        : boardEval.veredito === 'PARCIAL'
+          ? isHard
+            ? 54
+            : 64
+          : isHard
+            ? 42
+            : 50
+    : undefined;
+
+  const pastEvals = [
+    ...(boardEval ? [boardEval] : []),
+    ...(settledCareer.diretoria?.avaliacoesPassadas ?? []),
+  ].slice(0, 12);
+
+  const nextBoardState = rolloverUserClub
+    ? createInitialBoardState(
+        rolloverUserClub,
+        nextYear,
+        nextSeasonState.dataAtual,
+        difficulty,
+        {
+          initialConfidenceOverride: nextInitialConfidence,
+          pastEvaluations: pastEvals,
+        }
+      )
+    : undefined;
+
+  const boardRolloverNews: NewsItem[] = boardEval
+    ? [
+        {
+          id: `news-board-eval-${previousYear}`,
+          eventKey: `board-season-eval:${previousYear}`,
+          data: nextSeasonState.dataAtual,
+          tipo: 'DIRETORIA',
+          titulo: `Avaliação da Diretoria (${previousYear}): Nota ${boardEval.nota}`,
+          resumo: `${boardEval.titulo}${
+            boardBonusBRL > 0
+              ? ` · Bônus extra de ${formatCurrencyBRL(boardBonusBRL, true)} no orçamento.`
+              : '.'
+          }`,
+          clubId: settledCareer.clubIdUsuario,
+          valor: boardBonusBRL > 0 ? boardBonusBRL : undefined,
+        },
+      ]
+    : [];
+
+  const youthRolloverNews = [...loanAndYouth.news, ...rolloverExtraNews, ...boardRolloverNews].map(
+    (n) => ({
+      ...n,
+      data: nextSeasonState.dataAtual,
+    })
+  );
 
   const nextCareer: CareerSave = {
     ...devCareer,
@@ -1400,6 +1508,8 @@ export function executeSeasonRollover(
     },
     baseJogadores: loanAndYouth.baseJogadores,
     ultimoAnoFornadaBase: nextYear,
+    reputacaoTecnico: nextManagerRep,
+    diretoria: nextBoardState,
     movimentacoesMercado: [
       ...rolloverMarketRecords,
       ...(devCareer.movimentacoesMercado ?? []),

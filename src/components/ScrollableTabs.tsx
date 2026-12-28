@@ -82,9 +82,9 @@ export function ScrollableTabs({
             type="button"
             onClick={() => scrollByDelta(-1)}
             aria-label="Rolar abas para a esquerda"
-            className="pointer-events-auto w-6 h-6 rounded-full bg-slate-900/95 border border-slate-700/90 text-slate-200 hover:text-white hover:border-emerald-400/70 shadow-md flex items-center justify-center cursor-pointer"
+            className="pointer-events-auto w-8 h-8 sm:w-7 sm:h-7 rounded-full bg-slate-900/95 border border-slate-600/90 text-slate-100 hover:text-white hover:border-emerald-400/70 shadow-md flex items-center justify-center cursor-pointer"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
+            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -97,9 +97,9 @@ export function ScrollableTabs({
             type="button"
             onClick={() => scrollByDelta(1)}
             aria-label="Rolar abas para a direita"
-            className="pointer-events-auto w-6 h-6 rounded-full bg-slate-900/95 border border-slate-700/90 text-slate-200 hover:text-white hover:border-emerald-400/70 shadow-md flex items-center justify-center cursor-pointer"
+            className="pointer-events-auto w-8 h-8 sm:w-7 sm:h-7 rounded-full bg-slate-900/95 border border-slate-600/90 text-slate-100 hover:text-white hover:border-emerald-400/70 shadow-md flex items-center justify-center cursor-pointer"
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       )}

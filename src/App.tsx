@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BoardResponseOptionId,
   CareerSave,
   Club,
   ClubTactics,
@@ -65,6 +66,13 @@ import {
   releaseYouthProspect,
 } from './engine/developmentEngine';
 import {
+  acceptJobOfferAfterDismissal,
+  ensureCareerBoardState,
+  getInitialManagerReputation,
+  registerYouthPromotionForBoard,
+  respondToBoardMeeting,
+} from './engine/boardEngine';
+import {
   CustomDatabasePack,
   ParsedBulkClubEntry,
   applyBulkEntriesToCareer,
@@ -94,12 +102,17 @@ import { CalendarView } from './components/views/CalendarView';
 import { CompetitionsView } from './components/views/CompetitionsView';
 import { MarketView } from './components/views/MarketView';
 import { FinancesView } from './components/views/FinancesView';
+import { BoardView } from './components/views/BoardView';
+import { DismissalModal } from './components/views/DismissalModal';
 import { SaveLoadView } from './components/views/SaveLoadView';
 import { DatabaseEditorView } from './components/views/DatabaseEditorView';
 import { SeasonSummaryModal } from './components/views/SeasonSummaryModal';
 import { AuthModal } from './components/AuthModal';
 import { AppLoader } from './components/AppLoader';
+import { WelcomeScreen } from './components/WelcomeScreen';
+import { InCareerTutorialBanner } from './components/OnboardingTutorial';
 import { useCloudAccount } from './hooks/useCloudAccount';
+import { useOnboardingTutorial } from './hooks/useOnboardingTutorial';
 import { soundEngine } from './engine/soundEffects';
 
 function getCareerIdFromUrl(): string | null {
@@ -136,10 +149,16 @@ export default function App() {
   const [newGameConfirmOpen, setNewGameConfirmOpen] = useState(false);
   const [seasonSummaryOpen, setSeasonSummaryOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
   const [importSquadClubId, setImportSquadClubId] = useState<string | null>(null);
   const [loadingOverlay, setLoadingOverlay] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const cloud = useCloudAccount();
+  const tutorial = useOnboardingTutorial(
+    cloud.user?.id ?? null,
+    cloud.cloudCareers.length,
+    Boolean(career)
+  );
 
   const skipNextAutoSaveRef = useRef(false);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -208,7 +227,9 @@ export default function App() {
     setRestoringCareer(true);
     void cloud.loadCareerFromCloud(urlCareerId).then((res) => {
       if (res.ok && res.career) {
-        const migrated = ensureCareerDevelopmentState(normalizeLegacyCareerFinances(res.career));
+        const migrated = ensureCareerBoardState(
+          ensureCareerDevelopmentState(normalizeLegacyCareerFinances(res.career))
+        );
         const overlaid = applyGlobalPackMetadataToCareer(migrated, customDb);
         skipNextAutoSaveRef.current = true;
         setCareer(overlaid.career);
@@ -330,12 +351,13 @@ export default function App() {
       };
     }
 
-    freshCareer = ensureCareerDevelopmentState(freshCareer);
+    freshCareer = ensureCareerBoardState(ensureCareerDevelopmentState(freshCareer));
     skipNextAutoSaveRef.current = true;
     setCareer(freshCareer);
     setCareerIdInUrl(freshCareer.id);
     setPreGameEditorOpen(false);
     setActiveSection('overview');
+    tutorial.advanceFromStep('choose_club');
     setLoadingOverlay('Preparando sua nova carreira...');
     void cloud
       .saveCareerToCloud(freshCareer, { silent: true })
@@ -453,8 +475,8 @@ export default function App() {
         showToast(res.error ?? 'Não foi possível carregar a carreira.');
         return;
       }
-      const migratedCareer = ensureCareerDevelopmentState(
-        normalizeLegacyCareerFinances(res.career)
+      const migratedCareer = ensureCareerBoardState(
+        ensureCareerDevelopmentState(normalizeLegacyCareerFinances(res.career))
       );
       const overlaid = applyGlobalPackMetadataToCareer(migratedCareer, customDb);
       skipNextAutoSaveRef.current = true;
@@ -578,6 +600,7 @@ export default function App() {
     };
     skipNextAutoSaveRef.current = true;
     setCareer(updated);
+    tutorial.advanceFromStep('setup_xi');
     void cloud.saveCareerToCloud(updated, { silent: true }).then((res) => {
       if (res.ok) {
         soundEngine.playSaveConfirm();
@@ -1322,6 +1345,7 @@ export default function App() {
 
     setCareer(updated);
     setActiveSection('overview');
+    tutorial.advanceFromStep('play_round');
 
     if (isSeasonComplete(updated)) {
       setSeasonSummaryOpen(true);
@@ -1337,6 +1361,10 @@ export default function App() {
 
   const handleAdvanceDate = () => {
     if (!career) return;
+    if (career.diretoria?.demitido) {
+      showToast('Você foi demitido. Escolha uma proposta de novo clube para continuar.');
+      return;
+    }
     if (isSeasonComplete(career)) {
       setSeasonSummaryOpen(true);
       return;
@@ -1363,6 +1391,10 @@ export default function App() {
 
   const handleSimulateRound = () => {
     if (!career) return;
+    if (career.diretoria?.demitido) {
+      showToast('Você foi demitido. Escolha uma proposta de novo clube para continuar.');
+      return;
+    }
     if (isSeasonComplete(career)) {
       setSeasonSummaryOpen(true);
       return;
@@ -1370,6 +1402,12 @@ export default function App() {
 
     const res = advanceDateOrRound(career, 'sim-round');
     setCareer(res.career);
+    tutorial.advanceFromStep('play_round');
+
+    if (res.career.diretoria?.demitido) {
+      showToast('A diretoria comunicou sua demissão! Analise as propostas de outros clubes.');
+      return;
+    }
 
     if (res.seasonCompleted) {
       setSeasonSummaryOpen(true);
@@ -1420,11 +1458,32 @@ export default function App() {
       showToast('Não foi possível promover este jovem da base.');
       return;
     }
-    setCareer(nextCareer);
+    setCareer(registerYouthPromotionForBoard(nextCareer));
     soundEngine.playSaveConfirm();
     showToast(
       `${promotedPlayer.nome} (${promotedPlayer.posicao}, OVR ${promotedPlayer.overall}) promovido ao elenco profissional! Já pode ser escalado em Elenco & Tática.`
     );
+  };
+
+  const handleRespondBoardMeeting = (meetingId: string, option: BoardResponseOptionId) => {
+    if (!career) return;
+    const res = respondToBoardMeeting(career, meetingId, option);
+    setCareer(res.career);
+    soundEngine.playNotificationPing();
+    showToast(res.message);
+  };
+
+  const handleAcceptJobOfferAfterDismissal = (offerId: string) => {
+    if (!career) return;
+    const res = acceptJobOfferAfterDismissal(career, offerId);
+    if (!res.ok) {
+      showToast(res.message);
+      return;
+    }
+    setCareer(res.career);
+    setActiveSection('overview');
+    soundEngine.playSaveConfirm();
+    showToast(res.message);
   };
 
   const handleReleaseYouthProspect = (prospectId: string) => {
@@ -2398,14 +2457,25 @@ export default function App() {
     );
   }
 
-  // Tela de Login / Cadastro (obrigatória pois não há salvamento local)
+  // Tela inicial de apresentação (30 segundos) antes do login/cadastro
   if (!cloud.user) {
     return (
       <>
+        <WelcomeScreen
+          onOpenSignUp={() => {
+            setAuthModalMode('signup');
+            setAuthModalOpen(true);
+          }}
+          onOpenSignIn={() => {
+            setAuthModalMode('login');
+            setAuthModalOpen(true);
+          }}
+        />
         <AuthModal
-          open
-          variant="gate"
+          open={authModalOpen}
+          initialMode={authModalMode}
           busy={cloud.busy}
+          onClose={() => setAuthModalOpen(false)}
           onSignIn={handleCloudSignIn}
           onSignUp={handleCloudSignUp}
         />
@@ -2413,6 +2483,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
+            aria-live="polite"
             className="fixed bottom-5 right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
           >
             {toast}
@@ -2457,6 +2528,12 @@ export default function App() {
 
     return (
       <>
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2.5 focus:rounded-lg focus:bg-emerald-500 focus:text-slate-950 focus:font-semibold focus:text-sm"
+        >
+          Pular para o conteúdo principal
+        </a>
         <NewGameScreen
           existingSave={null}
           customDbCount={customDbCount}
@@ -2464,7 +2541,10 @@ export default function App() {
           cloudUser={cloud.user}
           cloudCareers={cloud.cloudCareers}
           cloudBusy={cloud.busy}
-          onOpenAuth={() => setAuthModalOpen(true)}
+          onOpenAuth={() => {
+            setAuthModalMode('login');
+            setAuthModalOpen(true);
+          }}
           onSignOut={handleCloudSignOut}
           onLoadCloudCareer={handleLoadCloudCareer}
           onDeleteCloudCareer={handleDeleteCloudCareer}
@@ -2472,9 +2552,16 @@ export default function App() {
           onContinueCareer={handleContinueCareer}
           onStartNewCareer={handleStartNewCareer}
           onImportCareerJson={handleImportCareerJson}
+          showTutorialStep1={tutorial.visible && tutorial.step === 'choose_club'}
+          onDismissTutorial={() => {
+            tutorial.dismiss();
+            showToast('Guia rápido dispensado. Você pode reabri-lo a qualquer momento.');
+          }}
+          onRestartTutorial={() => tutorial.restart(false)}
         />
         <AuthModal
           open={authModalOpen}
+          initialMode={authModalMode}
           busy={cloud.busy}
           onClose={() => setAuthModalOpen(false)}
           onSignIn={handleCloudSignIn}
@@ -2484,6 +2571,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
+            aria-live="polite"
             className="fixed bottom-5 right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
           >
             {toast}
@@ -2500,6 +2588,13 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex overflow-x-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2.5 focus:rounded-lg focus:bg-emerald-500 focus:text-slate-950 focus:font-semibold focus:text-sm"
+      >
+        Pular para o conteúdo principal
+      </a>
+
       <Sidebar
         club={userClub}
         managerName={career.nomeTecnico}
@@ -2514,12 +2609,24 @@ export default function App() {
               career.jogadores.some((p) => p.id === r.playerId && p.clubId === userClub.id)
           ).length
         }
+        boardAlertCount={
+          (career.diretoria?.reunioes ?? []).filter((m) => m.exigeResposta && !m.respondida)
+            .length + (career.diretoria?.ultimatoAtivo?.ativo ? 1 : 0)
+        }
+        boardConfidence={career.diretoria?.confianca}
         difficulty={career.dificuldade ?? 'FACIL'}
         onSelectSection={setActiveSection}
         onQuickSave={handleManualSave}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => {
+          setAuthModalMode('login');
+          setAuthModalOpen(true);
+        }}
         onSignOut={handleCloudSignOut}
         onRequestNewGame={() => setNewGameConfirmOpen(true)}
+        onRestartTutorial={() => {
+          tutorial.restart(true);
+          showToast('Guia rápido reativado no topo da tela.');
+        }}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -2538,7 +2645,26 @@ export default function App() {
           onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
         />
 
-        <main className="flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0">
+        <main id="main-content" className="flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0">
+          {tutorial.visible && !career.diretoria?.demitido && (
+            <InCareerTutorialBanner
+              step={tutorial.step}
+              activeSection={activeSection}
+              clubName={userClub.nome}
+              onNavigate={setActiveSection}
+              onSimulateFirstRound={handleSimulateRound}
+              onAdvanceStep={tutorial.advanceFromStep}
+              onComplete={() => {
+                tutorial.complete();
+                showToast('Guia inicial concluído! Boa temporada no comando do clube.');
+              }}
+              onDismiss={() => {
+                tutorial.dismiss();
+                showToast('Guia dispensado. Reabra em "Guia Rápido" no menu lateral quando quiser.');
+              }}
+            />
+          )}
+
           {activeSection === 'overview' && (
             <OverviewView
               career={career}
@@ -2656,6 +2782,17 @@ export default function App() {
             />
           )}
 
+          {activeSection === 'board' && (
+            <BoardView
+              career={career}
+              userClub={userClub}
+              seasonComplete={seasonComplete}
+              onRespondMeeting={handleRespondBoardMeeting}
+              onNavigate={setActiveSection}
+              onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
+            />
+          )}
+
           {activeSection === 'editor' && cloud.isAdmin && (
             <DatabaseEditorView
               mode="in-career"
@@ -2702,9 +2839,16 @@ export default function App() {
 
       {/* New Game Confirmation Modal */}
       {newGameConfirmOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-game-confirm-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-100">Voltar para Novo Jogo?</h3>
+            <h3 id="new-game-confirm-title" className="text-base font-bold text-slate-100">
+              Voltar para Novo Jogo?
+            </h3>
             <p className="text-sm text-slate-300 leading-relaxed">
               Sua carreira atual com o <strong>{userClub.nome}</strong> está vinculada e salva na sua conta na nuvem. Você poderá retomá-la ou iniciar uma nova carreira escolhendo outro clube.
             </p>
@@ -2712,7 +2856,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setNewGameConfirmOpen(false)}
-                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 cursor-pointer"
               >
                 Permanecer no Clube
               </button>
@@ -2722,7 +2866,7 @@ export default function App() {
                   setNewGameConfirmOpen(false);
                   setCareer(null);
                 }}
-                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
               >
                 Ir para Tela Inicial
               </button>
@@ -2734,6 +2878,7 @@ export default function App() {
       {/* Cloud Auth Modal */}
       <AuthModal
         open={authModalOpen}
+        initialMode={authModalMode}
         busy={cloud.busy}
         onClose={() => setAuthModalOpen(false)}
         onSignIn={handleCloudSignIn}
@@ -2741,11 +2886,34 @@ export default function App() {
       />
 
       {/* Season End Summary & Rollover Modal */}
-      {seasonSummaryOpen && seasonSummary && (
+      {seasonSummaryOpen && seasonSummary && !career.diretoria?.demitido && (
         <SeasonSummaryModal
           summary={seasonSummary}
           onConfirmRollover={handleExecuteSeasonRollover}
           onClose={() => setSeasonSummaryOpen(false)}
+        />
+      )}
+
+      {/* Dismissal & New Club Job Offers Modal */}
+      {career.diretoria?.demitido && (
+        <DismissalModal
+          dismissedClub={userClub}
+          managerName={career.nomeTecnico}
+          managerReputation={
+            career.reputacaoTecnico ?? getInitialManagerReputation(userClub)
+          }
+          dismissedDate={career.diretoria.demitidoEm ?? career.temporada.dataAtual}
+          reason={
+            career.diretoria.motivoDemissao ??
+            'A confiança da diretoria chegou a 0% após a sequência recente.'
+          }
+          offers={career.diretoria.ofertasNovoClube ?? []}
+          allClubs={career.clubes}
+          onAcceptOffer={handleAcceptJobOfferAfterDismissal}
+          onReturnToMenu={() => {
+            setCareer(null);
+            setCareerIdInUrl(null);
+          }}
         />
       )}
 
@@ -2756,6 +2924,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
+          aria-live="polite"
           className="fixed bottom-5 right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
         >
           {toast}

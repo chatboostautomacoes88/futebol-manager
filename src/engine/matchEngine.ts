@@ -48,6 +48,7 @@ import {
 } from './playerCondition';
 import { formatDateBR } from './formatters';
 import { buildPostMatchVariedNews, upsertNewsItems } from './newsFeed';
+import { processBoardMonthlyFinanceTick, processBoardPostMatchTick } from './boardEngine';
 import { processWeeklyDevelopmentTick } from './developmentEngine';
 
 export const MAX_SUBSTITUTIONS = 5;
@@ -2144,13 +2145,28 @@ export function commitMatchdayToCareer(
     },
   };
 
-  // Avança fases de mata-mata, processa janelas de transferências e dispara evolução semanal de treino
+  // Avança fases de mata-mata, processa janelas de transferências, treino semanal e avaliação da diretoria
   const afterTournaments = advanceAllTournaments(preAdvanceCareer);
   const afterMarket = processMarketInterestTick(
     afterTournaments,
     afterTournaments.temporada.dataAtual
   );
-  return processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
+  let afterDev = processWeeklyDevelopmentTick(afterMarket, afterMarket.temporada.dataAtual);
+  const closedMonth = afterDev.financasEstado?.ultimoMesFechado;
+  if (closedMonth && closedMonth !== afterDev.diretoria?.ultimoMesFinanceiroAvaliado) {
+    afterDev = processBoardMonthlyFinanceTick(
+      afterDev,
+      closedMonth,
+      afterDev.temporada.dataAtual
+    );
+  }
+  const latestUserFixture = afterDev.temporada.partidas.find(
+    (f) => f.id === userMatchResult.fixtureId
+  );
+  if (latestUserFixture) {
+    afterDev = processBoardPostMatchTick(afterDev, latestUserFixture);
+  }
+  return afterDev;
 }
 
 /**

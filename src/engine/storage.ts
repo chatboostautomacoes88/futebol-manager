@@ -8,6 +8,7 @@ import {
 import { createInitialFinancialState, syncClubFinancialHealth } from './financeEngine';
 import { deduplicateNewsFeed } from './newsFeed';
 import { ensureCareerDevelopmentState } from './developmentEngine';
+import { ensureCareerBoardState } from './boardEngine';
 
 export const CAREER_STORAGE_KEY = 'brasileiro_manager_career_v1';
 
@@ -143,51 +144,56 @@ export function parseCareerJson(rawJson: string): CareerSave {
     currentDateISO
   );
 
-  return ensureCareerDevelopmentState({
-    schemaVersion: Math.max(candidate.schemaVersion ?? 1, 3),
-    id: candidate.id ?? `career-imported-${Date.now()}`,
-    criadoEm: candidate.criadoEm ?? new Date().toISOString(),
-    atualizadoEm: new Date().toISOString(),
-    nomeTecnico: String(candidate.nomeTecnico),
-    clubIdUsuario: String(candidate.clubIdUsuario),
-    clubes: normalizedClubs,
-    jogadores: players,
-    temporada: candidate.temporada,
-    financasHistorico: rawLedger,
-    elencosCustomizadosIds: Array.isArray(candidate.elencosCustomizadosIds)
-      ? candidate.elencosCustomizadosIds
-      : [],
-    historicoTemporadas: Array.isArray(candidate.historicoTemporadas)
-      ? candidate.historicoTemporadas
-      : [],
-    noticias: Array.isArray(candidate.noticias)
-      ? deduplicateNewsFeed(candidate.noticias, 60)
-      : [],
-    dificuldade: candidate.dificuldade === 'DIFICIL' ? 'DIFICIL' : 'FACIL',
-    propostasRecebidas: Array.isArray(candidate.propostasRecebidas)
-      ? candidate.propostasRecebidas
-      : [],
-    patrocinioAtivo: candidate.patrocinioAtivo ?? null,
-    ofertasPatrocinio: Array.isArray(candidate.ofertasPatrocinio)
-      ? candidate.ofertasPatrocinio
-      : [],
-    pedidosTransferencia: Array.isArray(candidate.pedidosTransferencia)
-      ? candidate.pedidosTransferencia
-      : [],
-    financasEstado: migratedFinancialState,
-    treino: candidate.treino,
-    baseJogadores: Array.isArray(candidate.baseJogadores) ? candidate.baseJogadores : undefined,
-    ultimoAnoFornadaBase:
-      typeof candidate.ultimoAnoFornadaBase === 'number'
-        ? candidate.ultimoAnoFornadaBase
-        : undefined,
-    obrigacoesTransferencia: Array.isArray(candidate.obrigacoesTransferencia)
-      ? candidate.obrigacoesTransferencia
-      : [],
-    movimentacoesMercado: Array.isArray(candidate.movimentacoesMercado)
-      ? candidate.movimentacoesMercado
-      : [],
-  });
+  return ensureCareerBoardState(
+    ensureCareerDevelopmentState({
+      schemaVersion: Math.max(candidate.schemaVersion ?? 1, 3),
+      id: candidate.id ?? `career-imported-${Date.now()}`,
+      criadoEm: candidate.criadoEm ?? new Date().toISOString(),
+      atualizadoEm: new Date().toISOString(),
+      nomeTecnico: String(candidate.nomeTecnico),
+      clubIdUsuario: String(candidate.clubIdUsuario),
+      clubes: normalizedClubs,
+      jogadores: players,
+      temporada: candidate.temporada,
+      financasHistorico: rawLedger,
+      elencosCustomizadosIds: Array.isArray(candidate.elencosCustomizadosIds)
+        ? candidate.elencosCustomizadosIds
+        : [],
+      historicoTemporadas: Array.isArray(candidate.historicoTemporadas)
+        ? candidate.historicoTemporadas
+        : [],
+      noticias: Array.isArray(candidate.noticias)
+        ? deduplicateNewsFeed(candidate.noticias, 60)
+        : [],
+      dificuldade: candidate.dificuldade === 'DIFICIL' ? 'DIFICIL' : 'FACIL',
+      propostasRecebidas: Array.isArray(candidate.propostasRecebidas)
+        ? candidate.propostasRecebidas
+        : [],
+      patrocinioAtivo: candidate.patrocinioAtivo ?? null,
+      ofertasPatrocinio: Array.isArray(candidate.ofertasPatrocinio)
+        ? candidate.ofertasPatrocinio
+        : [],
+      pedidosTransferencia: Array.isArray(candidate.pedidosTransferencia)
+        ? candidate.pedidosTransferencia
+        : [],
+      financasEstado: migratedFinancialState,
+      treino: candidate.treino,
+      baseJogadores: Array.isArray(candidate.baseJogadores) ? candidate.baseJogadores : undefined,
+      ultimoAnoFornadaBase:
+        typeof candidate.ultimoAnoFornadaBase === 'number'
+          ? candidate.ultimoAnoFornadaBase
+          : undefined,
+      obrigacoesTransferencia: Array.isArray(candidate.obrigacoesTransferencia)
+        ? candidate.obrigacoesTransferencia
+        : [],
+      movimentacoesMercado: Array.isArray(candidate.movimentacoesMercado)
+        ? candidate.movimentacoesMercado
+        : [],
+      diretoria: candidate.diretoria,
+      reputacaoTecnico:
+        typeof candidate.reputacaoTecnico === 'number' ? candidate.reputacaoTecnico : undefined,
+    })
+  );
 }
 
 export function downloadJsonFile(filename: string, jsonContent: string): void {

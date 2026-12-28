@@ -31,9 +31,11 @@ import {
 import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/imageResolver';
 import { buildAllClubsMap } from '../../engine/clubResolver';
 import { syncClubFinancialHealth } from '../../engine/financeEngine';
+import { ensureCareerBoardState, getBoardDifficultyProfile } from '../../engine/boardEngine';
 import { deduplicateNewsFeed } from '../../engine/newsFeed';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge } from '../CompetitionBadge';
+import { EmptyStateCard } from '../EmptyStateCard';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { PlayerAvatar } from '../PlayerAvatar';
 
@@ -88,7 +90,7 @@ export function OverviewView({
   );
   const recentNews = useMemo(() => {
     const pitchTypes = new Set(['RESULTADO', 'DESTAQUE', 'RECORDE', 'BASE', 'LESAO', 'SUSPENSAO']);
-    const marketTypes = new Set(['CONTRATACAO', 'VENDA', 'PROPOSTA', 'RENOVACAO', 'INSATISFACAO', 'PATROCINIO', 'FINANCEIRO']);
+    const marketTypes = new Set(['CONTRATACAO', 'VENDA', 'PROPOSTA', 'RENOVACAO', 'INSATISFACAO', 'PATROCINIO', 'FINANCEIRO', 'DIRETORIA']);
     const filtered =
       newsFilter === 'PITCH'
         ? deduplicatedNews.filter((n) => pitchTypes.has(n.tipo))
@@ -97,6 +99,16 @@ export function OverviewView({
           : deduplicatedNews;
     return filtered.slice(0, 8);
   }, [deduplicatedNews, newsFilter]);
+
+  const boardState = useMemo(() => ensureCareerBoardState(career).diretoria!, [career]);
+  const boardProfile = useMemo(
+    () => getBoardDifficultyProfile(career.dificuldade ?? 'FACIL'),
+    [career.dificuldade]
+  );
+  const pendingBoardMeetingsCount = useMemo(
+    () => boardState.reunioes.filter((m) => m.exigeResposta && !m.respondida).length,
+    [boardState.reunioes]
+  );
 
   const activeSponsor = career.patrocinioAtivo ?? null;
   const sponsorExpired = !activeSponsor || career.temporada.ano > activeSponsor.anoFim;
@@ -264,10 +276,27 @@ export function OverviewView({
               </span>
             </span>
           </div>
-          <div className="flex items-center gap-2 text-slate-300 min-w-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('board')}
+            className="flex items-center gap-2 text-left text-slate-300 hover:text-emerald-300 transition-colors min-w-0 cursor-pointer"
+          >
             <Shield className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span className="truncate">Meta: {userClub.expectativaDiretoria}</span>
-          </div>
+            <span className="truncate">
+              Meta: {userClub.expectativaDiretoria}{' '}
+              <span
+                className={`font-mono tabular-nums font-semibold ${
+                  boardState.confianca >= 60
+                    ? 'text-emerald-400'
+                    : boardState.confianca > boardProfile.ultimatumThreshold
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                }`}
+              >
+                · Confiança {boardState.confianca}%
+              </span>
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('finances')}
@@ -289,13 +318,13 @@ export function OverviewView({
       {/* 4-Column KPI Row */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
-          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+          <div className="text-xs font-medium text-slate-300 truncate">
             Classificação ({leagueComp?.nomeCurto ?? `Série ${userClub.divisao}`})
           </div>
           <div className="font-mono text-xl sm:text-2xl font-bold text-slate-100 mt-1.5 tabular-nums whitespace-nowrap">
             {userStanding ? `${userStanding.posicao}º` : '—'}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+          <div className="text-xs text-slate-400 mt-1.5 tabular-nums truncate">
             {userStanding
               ? `${userStanding.pontos} pts · ${userStanding.jogos} jogos`
               : 'Temporada por iniciar'}
@@ -303,7 +332,7 @@ export function OverviewView({
         </div>
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
-          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+          <div className="text-xs font-medium text-slate-300 truncate">
             Força do XI Titular
           </div>
           <div
@@ -313,13 +342,13 @@ export function OverviewView({
           >
             {summary.mediaTitulares.toFixed(1)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+          <div className="text-xs text-slate-400 mt-1.5 tabular-nums truncate">
             Elenco {summary.mediaOverall.toFixed(1)} · {userClub.tatica.formacao}
           </div>
         </div>
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
-          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+          <div className="text-xs font-medium text-slate-300 truncate">
             Caixa Disponível
           </div>
           <div
@@ -329,20 +358,20 @@ export function OverviewView({
           >
             {formatCurrencyBRL(userClub.orcamentoAtual, true)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+          <div className="text-xs text-slate-400 mt-1.5 tabular-nums truncate">
             Folha: {formatCurrencyBRL(summary.folhaMensal, true)}/mês
           </div>
         </div>
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
-          <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
+          <div className="text-xs font-medium text-slate-300 truncate">
             Moral / Energia
           </div>
           <div className="font-mono text-lg sm:text-2xl font-bold text-slate-100 mt-1.5 tabular-nums whitespace-nowrap">
-            {summary.mediaMoral}% <span className="text-slate-600 text-sm sm:text-lg">/</span>{' '}
+            {summary.mediaMoral}% <span className="text-slate-500 text-sm sm:text-lg">/</span>{' '}
             <span className="text-sky-400">{summary.mediaEnergia}%</span>
           </div>
-          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+          <div className="text-xs text-slate-400 mt-1.5 tabular-nums truncate">
             {summary.totalJogadores} atletas · {summary.mediaIdade} anos
           </div>
         </div>
@@ -356,11 +385,63 @@ export function OverviewView({
           career.temporada.dataAtual
         );
         const hasFinancialAlert = finHealth.nivelCrise !== 'SAUDAVEL';
-        if (!hasFinancialAlert && pendingTransferRequestsCount === 0 && !betterSponsorOffer) {
+        const hasBoardAlert =
+          Boolean(boardState.ultimatoAtivo?.ativo) ||
+          pendingBoardMeetingsCount > 0 ||
+          boardState.confianca <= boardProfile.warningThreshold;
+        if (
+          !hasFinancialAlert &&
+          !hasBoardAlert &&
+          pendingTransferRequestsCount === 0 &&
+          !betterSponsorOffer
+        ) {
           return null;
         }
         return (
           <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {hasBoardAlert && (
+              <div
+                className={`rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 md:col-span-2 ${
+                  boardState.ultimatoAtivo?.ativo ||
+                  boardState.confianca <= boardProfile.ultimatumThreshold
+                    ? 'bg-rose-950/35 border border-rose-500/45'
+                    : 'bg-amber-950/25 border border-amber-500/40'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 ${
+                      boardState.ultimatoAtivo?.ativo ||
+                      boardState.confianca <= boardProfile.ultimatumThreshold
+                        ? 'text-rose-400'
+                        : 'text-amber-400'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-100 truncate">
+                      {boardState.ultimatoAtivo?.ativo
+                        ? `Ultimato ativo: ${boardState.ultimatoAtivo.pontosObtidos}/${boardState.ultimatoAtivo.pontosAlvo} pts (restam ${boardState.ultimatoAtivo.jogosRestantes} jogo(s))`
+                        : pendingBoardMeetingsCount > 0
+                          ? `Diretoria convocou reunião — Confiança em ${boardState.confianca}%`
+                          : `Diretoria em alerta — Confiança caiu para ${boardState.confianca}%`}
+                    </div>
+                    <div className="text-[11px] text-slate-300/80 truncate">
+                      {pendingBoardMeetingsCount > 0
+                        ? 'Acesse Diretoria para se posicionar e evitar desgaste maior.'
+                        : 'Melhore os resultados e o caixa para recuperar respaldo do conselho.'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('board')}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Diretoria
+                </button>
+              </div>
+            )}
+
             {hasFinancialAlert && (
               <div className="bg-rose-950/30 border border-rose-500/45 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 md:col-span-2">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -844,7 +925,11 @@ export function OverviewView({
                 <Newspaper className="w-4 h-4 text-emerald-400 shrink-0" />
                 Boletim de Notícias
               </h3>
-              <div className="flex items-center gap-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-0.5 text-[11px]">
+              <div
+                role="group"
+                aria-label="Filtrar notícias"
+                className="flex items-center gap-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-0.5 text-xs"
+              >
                 {(
                   [
                     { id: 'ALL', label: 'Todas' },
@@ -855,11 +940,12 @@ export function OverviewView({
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={newsFilter === tab.id}
                     onClick={() => setNewsFilter(tab.id)}
-                    className={`px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
                       newsFilter === tab.id
                         ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-400 hover:text-slate-200'
+                        : 'text-slate-300 hover:text-white'
                     }`}
                   >
                     {tab.label}
@@ -868,11 +954,37 @@ export function OverviewView({
               </div>
             </div>
             {recentNews.length === 0 ? (
-              <div className="p-5 text-xs text-slate-400 leading-relaxed">
-                {newsFilter === 'ALL'
-                  ? 'Nenhuma notícia registrada ainda. Dispute rodadas ou negocie no Mercado para acompanhar resultados, destaques, base, departamento médico e transferências.'
-                  : 'Nenhuma notícia nesta categoria até o momento.'}
-              </div>
+              <EmptyStateCard
+                compact
+                icon={Newspaper}
+                title={
+                  newsFilter === 'ALL'
+                    ? 'Nenhuma notícia publicada ainda'
+                    : 'Nenhuma notícia nesta categoria'
+                }
+                description={
+                  newsFilter === 'ALL'
+                    ? 'Dispute rodadas ou negocie no Mercado para acompanhar resultados, destaques, base, departamento médico e transferências.'
+                    : 'Alterne para "Todas" ou avance a temporada para ver eventos desta categoria.'
+                }
+                actions={
+                  newsFilter !== 'ALL'
+                    ? [
+                        {
+                          label: 'Mostrar Todas',
+                          onClick: () => setNewsFilter('ALL'),
+                          variant: 'primary',
+                        },
+                      ]
+                    : [
+                        {
+                          label: 'Ir para Dia de Jogo',
+                          onClick: () => onNavigate('matchday'),
+                          variant: 'primary',
+                        },
+                      ]
+                }
+              />
             ) : (
               <div className="divide-y divide-slate-800/60 max-h-[540px] overflow-y-auto">
                 {recentNews.map((item) => {
@@ -890,7 +1002,9 @@ export function OverviewView({
                             item.tipo === 'LESAO' ||
                             item.tipo === 'FINANCEIRO'
                           ? 'text-rose-400'
-                          : 'text-sky-400';
+                          : item.tipo === 'DIRETORIA'
+                            ? 'text-amber-300'
+                            : 'text-sky-400';
                   const badgeLabel =
                     item.tipo === 'CONTRATACAO'
                       ? 'Contratação Oficial'
@@ -918,7 +1032,9 @@ export function OverviewView({
                                             ? 'Marca & Recorde'
                                             : item.tipo === 'BASE'
                                               ? 'Categorias de Base'
-                                              : 'Clube';
+                                              : item.tipo === 'DIRETORIA'
+                                                ? 'Diretoria'
+                                                : 'Clube';
 
                   return (
                     <div key={item.id} className="p-4 flex items-start gap-3">

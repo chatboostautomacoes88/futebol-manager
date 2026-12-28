@@ -101,6 +101,113 @@ export function SeasonSummaryModal({
             </div>
           </section>
 
+          {/* End-of-Season Board Evaluation & Rewards */}
+          {summary.boardEvaluation && (() => {
+            const evalData = summary.boardEvaluation;
+            const isPositive =
+              evalData.veredito === 'SUPEROU_META' || evalData.veredito === 'CUMPRIU_META';
+            const gradeColor =
+              evalData.nota === 'A+' || evalData.nota === 'A'
+                ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10'
+                : evalData.nota === 'B'
+                  ? 'text-sky-400 border-sky-500/40 bg-sky-500/10'
+                  : evalData.nota === 'C'
+                    ? 'text-amber-400 border-amber-500/40 bg-amber-500/10'
+                    : 'text-rose-400 border-rose-500/40 bg-rose-500/10';
+            const statusLabels: Record<string, { label: string; cls: string }> = {
+              SUPERADO: { label: 'Superado', cls: 'text-emerald-400' },
+              CUMPRIDO: { label: 'Cumprido', cls: 'text-emerald-300' },
+              NO_CAMINHO: { label: 'Parcial', cls: 'text-sky-400' },
+              EM_RISCO: { label: 'Abaixo', cls: 'text-amber-400' },
+              FRACASSADO: { label: 'Não cumprido', cls: 'text-rose-400' },
+            };
+
+            return (
+              <section
+                className={`rounded-xl p-4 sm:p-5 border space-y-4 ${
+                  isPositive
+                    ? 'bg-[#0E1621] border-emerald-500/30'
+                    : 'bg-[#121622] border-slate-700'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`w-12 h-12 rounded-xl border flex flex-col items-center justify-center shrink-0 font-mono font-bold text-lg tabular-nums ${gradeColor}`}
+                    >
+                      {evalData.nota}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-400">
+                        Avaliação Final da Diretoria · Confiança {evalData.confiancaFinal}%
+                      </div>
+                      <h3 className="text-sm sm:text-base font-bold text-slate-100 mt-0.5 leading-snug">
+                        {evalData.titulo}
+                      </h3>
+                      <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                        {evalData.resumo}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap sm:flex-col items-start sm:items-end gap-x-4 gap-y-1 shrink-0 font-mono text-xs tabular-nums border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-800">
+                    {evalData.bonusOrcamentoBRL > 0 ? (
+                      <div className="text-emerald-400 font-bold">
+                        Bônus Diretoria: +{formatCurrencyBRL(evalData.bonusOrcamentoBRL, true)}
+                      </div>
+                    ) : (
+                      <div className="text-slate-500">Sem bônus extra de meta</div>
+                    )}
+                    <div
+                      className={
+                        evalData.deltaReputacaoTecnico >= 0 ? 'text-sky-400' : 'text-rose-400'
+                      }
+                    >
+                      Reputação Técnico:{' '}
+                      {evalData.deltaReputacaoTecnico >= 0
+                        ? `+${evalData.deltaReputacaoTecnico}`
+                        : evalData.deltaReputacaoTecnico}
+                    </div>
+                    {evalData.deltaReputacaoClube !== 0 && (
+                      <div
+                        className={
+                          evalData.deltaReputacaoClube > 0 ? 'text-emerald-300' : 'text-rose-300'
+                        }
+                      >
+                        Reputação Clube:{' '}
+                        {evalData.deltaReputacaoClube > 0
+                          ? `+${evalData.deltaReputacaoClube}`
+                          : evalData.deltaReputacaoClube}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-3 border-t border-slate-800/80 text-xs">
+                  {evalData.objetivosResumo.map((item) => {
+                    const st = statusLabels[item.status] ?? {
+                      label: item.status,
+                      cls: 'text-slate-300',
+                    };
+                    return (
+                      <div
+                        key={`${item.categoria}-${item.titulo}`}
+                        className="flex items-start justify-between gap-2 bg-[#0B101A] border border-slate-800/80 rounded-lg px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-200 truncate">{item.titulo}</div>
+                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {item.progressoTexto}
+                          </div>
+                        </div>
+                        <span className={`font-semibold shrink-0 ${st.cls}`}>{st.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Champions & Top Scorers */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Série A */}

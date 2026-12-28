@@ -1303,10 +1303,10 @@ export function CompetitionsView({
             </div>
 
             {topScorers.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
+              <div className="p-8 text-center text-xs text-slate-400 leading-relaxed">
                 {statsScope === 'COMP'
-                  ? `Nenhum gol registrado ainda em ${activeComp.nome}.`
-                  : 'Nenhum gol registrado ainda na temporada.'}
+                  ? `Nenhum gol registrado ainda em ${activeComp.nome}. Dispute ou simule rodadas para acompanhar a artilharia.`
+                  : 'Nenhum gol registrado ainda na temporada. Dispute ou simule rodadas para preencher o ranking.'}
               </div>
             ) : (
               <>
@@ -1442,15 +1442,15 @@ export function CompetitionsView({
               <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-100">Líderes em Assistências</h3>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-slate-400">
                     {statsScope === 'COMP' ? activeComp.nomeCurto : 'Todas as competições (Soma)'}
                   </div>
                 </div>
-                <span className="text-xs text-slate-500">Assist. · A/J · Jogos</span>
+                <span className="text-xs text-slate-400">Assist. · A/J · Jogos</span>
               </div>
               {topAssisters.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  Nenhuma assistência registrada ainda neste recorte.
+                <div className="p-6 text-center text-xs text-slate-400 leading-relaxed">
+                  Nenhuma assistência registrada ainda neste recorte. As estatísticas atualizam após cada rodada.
                 </div>
               ) : (
                 <>
@@ -1497,15 +1497,15 @@ export function CompetitionsView({
               <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-100">Disciplina &amp; Cartões</h3>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[11px] text-slate-400">
                     {statsScope === 'COMP' ? activeComp.nomeCurto : 'Todas as competições (Soma)'}
                   </div>
                 </div>
-                <span className="text-xs text-slate-500">Jogos · CA · CV</span>
+                <span className="text-xs text-slate-400">Jogos · CA · CV</span>
               </div>
               {topCards.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500">
-                  Nenhum cartão aplicado ainda neste recorte.
+                <div className="p-6 text-center text-xs text-slate-400 leading-relaxed">
+                  Nenhum cartão aplicado ainda neste recorte. Acúmulo de amarelos e expulsões aparecerão aqui.
                 </div>
               ) : (
                 <>

@@ -29,6 +29,7 @@ export type NavSection =
   | 'competitions'
   | 'market'
   | 'finances'
+  | 'board'
   | 'editor'
   | 'save';
 
@@ -163,7 +164,8 @@ export interface NewsItem {
     | 'RESULTADO'
     | 'DESTAQUE'
     | 'RECORDE'
-    | 'BASE';
+    | 'BASE'
+    | 'DIRETORIA';
   /** Chave estável para deduplicar e atualizar o mesmo evento quando muda de estado */
   eventKey?: string;
   playerId?: string;
@@ -515,6 +517,152 @@ export interface ClubFinancialState {
   ultimoAlertaDiretoriaEm?: string;
 }
 
+export type BoardObjectiveCategory = 'LIGA' | 'COPAS' | 'FINANCEIRO' | 'BASE';
+
+export type BoardObjectiveStatus =
+  | 'SUPERADO'
+  | 'CUMPRIDO'
+  | 'NO_CAMINHO'
+  | 'EM_RISCO'
+  | 'FRACASSADO';
+
+export type BoardObjectiveImportance = 'PRIORITARIO' | 'IMPORTANTE' | 'SECUNDARIO';
+
+export interface BoardObjective {
+  id: string;
+  categoria: BoardObjectiveCategory;
+  titulo: string;
+  descricao: string;
+  importancia: BoardObjectiveImportance;
+  status: BoardObjectiveStatus;
+  progressoTexto: string;
+  /** Progresso numérico 0..100 para barra visual */
+  progressoPct: number;
+  /** Parâmetros numéricos alvo para cálculo objetivo */
+  metaPosicaoMax?: number;
+  metaFaseCopa?: 'OITAVAS' | 'QUARTAS' | 'SEMIFINAL' | 'FINAL' | 'TITULO';
+  metaCaixaMinBRL?: number;
+  metaBasePromovidos?: number;
+  metaBaseJogos?: number;
+}
+
+export type BoardMeetingKind =
+  | 'BOAS_VINDAS'
+  | 'SEQUENCIA_RUIM'
+  | 'CONFIANCA_BAIXA'
+  | 'CRISE_FINANCEIRA'
+  | 'ULTIMATO'
+  | 'ELOGIO'
+  | 'AVALIACAO_FINAL'
+  | 'DEMISSAO';
+
+export type BoardResponseOptionId =
+  | 'PROMETER_RECUPERACAO'
+  | 'PEDIR_PACIENCIA'
+  | 'AJUSTAR_TATICA'
+  | 'CONFIRMAR';
+
+export interface BoardMeetingRecord {
+  id: string;
+  data: string;
+  tipo: BoardMeetingKind;
+  titulo: string;
+  mensagem: string;
+  deltaConfianca?: number;
+  respondida: boolean;
+  respostaEscolhida?: BoardResponseOptionId;
+  respostaTexto?: string;
+  exigeResposta?: boolean;
+}
+
+export interface BoardUltimatum {
+  id: string;
+  criadoEm: string;
+  motivo: string;
+  jogosRestantes: number;
+  jogosTotal: number;
+  pontosAlvo: number;
+  pontosObtidos: number;
+  vitoriasAlvo?: number;
+  vitoriasObtidas?: number;
+  ativo: boolean;
+}
+
+export interface BoardConfidenceLogEntry {
+  data: string;
+  evento: string;
+  delta: number;
+  confiancaResultante: number;
+}
+
+export interface ClubJobOffer {
+  id: string;
+  clubId: string;
+  clubNome: string;
+  clubSigla: string;
+  divisao: Division;
+  reputacao: number;
+  posicaoAtual: number;
+  orcamentoAtual: number;
+  expectativaDiretoria: string;
+  confiancaInicial: number;
+  mensagem: string;
+}
+
+export type BoardSeasonGrade = 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+
+export type BoardSeasonVerdict =
+  | 'SUPEROU_META'
+  | 'CUMPRIU_META'
+  | 'PARCIAL'
+  | 'ABAIXO_ESPERADO'
+  | 'FRACASSO';
+
+export interface BoardSeasonEvaluation {
+  ano: number;
+  clubId: string;
+  clubNome: string;
+  nota: BoardSeasonGrade;
+  veredito: BoardSeasonVerdict;
+  titulo: string;
+  resumo: string;
+  confiancaFinal: number;
+  bonusOrcamentoBRL: number;
+  deltaReputacaoTecnico: number;
+  deltaReputacaoClube: number;
+  objetivosResumo: Array<{
+    categoria: BoardObjectiveCategory;
+    titulo: string;
+    status: BoardObjectiveStatus;
+    progressoTexto: string;
+  }>;
+}
+
+export interface BoardState {
+  temporadaAno: number;
+  clubId: string;
+  /** 0..100; 0 dispara demissão */
+  confianca: number;
+  /** Contadores de sequência para reuniões e avisos */
+  derrotasConsecutivas: number;
+  jogosSemVencer: number;
+  vitoriasConsecutivas: number;
+  /** Jovens da base promovidos nesta temporada */
+  jovensPromovidosTemporada: number;
+  objetivos: BoardObjective[];
+  reunioes: BoardMeetingRecord[];
+  ultimatoAtivo?: BoardUltimatum | null;
+  historicoConfianca: BoardConfidenceLogEntry[];
+  avaliacoesPassadas?: BoardSeasonEvaluation[];
+  /** Estado de demissão ativa (bloqueia avanço até aceitar novo clube) */
+  demitido: boolean;
+  demitidoEm?: string;
+  motivoDemissao?: string;
+  ofertasNovoClube?: ClubJobOffer[];
+  /** Último mês financeiro processado pela diretoria */
+  ultimoMesFinanceiroAvaliado?: string;
+}
+
 export interface SeasonState {
   ano: number;
   dataAtual: string; // YYYY-MM-DD
@@ -578,6 +726,9 @@ export interface CareerSave {
   ultimoAnoFornadaBase?: number;
   obrigacoesTransferencia?: TransferObligation[];
   movimentacoesMercado?: MarketTransferRecord[];
+  diretoria?: BoardState;
+  /** Reputação pessoal do treinador (0..100), evolui com metas e títulos e define propostas pós-demissão */
+  reputacaoTecnico?: number;
 }
 
 /**

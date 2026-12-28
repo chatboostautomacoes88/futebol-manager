@@ -49,6 +49,8 @@ import {
 import { getTransferWindowStatus } from '../../engine/transferWindow';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { ClubBadge } from '../ClubBadge';
+import { EmptyStateCard } from '../EmptyStateCard';
+import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { ScrollableTabs } from '../ScrollableTabs';
 import { TransferNegotiationModal } from './TransferNegotiationModal';
@@ -266,44 +268,50 @@ export function MarketView({
           className="bg-[#0B0F17] rounded-xl border border-slate-800/80 p-1 w-full sm:w-auto"
           ariaLabel="Abas do mercado"
         >
-          <div className="flex items-center gap-1 min-w-max">
+          <div role="tablist" aria-label="Abas do mercado" className="flex items-center gap-1 min-w-max">
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'scout'}
               onClick={() => {
                 setTab('scout');
                 setPage(1);
                 setExpandedPlayerId(null);
               }}
-              className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                tab === 'scout' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              className={`min-h-[44px] sm:min-h-[38px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'scout' ? 'bg-slate-800 text-slate-100' : 'text-slate-300 hover:text-white'
               }`}
             >
               Clubes ({otherClubsPlayersCount})
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'free'}
               onClick={() => {
                 setTab('free');
                 setPage(1);
                 setExpandedPlayerId(null);
               }}
-              className={`min-h-[36px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-[38px] px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'free'
                   ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-300 hover:text-white'
               }`}
             >
               Livres ({freeAgentsCount})
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'own'}
               onClick={() => {
                 setTab('own');
                 setPage(1);
                 setExpandedPlayerId(null);
               }}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              className={`min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === 'own' ? 'bg-slate-800 text-slate-100' : 'text-slate-300 hover:text-white'
               }`}
             >
               Elenco &amp; Contratos ({userSquadCount})
@@ -315,18 +323,20 @@ export function MarketView({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'offers'}
               onClick={() => {
                 setTab('offers');
                 setPage(1);
                 setExpandedPlayerId(null);
               }}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'offers'
                   ? 'bg-amber-500/20 text-amber-300 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-300 hover:text-white'
               }`}
             >
-              <Bell className="w-3.5 h-3.5" />
+              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
               Propostas
               {pendingOffers.length > 0 && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-[10px] font-bold leading-none">
@@ -336,34 +346,38 @@ export function MarketView({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'loans'}
               onClick={() => {
                 setTab('loans');
                 setPage(1);
                 setExpandedPlayerId(null);
               }}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'loans'
                   ? 'bg-sky-500/20 text-sky-300 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-300 hover:text-white'
               }`}
             >
-              <Repeat2 className="w-3.5 h-3.5" />
+              <Repeat2 className="w-3.5 h-3.5" aria-hidden="true" />
               Empréstimos{totalLoansCount > 0 ? ` (${totalLoansCount})` : ''}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'feed'}
               onClick={() => {
                 setTab('feed');
                 setPage(1);
                 setExpandedPlayerId(null);
               }}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === 'feed'
                   ? 'bg-slate-800 text-slate-100 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-slate-300 hover:text-white'
               }`}
             >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
               Movimentações ({(career.movimentacoesMercado ?? []).length})
             </button>
           </div>
@@ -453,14 +467,39 @@ export function MarketView({
             </span>
           </div>
           {pendingOffers.length === 0 ? (
-            <div className="p-8 text-center space-y-2">
-              <p className="text-sm text-slate-300 font-medium">
-                Nenhuma proposta pendente no momento.
-              </p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Liste jogadores na aba &quot;Elenco &amp; Contratos&quot; ou avance rodadas com a janela aberta para receber propostas de compra e empréstimo.
-              </p>
-            </div>
+            <EmptyStateCard
+              icon={Bell}
+              title="Nenhuma proposta recebida no momento"
+              description={
+                windowStatus.isMarketOpen
+                  ? `A janela está aberta (${windowStatus.periodLabel}). Clubes das Séries A e B enviam propostas por atletas listados e destaques do ${userClub.nome}.`
+                  : `A janela de transferências está fechada agora (${windowStatus.nextWindowLabel}). Assim que reabrir, clubes voltarão a enviar propostas.`
+              }
+              hints={[
+                'Acesse "Elenco & Contratos" e clique em "Listar" nos jogadores que você aceita negociar para atrair ofertas imediatamente.',
+                'Avance datas ou dispute rodadas com a janela aberta — clubes da IA também sondam jovens promissores e titulares em boa fase.',
+                'Quando uma proposta chegar, você poderá aceitar, recusar ou enviar uma contraproposta pelo valor desejado.',
+              ]}
+              actions={[
+                {
+                  label: 'Listar Jogadores em Elenco & Contratos',
+                  onClick: () => {
+                    setTab('own');
+                    setPage(1);
+                    setExpandedPlayerId(null);
+                  },
+                  variant: 'primary',
+                },
+                {
+                  label: 'Ver Movimentações da Janela',
+                  onClick: () => {
+                    setTab('feed');
+                    setPage(1);
+                    setExpandedPlayerId(null);
+                  },
+                },
+              ]}
+            />
           ) : (
             <div className="divide-y divide-slate-800/70">
               {pendingOffers.map((offer) => {
@@ -569,21 +608,24 @@ export function MarketView({
                           <span className="text-slate-300 font-medium">
                             {isLoanOffer ? 'Pedir taxa de empréstimo (R$):' : 'Pedir valor de venda (R$):'}
                           </span>
-                          <input
-                            type="number"
-                            min={50_000}
-                            step={100_000}
+                          <FreeNumericInput
                             value={draftVal}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setCounterOfferDrafts((prev) => ({
                                 ...prev,
-                                [offer.id]: Math.max(50_000, Number(e.target.value) || 50_000),
+                                [offer.id]: val,
                               }))
+                            }
+                            placeholder="Digite o valor em R$"
+                            ariaLabel={
+                              isLoanOffer
+                                ? 'Valor da contraproposta de taxa de empréstimo em reais'
+                                : 'Valor da contraproposta de venda em reais'
                             }
                             className="w-40 bg-[#121824] border border-slate-700 rounded-md px-2.5 py-1.5 font-mono text-slate-100 tabular-nums focus:outline-none focus:border-amber-400"
                           />
                           <span className="font-mono text-amber-300">
-                            {formatCurrencyBRL(draftVal, true)}
+                            {draftVal > 0 ? formatCurrencyBRL(draftVal, true) : 'Informe um valor'}
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
@@ -596,11 +638,13 @@ export function MarketView({
                           </button>
                           <button
                             type="button"
+                            disabled={draftVal <= 0}
                             onClick={() => {
+                              if (draftVal <= 0) return;
                               onCounterOffer(offer.id, draftVal);
                               setActiveCounterOfferId(null);
                             }}
-                            className="px-3 py-1.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs cursor-pointer"
+                            className="px-3 py-1.5 rounded-md bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-semibold text-xs cursor-pointer"
                           >
                             Enviar Contraproposta
                           </button>
@@ -626,9 +670,23 @@ export function MarketView({
               </span>
             </div>
             {loanedInPlayers.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">
-                Nenhum atleta emprestado no seu elenco atualmente.
-              </div>
+              <EmptyStateCard
+                compact
+                icon={Repeat2}
+                title="Nenhum reforço por empréstimo no elenco"
+                description="Você pode trazer atletas de outros clubes pagando apenas parte do salário e definindo uma opção de compra futura."
+                actions={[
+                  {
+                    label: 'Buscar Empréstimo em Clubes',
+                    onClick: () => {
+                      setTab('scout');
+                      setPage(1);
+                      setExpandedPlayerId(null);
+                    },
+                    variant: 'primary',
+                  },
+                ]}
+              />
             ) : (
               <div className="divide-y divide-slate-800/70">
                 {loanedInPlayers.map((p) => {
@@ -697,9 +755,22 @@ export function MarketView({
               </span>
             </div>
             {loanedOutPlayers.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">
-                Nenhum jogador do {userClub.nome} está cedido por empréstimo no momento.
-              </div>
+              <EmptyStateCard
+                compact
+                icon={Handshake}
+                title={`Nenhum atleta do ${userClub.nome} cedido por empréstimo`}
+                description="Empreste jovens até 23 anos em Treino & Base para ganharem minutos e evoluírem, ou aceite propostas de empréstimo recebidas de outros clubes."
+                actions={[
+                  {
+                    label: 'Ver Elenco & Contratos',
+                    onClick: () => {
+                      setTab('own');
+                      setPage(1);
+                      setExpandedPlayerId(null);
+                    },
+                  },
+                ]}
+              />
             ) : (
               <div className="divide-y divide-slate-800/70">
                 {loanedOutPlayers.map((p) => {
@@ -784,9 +855,40 @@ export function MarketView({
           </div>
 
           {marketFeed.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">
-              Nenhuma movimentação registrada neste filtro ainda. Avance datas durante a janela para acompanhar os clubes da IA no mercado.
-            </div>
+            <EmptyStateCard
+              compact
+              icon={ArrowLeftRight}
+              title={
+                feedFilter === 'ALL'
+                  ? 'Nenhuma movimentação registrada ainda'
+                  : 'Nenhuma movimentação neste filtro'
+              }
+              description={
+                feedFilter === 'ALL'
+                  ? 'Avance datas durante a janela de transferências para acompanhar contratações, vendas e empréstimos dos 40 clubes em tempo real.'
+                  : 'Tente visualizar todas as movimentações ou avance rodadas com a janela aberta.'
+              }
+              actions={
+                feedFilter !== 'ALL'
+                  ? [
+                      {
+                        label: 'Mostrar Todas as Movimentações',
+                        onClick: () => setFeedFilter('ALL'),
+                        variant: 'primary',
+                      },
+                    ]
+                  : [
+                      {
+                        label: 'Explorar Jogadores de Clubes',
+                        onClick: () => {
+                          setTab('scout');
+                          setPage(1);
+                        },
+                        variant: 'primary',
+                      },
+                    ]
+              }
+            />
           ) : (
             <div className="divide-y divide-slate-800/70">
               {marketFeed.map((rec) => {
@@ -918,10 +1020,13 @@ export function MarketView({
       {/* Filter Bar */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
         <div className="sm:col-span-2">
-          <label className="block text-[11px] text-slate-400 mb-1">Buscar jogador ou clube</label>
+          <label htmlFor="market-search" className="block text-xs text-slate-300 mb-1.5">
+            Buscar jogador ou clube
+          </label>
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
+              id="market-search"
               type="text"
               value={search}
               onChange={(e) => {
@@ -929,20 +1034,23 @@ export function MarketView({
                 setPage(1);
               }}
               placeholder="Nome, clube ou sigla..."
-              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              className="min-h-[44px] sm:min-h-[38px] w-full bg-[#0B0F17] border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-[11px] text-slate-400 mb-1">Posição</label>
+          <label htmlFor="market-pos" className="block text-xs text-slate-300 mb-1.5">
+            Posição
+          </label>
           <select
+            id="market-pos"
             value={posFilter}
             onChange={(e) => {
               setPosFilter(e.target.value as 'ALL' | PlayerPosition);
               setPage(1);
             }}
-            className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
+            className="min-h-[44px] sm:min-h-[38px] w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs sm:text-sm text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
           >
             <option value="ALL">Todas</option>
             <option value="GOL">GOL</option>
@@ -954,15 +1062,18 @@ export function MarketView({
         </div>
 
         <div>
-          <label className="block text-[11px] text-slate-400 mb-1">Divisão</label>
+          <label htmlFor="market-div" className="block text-xs text-slate-300 mb-1.5">
+            Divisão
+          </label>
           <select
+            id="market-div"
             value={divFilter}
             onChange={(e) => {
               setDivFilter(e.target.value as 'ALL' | Division);
               setPage(1);
             }}
             disabled={tab !== 'scout'}
-            className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-100 disabled:opacity-40 focus:outline-none focus:border-emerald-500 cursor-pointer"
+            className="min-h-[44px] sm:min-h-[38px] w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs sm:text-sm text-slate-100 disabled:opacity-40 focus:outline-none focus:border-emerald-500 cursor-pointer"
           >
             <option value="ALL">Séries A e B</option>
             <option value="A">Série A</option>
@@ -972,38 +1083,44 @@ export function MarketView({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Overall (OVR) Mín.</label>
-            <input
-              type="number"
-              min={45}
-              max={95}
+            <label htmlFor="market-ovr" className="block text-xs text-slate-300 mb-1.5">
+              OVR Mín.
+            </label>
+            <FreeNumericInput
+              id="market-ovr"
               value={minOvr}
-              onChange={(e) => {
-                setMinOvr(Number(e.target.value) || 45);
+              emptyValue={0}
+              maxDigits={2}
+              placeholder="0"
+              onChange={(val) => {
+                setMinOvr(val);
                 setPage(1);
               }}
-              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+              className="min-h-[44px] sm:min-h-[38px] w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs sm:text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Idade Máx.</label>
-            <input
-              type="number"
-              min={17}
-              max={42}
+            <label htmlFor="market-age" className="block text-xs text-slate-300 mb-1.5">
+              Idade Máx.
+            </label>
+            <FreeNumericInput
+              id="market-age"
               value={maxAge}
-              onChange={(e) => {
-                setMaxAge(Number(e.target.value) || 40);
+              emptyValue={99}
+              maxDigits={2}
+              placeholder="Qualquer"
+              onChange={(val) => {
+                setMaxAge(val);
                 setPage(1);
               }}
-              className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+              className="min-h-[44px] sm:min-h-[38px] w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-2 text-xs sm:text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
             />
           </div>
         </div>
 
-        <div className="flex items-center justify-between sm:justify-end h-9">
+        <div className="flex items-center justify-between sm:justify-end min-h-[44px] sm:min-h-[38px]">
           {tab === 'scout' && (
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer select-none py-2">
               <input
                 type="checkbox"
                 checked={affordableOnly}
@@ -1011,7 +1128,7 @@ export function MarketView({
                   setAffordableOnly(e.target.checked);
                   setPage(1);
                 }}
-                className="rounded border-slate-700 bg-[#0B0F17] accent-emerald-500"
+                className="w-4 h-4 rounded border-slate-700 bg-[#0B0F17] accent-emerald-500"
               />
               Viável no caixa
             </label>
@@ -1021,23 +1138,23 @@ export function MarketView({
 
       {/* Results Table */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
           <span className="tabular-nums">
             {filteredPlayers.length} jogadores{' '}
-            <span className="hidden sm:inline">· Clique no nome para ver ficha e editar foto</span>
-            <span className="sm:hidden">· Toque na seta para detalhes e ações</span>
+            <span className="hidden sm:inline text-slate-400">· Clique no nome para ver ficha</span>
+            <span className="sm:hidden text-slate-400">· Toque na linha para detalhes e ações</span>
           </span>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               aria-label="Página anterior"
-              className="p-1 text-slate-400 hover:text-white disabled:opacity-30 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
             >
-              <ChevronLeft className="w-4 h-4" />
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
-            <span className="font-mono tabular-nums">
+            <span className="font-mono tabular-nums px-1 text-slate-200">
               {safePage} / {totalPages}
             </span>
             <button
@@ -1045,9 +1162,9 @@ export function MarketView({
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               aria-label="Próxima página"
-              className="p-1 text-slate-400 hover:text-white disabled:opacity-30 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
             >
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -1079,8 +1196,28 @@ export function MarketView({
             <tbody className="divide-y divide-slate-800/60">
               {pageItems.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-10 text-center text-slate-400">
-                    Nenhum jogador corresponde aos filtros atuais.
+                  <td colSpan={10}>
+                    <EmptyStateCard
+                      compact
+                      icon={Search}
+                      title="Nenhum jogador encontrado com esses filtros"
+                      description="Reduza o Overall mínimo, aumente a idade máxima ou desmarque 'Viável no caixa' para ampliar os resultados."
+                      actions={[
+                        {
+                          label: 'Limpar Filtros',
+                          onClick: () => {
+                            setSearch('');
+                            setPosFilter('ALL');
+                            setDivFilter('ALL');
+                            setMinOvr(55);
+                            setMaxAge(40);
+                            setAffordableOnly(false);
+                            setPage(1);
+                          },
+                          variant: 'primary',
+                        },
+                      ]}
+                    />
                   </td>
                 </tr>
               ) : (

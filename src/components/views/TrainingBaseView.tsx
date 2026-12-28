@@ -28,6 +28,7 @@ import {
 } from '../../engine/developmentEngine';
 import { formatCurrencyBRL, formatDateBR } from '../../engine/formatters';
 import { ScrollableTabs } from '../ScrollableTabs';
+import { EmptyStateCard } from '../EmptyStateCard';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { ClubBadge } from '../ClubBadge';
@@ -244,36 +245,42 @@ export function TrainingBaseView({
         {/* Abas roláveis mobile-safe */}
         <div className="mt-4 pt-3 border-t border-slate-800/70">
           <ScrollableTabs ariaLabel="Seções de Treino e Base">
-            <div className="flex items-center gap-2 min-w-max">
+            <div role="tablist" aria-label="Seções de Treino e Base" className="flex items-center gap-2 min-w-max">
               <button
                 type="button"
+                role="tab"
+                aria-selected={activeTab === 'weekly'}
                 onClick={() => setActiveTab('weekly')}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'weekly'
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
-                    : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-800/60'
+                    : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
                 }`}
               >
                 Treino Semanal
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={activeTab === 'evolution'}
                 onClick={() => setActiveTab('evolution')}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'evolution'
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
-                    : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-800/60'
+                    : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
                 }`}
               >
                 Evolução do Elenco ({allManagedPlayers.length})
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={activeTab === 'academy'}
                 onClick={() => setActiveTab('academy')}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'academy'
                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
-                    : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-800/60'
+                    : 'text-slate-300 hover:text-white border border-transparent hover:bg-slate-800/60'
                 }`}
               >
                 Categorias de Base & Empréstimos ({youthProspects.length})
@@ -404,14 +411,12 @@ export function TrainingBaseView({
             </div>
 
             {recentReports.length === 0 ? (
-              <div className="px-5 py-8 text-center">
-                <p className="text-sm text-slate-300 font-medium">
-                  Nenhuma semana de treino concluída ainda.
-                </p>
-                <p className="text-xs text-slate-400 mt-1">
-                  Avance o calendário ou jogue partidas: a cada 7 dias o relatório semanal de evolução aparece aqui.
-                </p>
-              </div>
+              <EmptyStateCard
+                compact
+                icon={Dumbbell}
+                title="Nenhuma semana de treino concluída ainda"
+                description="Escolha o foco semanal acima e avance o calendário ou jogue partidas: a cada 7 dias o relatório de evolução de atributos aparece aqui."
+              />
             ) : (
               <div className="divide-y divide-slate-800/70">
                 {recentReports.map((report, reportIdx) => {
@@ -607,8 +612,20 @@ export function TrainingBaseView({
               <tbody className="divide-y divide-slate-800/60 text-xs">
                 {filteredEvolutionPlayers.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-8 px-4 text-center text-slate-400">
-                      Nenhum atleta encontrado para o filtro selecionado.
+                    <td colSpan={11}>
+                      <EmptyStateCard
+                        compact
+                        icon={Users}
+                        title="Nenhum atleta corresponde a este filtro"
+                        description="Limpe o filtro para visualizar a curva de evolução de todo o elenco."
+                        actions={[
+                          {
+                            label: 'Ver Todos os Atletas',
+                            onClick: () => setEvolutionFilter('ALL'),
+                            variant: 'primary',
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ) : (
@@ -895,9 +912,12 @@ export function TrainingBaseView({
             </div>
 
             {loanEligiblePlayers.length === 0 ? (
-              <div className="px-5 py-6 text-xs text-slate-400">
-                Nenhum jovem de até 23 anos disponível no elenco profissional no momento.
-              </div>
+              <EmptyStateCard
+                compact
+                icon={GraduationCap}
+                title="Nenhum jovem até 23 anos disponível para empréstimo"
+                description="Promova uma promessa da fornada Sub-20 acima ou contrate jovens no Mercado para cedê-los por empréstimo e acelerar a evolução."
+              />
             ) : (
               <div className="divide-y divide-slate-800/70">
                 {loanEligiblePlayers.map((player) => {

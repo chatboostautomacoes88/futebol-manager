@@ -47,6 +47,7 @@ import {
   getPositionTextColor,
 } from '../../engine/formatters';
 import { ClubBadge } from '../ClubBadge';
+import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
 
 interface TransferNegotiationModalProps {
@@ -232,7 +233,7 @@ export function TransferNegotiationModal({
       {
         taxaEmprestimoBRL: Math.max(0, loanFeeBRL),
         salarioPercentualUsuario: loanWagePct,
-        opcaoCompraBRL: includeBuyOption ? Math.max(250_000, loanBuyOptionBRL) : null,
+        opcaoCompraBRL: includeBuyOption && loanBuyOptionBRL > 0 ? loanBuyOptionBRL : null,
         rodada: nextRound,
       },
       difficulty
@@ -614,12 +615,11 @@ export function TransferNegotiationModal({
                             {formatCurrencyBRL(loanFeeBRL, true)}
                           </span>
                         </div>
-                        <input
-                          type="number"
-                          min={0}
-                          step={50_000}
+                        <FreeNumericInput
                           value={loanFeeBRL}
-                          onChange={(e) => setLoanFeeBRL(Math.max(0, Number(e.target.value) || 0))}
+                          onChange={setLoanFeeBRL}
+                          placeholder="0"
+                          ariaLabel="Taxa de Empréstimo em reais"
                           className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-sky-500"
                         />
                         <div className="text-[11px] text-slate-500">
@@ -664,14 +664,11 @@ export function TransferNegotiationModal({
                         </label>
                         {includeBuyOption && (
                           <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="number"
-                              min={250_000}
-                              step={250_000}
+                            <FreeNumericInput
                               value={loanBuyOptionBRL}
-                              onChange={(e) =>
-                                setLoanBuyOptionBRL(Math.max(250_000, Number(e.target.value) || 250_000))
-                              }
+                              onChange={setLoanBuyOptionBRL}
+                              placeholder="Digite o valor em R$"
+                              ariaLabel="Valor da opção de compra em reais"
                               className="flex-1 min-w-[180px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-sky-500"
                             />
                             <span className="text-xs font-mono text-slate-400">
@@ -804,12 +801,11 @@ export function TransferNegotiationModal({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="number"
-                        min={25_000}
-                        step={50_000}
+                      <FreeNumericInput
                         value={offerValueEUR}
-                        onChange={(e) => setOfferValueEUR(Math.max(25_000, Number(e.target.value) || 0))}
+                        onChange={setOfferValueEUR}
+                        placeholder="Digite o valor em €"
+                        ariaLabel="Valor da proposta em euros"
                         className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
                       />
                       {[
@@ -899,12 +895,11 @@ export function TransferNegotiationModal({
                         {formatCurrencyBRL(bonusMetasBRL, true)}
                       </span>
                     </div>
-                    <input
-                      type="number"
-                      min={0}
-                      step={250_000}
+                    <FreeNumericInput
                       value={bonusMetasBRL}
-                      onChange={(e) => setBonusMetasBRL(Math.max(0, Number(e.target.value) || 0))}
+                      onChange={setBonusMetasBRL}
+                      placeholder="0"
+                      ariaLabel="Bônus por metas em reais"
                       className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
                     />
                     <select
@@ -1127,12 +1122,11 @@ export function TransferNegotiationModal({
                         {formatCurrencyBRL(salaryOffer)}/mês
                       </span>
                     </div>
-                    <input
-                      type="number"
-                      min={15_000}
-                      step={5_000}
+                    <FreeNumericInput
                       value={salaryOffer}
-                      onChange={(e) => setSalaryOffer(Math.max(15_000, Number(e.target.value) || 0))}
+                      onChange={setSalaryOffer}
+                      placeholder="Digite o salário em R$"
+                      ariaLabel="Salário mensal em reais"
                       className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
                     />
                     <div className="flex items-center gap-1.5">
@@ -1163,12 +1157,11 @@ export function TransferNegotiationModal({
                         {formatCurrencyBRL(luvasBRL, true)}
                       </span>
                     </div>
-                    <input
-                      type="number"
-                      min={0}
-                      step={50_000}
+                    <FreeNumericInput
                       value={luvasBRL}
-                      onChange={(e) => setLuvasBRL(Math.max(0, Number(e.target.value) || 0))}
+                      onChange={setLuvasBRL}
+                      placeholder="0"
+                      ariaLabel="Luvas de assinatura em reais"
                       className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
                     />
                     <div className="text-[11px] text-slate-500">
@@ -1233,14 +1226,11 @@ export function TransferNegotiationModal({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="number"
-                        min={500_000}
-                        step={500_000}
+                      <FreeNumericInput
                         value={releaseClauseOffer}
-                        onChange={(e) =>
-                          setReleaseClauseOffer(Math.max(500_000, Number(e.target.value) || 500_000))
-                        }
+                        onChange={setReleaseClauseOffer}
+                        placeholder="Digite a cláusula em R$"
+                        ariaLabel="Cláusula de rescisão do novo contrato em reais"
                         className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
                       />
                       {[
@@ -1316,7 +1306,7 @@ export function TransferNegotiationModal({
               clubResponse?.status !== 'RECUSADA_DEFINITIVA' && (
                 <button
                   type="button"
-                  disabled={!canAffordPhase1}
+                  disabled={!canAffordPhase1 || offerValueEUR <= 0}
                   onClick={handleSendClubOffer}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -1331,7 +1321,7 @@ export function TransferNegotiationModal({
               loanResponse?.status !== 'RECUSADA_DEFINITIVA' && (
                 <button
                   type="button"
-                  disabled={!canAffordLoanFee}
+                  disabled={!canAffordLoanFee || (includeBuyOption && loanBuyOptionBRL <= 0)}
                   onClick={handleSendLoanOffer}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -1359,7 +1349,7 @@ export function TransferNegotiationModal({
               playerResponse?.status !== 'RECUSADA_DEFINITIVA' && (
                 <button
                   type="button"
-                  disabled={!canAffordFinal}
+                  disabled={!canAffordFinal || salaryOffer <= 0}
                   onClick={handleSendPlayerOffer}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >

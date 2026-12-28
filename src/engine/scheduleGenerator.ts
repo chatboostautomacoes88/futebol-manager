@@ -20,6 +20,7 @@ import { activateSponsorOffer, generateInitialSponsorOffers } from './sponsorshi
 import { createInitialFinancialState } from './financeEngine';
 import { getTransferWindowStatus } from './transferWindow';
 import { ensureCareerDevelopmentState } from './developmentEngine';
+import { ensureCareerBoardState } from './boardEngine';
 
 export { createInitialStandings, generateRoundRobinFixtures as generateDoubleRoundRobinFixtures };
 
@@ -110,25 +111,27 @@ export function createNewCareer(
     });
   }
 
-  return ensureCareerDevelopmentState({
-    schemaVersion: 3,
-    id: `career-${Date.now()}`,
-    criadoEm: now,
-    atualizadoEm: now,
-    nomeTecnico: nomeTecnico.trim() || 'Treinador',
-    clubIdUsuario: userClub.id,
-    clubes: clubs,
-    jogadores: [...players, ...freeAgents],
-    temporada,
-    financasHistorico: initialLedger,
-    elencosCustomizadosIds: [],
-    historicoTemporadas: [],
-    noticias: initialNews,
-    dificuldade,
-    propostasRecebidas: [],
-    patrocinioAtivo: activeSponsor,
-    ofertasPatrocinio: [],
-    pedidosTransferencia: [],
-    financasEstado: createInitialFinancialState(temporada.dataAtual),
-  });
+  return ensureCareerBoardState(
+    ensureCareerDevelopmentState({
+      schemaVersion: 3,
+      id: `career-${Date.now()}`,
+      criadoEm: now,
+      atualizadoEm: now,
+      nomeTecnico: nomeTecnico.trim() || 'Treinador',
+      clubIdUsuario: userClub.id,
+      clubes: clubs,
+      jogadores: [...players, ...freeAgents],
+      temporada,
+      financasHistorico: initialLedger,
+      elencosCustomizadosIds: [],
+      historicoTemporadas: [],
+      noticias: initialNews,
+      dificuldade,
+      propostasRecebidas: [],
+      patrocinioAtivo: activeSponsor,
+      ofertasPatrocinio: [],
+      pedidosTransferencia: [],
+      financasEstado: createInitialFinancialState(temporada.dataAtual),
+    })
+  );
 }

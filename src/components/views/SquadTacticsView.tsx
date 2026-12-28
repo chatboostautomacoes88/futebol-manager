@@ -43,6 +43,7 @@ import {
 } from '../../engine/playerCondition';
 import { formatDateShortBR } from '../../engine/formatters';
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
+import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { ScrollableTabs } from '../ScrollableTabs';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
@@ -852,7 +853,7 @@ export function SquadTacticsView({
             <button
               type="button"
               onClick={handleAutoPick}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs whitespace-nowrap cursor-pointer"
+              className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[34px] inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs whitespace-nowrap cursor-pointer"
             >
               Auto-Escalar
             </button>
@@ -867,10 +868,10 @@ export function SquadTacticsView({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-rose-400">
               <span>Departamento Médico ({squadMedicalAndSuspensions.injured.length})</span>
-              <span className="text-slate-500 font-normal normal-case">Gravidade e retorno</span>
+              <span className="text-slate-400 font-normal normal-case">Gravidade e retorno</span>
             </div>
             {squadMedicalAndSuspensions.injured.length === 0 ? (
-              <div className="text-slate-500 text-xs py-1">Nenhum atleta no DM.</div>
+              <div className="text-slate-400 text-xs py-1">Nenhum atleta no Departamento Médico.</div>
             ) : (
               <div className="space-y-1.5">
                 {squadMedicalAndSuspensions.injured.map((p) => {
@@ -927,10 +928,10 @@ export function SquadTacticsView({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-amber-400">
               <span>Suspensões Ativas ({squadMedicalAndSuspensions.suspended.length})</span>
-              <span className="text-slate-500 font-normal normal-case">Por competição</span>
+              <span className="text-slate-400 font-normal normal-case">Por competição</span>
             </div>
             {squadMedicalAndSuspensions.suspended.length === 0 ? (
-              <div className="text-slate-500 text-xs py-1">Nenhum atleta suspenso.</div>
+              <div className="text-slate-400 text-xs py-1">Nenhum atleta suspenso no momento.</div>
             ) : (
               <div className="space-y-1.5">
                 {squadMedicalAndSuspensions.suspended.map((p) => {
@@ -1564,25 +1565,24 @@ export function SquadTacticsView({
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">Overall (OVR) Mínimo</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={95}
-                  value={minOverall || ''}
+                <FreeNumericInput
+                  value={minOverall}
+                  emptyValue={0}
+                  maxDigits={2}
                   placeholder="Qualquer"
-                  onChange={(e) => setMinOverall(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
+                  onChange={setMinOverall}
+                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">Idade Máxima</label>
-                <input
-                  type="number"
-                  min={16}
-                  max={45}
+                <FreeNumericInput
                   value={maxAge}
-                  onChange={(e) => setMaxAge(Math.max(16, Number(e.target.value) || 45))}
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+                  emptyValue={45}
+                  maxDigits={2}
+                  placeholder="Qualquer"
+                  onChange={setMaxAge}
+                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
               <div>

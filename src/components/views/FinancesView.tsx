@@ -30,6 +30,7 @@ import {
   getFinancialCategoryLabel,
   syncClubFinancialHealth,
 } from '../../engine/financeEngine';
+import { EmptyStateCard } from '../EmptyStateCard';
 
 interface FinancesViewProps {
   career: CareerSave;
@@ -334,18 +335,34 @@ export function FinancesView({
 
           {/* Competing Market Sponsor Offers */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Propostas Disponíveis no Mercado ({sponsorOffers.length})
               </h3>
-              <span className="text-[11px] text-slate-500">
+              <span className="text-xs text-slate-400">
                 Novas marcas chegam ao longo da temporada conforme o desempenho do clube
               </span>
             </div>
 
             {sponsorOffers.length === 0 ? (
-              <div className="bg-[#0B0F17] border border-slate-800/80 rounded-lg p-5 text-center text-xs text-slate-400">
-                Nenhuma nova proposta na mesa hoje. Clique em &quot;Buscar Propostas no Mercado&quot; para consultar empresas interessadas no {userClub.nome}.
+              <div className="bg-[#0B0F17] border border-slate-800/80 rounded-xl">
+                <EmptyStateCard
+                  compact
+                  icon={Briefcase}
+                  title="Nenhuma proposta de patrocínio na mesa hoje"
+                  description={`Consulte empresas interessadas em estampar a marca na camisa do ${userClub.nome}.`}
+                  actions={
+                    onScoutSponsorOffers
+                      ? [
+                          {
+                            label: 'Buscar Propostas no Mercado',
+                            onClick: onScoutSponsorOffers,
+                            variant: 'primary',
+                          },
+                        ]
+                      : undefined
+                  }
+                />
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -558,7 +575,7 @@ export function FinancesView({
       <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-100">Extrato de Movimentações</h2>
-          <span className="text-xs text-slate-500 tabular-nums">
+          <span className="text-xs text-slate-400 tabular-nums">
             {career.financasHistorico.length} registro(s)
           </span>
         </div>
@@ -566,7 +583,7 @@ export function FinancesView({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
-              <tr className="border-b border-slate-800/80 text-xs text-slate-400">
+              <tr className="border-b border-slate-800/80 text-xs text-slate-300">
                 <th className="py-3 pl-5 pr-2 font-medium">Data</th>
                 <th className="py-3 px-2 font-medium">Categoria</th>
                 <th className="py-3 px-2 font-medium">Descrição</th>
@@ -576,8 +593,13 @@ export function FinancesView({
             <tbody className="divide-y divide-slate-800/60">
               {career.financasHistorico.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-slate-400 text-xs">
-                    Nenhuma movimentação registrada ainda.
+                  <td colSpan={4}>
+                    <EmptyStateCard
+                      compact
+                      icon={TrendingUp}
+                      title="Nenhuma movimentação financeira ainda"
+                      description="Bilheteria de jogos em casa, parcelas de patrocínio, transferências e folha salarial mensal serão registradas automaticamente aqui."
+                    />
                   </td>
                 </tr>
               ) : (

@@ -23,6 +23,7 @@ import {
   getPositionFullName,
   getPositionTextColor,
 } from '../../engine/formatters';
+import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
 
 interface ContractRenewalModalProps {
@@ -101,11 +102,11 @@ export function ContractRenewalModal({
       userSquad,
       currentYear,
       {
-        salarioMensal: Math.max(10_000, salaryOffer),
+        salarioMensal: Math.max(0, salaryOffer),
         anosContrato: contractYears,
         luvasBRL: Math.max(0, luvasBRL),
         papelElenco: squadRole,
-        clausulaRescisaoBRL: releaseClauseOffer,
+        clausulaRescisaoBRL: Math.max(0, releaseClauseOffer),
         rodada: nextRound,
       },
       difficulty
@@ -303,14 +304,12 @@ export function ContractRenewalModal({
                   {formatCurrencyBRL(salaryOffer, true)}/mês
                 </span>
               </div>
-              <input
+              <FreeNumericInput
                 id="renewal-salary"
-                type="number"
-                min={10_000}
-                step={5_000}
                 disabled={isLocked}
                 value={salaryOffer}
-                onChange={(e) => setSalaryOffer(Math.max(10_000, Number(e.target.value) || 10_000))}
+                onChange={setSalaryOffer}
+                placeholder="Digite o salário em R$"
                 className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
               <div className="flex flex-wrap gap-1.5">
@@ -345,14 +344,12 @@ export function ContractRenewalModal({
                   Caixa: {formatCurrencyBRL(userClub.orcamentoAtual, true)}
                 </span>
               </div>
-              <input
+              <FreeNumericInput
                 id="renewal-luvas"
-                type="number"
-                min={0}
-                step={50_000}
                 disabled={isLocked}
                 value={luvasBRL}
-                onChange={(e) => setLuvasBRL(Math.max(0, Number(e.target.value) || 0))}
+                onChange={setLuvasBRL}
+                placeholder="0"
                 className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
               <div className="flex flex-wrap gap-1.5">
@@ -438,16 +435,12 @@ export function ContractRenewalModal({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <input
+              <FreeNumericInput
                 id="renewal-clause"
-                type="number"
-                min={500_000}
-                step={500_000}
                 disabled={isLocked}
                 value={releaseClauseOffer}
-                onChange={(e) =>
-                  setReleaseClauseOffer(Math.max(500_000, Number(e.target.value) || 500_000))
-                }
+                onChange={setReleaseClauseOffer}
+                placeholder="Digite a cláusula em R$"
                 className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
               {[
@@ -584,7 +577,7 @@ export function ContractRenewalModal({
             {!isLocked && (
               <button
                 type="button"
-                disabled={!canAfford}
+                disabled={!canAfford || salaryOffer <= 0}
                 onClick={handleSendOffer}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer"
               >
