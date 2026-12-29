@@ -61,55 +61,54 @@ function MiniPitchGraphic() {
             'repeating-linear-gradient(0deg, rgba(16,185,129,0.18) 0px, rgba(16,185,129,0.18) 14px, transparent 14px, transparent 28px)',
         }}
       />
-      <svg
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        className="w-[82%] h-[88%] relative z-10"
-        aria-hidden="true"
-      >
-        <rect
-          x="4"
-          y="4"
-          width="92"
-          height="92"
-          rx="2"
-          fill="none"
-          stroke="rgba(167,243,208,0.28)"
-          strokeWidth="1.2"
-        />
-        <line x1="4" y1="50" x2="96" y2="50" stroke="rgba(167,243,208,0.24)" strokeWidth="1" />
-        <circle cx="50" cy="50" r="11" fill="none" stroke="rgba(167,243,208,0.24)" strokeWidth="1" />
-        <rect
-          x="26"
-          y="4"
-          width="48"
-          height="16"
-          fill="none"
-          stroke="rgba(167,243,208,0.24)"
-          strokeWidth="1"
-        />
-        <rect
-          x="26"
-          y="80"
-          width="48"
-          height="16"
-          fill="none"
-          stroke="rgba(167,243,208,0.24)"
-          strokeWidth="1"
-        />
+      <div className="relative z-10 w-[86%] h-[84%] max-w-[230px]">
+        <svg
+          viewBox="0 0 160 100"
+          className="w-full h-full"
+          aria-hidden="true"
+        >
+          <rect
+            x="2"
+            y="2"
+            width="156"
+            height="96"
+            rx="3"
+            fill="none"
+            stroke="rgba(167,243,208,0.3)"
+            strokeWidth="1.4"
+          />
+          <line x1="2" y1="50" x2="158" y2="50" stroke="rgba(167,243,208,0.25)" strokeWidth="1.1" />
+          <circle cx="80" cy="50" r="13" fill="none" stroke="rgba(167,243,208,0.25)" strokeWidth="1.1" />
+          <rect
+            x="44"
+            y="2"
+            width="72"
+            height="17"
+            fill="none"
+            stroke="rgba(167,243,208,0.25)"
+            strokeWidth="1.1"
+          />
+          <rect
+            x="44"
+            y="81"
+            width="72"
+            height="17"
+            fill="none"
+            stroke="rgba(167,243,208,0.25)"
+            strokeWidth="1.1"
+          />
+        </svg>
         {dots.map((d, idx) => (
-          <g key={idx}>
-            <circle
-              cx={d.x}
-              cy={d.y}
-              r={d.role === 'GK' ? 3.5 : 3.2}
-              fill={d.role === 'GK' ? '#FBBF24' : '#34D399'}
-              stroke="#08131A"
-              strokeWidth="1"
-            />
-          </g>
+          <span
+            key={idx}
+            aria-hidden="true"
+            style={{ left: `${d.x}%`, top: `${d.y}%` }}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border border-[#08131A] ${
+              d.role === 'GK' ? 'bg-amber-400' : 'bg-emerald-400'
+            }`}
+          />
         ))}
-      </svg>
+      </div>
       <span className="absolute bottom-2 right-2.5 z-10 font-mono text-[10px] font-semibold text-emerald-200/90 tracking-wide">
         4-3-3
       </span>
@@ -264,9 +263,9 @@ function TutorialSwipeDeck({
             className="w-full h-full object-cover opacity-65"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0F1623] via-[#0F1623]/40 to-transparent" />
-          <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-100">
-            <span className="font-bold text-emerald-300">68&apos; AO VIVO</span>
-            <span className="text-slate-200">Posse 57% · 5 trocas</span>
+          <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-100">
+            <span className="font-bold text-emerald-300 shrink-0 whitespace-nowrap">68&apos; AO VIVO</span>
+            <span className="text-slate-200 truncate">Posse 57% · 5 trocas</span>
           </div>
         </div>
       );
@@ -282,9 +281,9 @@ function TutorialSwipeDeck({
           className="w-full h-full object-cover opacity-65"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#0F1623] via-[#0F1623]/40 to-transparent" />
-        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-100">
-          <span className="font-bold text-amber-300">JANELA ABERTA</span>
-          <span className="text-slate-200">Propostas · Base</span>
+        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-100">
+          <span className="font-bold text-amber-300 shrink-0 whitespace-nowrap">JANELA ABERTA</span>
+          <span className="text-slate-200 truncate">Propostas · Base</span>
         </div>
       </div>
     );

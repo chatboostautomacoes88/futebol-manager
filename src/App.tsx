@@ -114,6 +114,7 @@ import { InCareerTutorialBanner } from './components/OnboardingTutorial';
 import { useCloudAccount } from './hooks/useCloudAccount';
 import { useOnboardingTutorial } from './hooks/useOnboardingTutorial';
 import { soundEngine } from './engine/soundEffects';
+import { DEFAULT_CLUB_LOGOS } from './data/defaultClubLogos';
 
 function getCareerIdFromUrl(): string | null {
   try {
@@ -139,8 +140,41 @@ function setCareerIdInUrl(careerId: string | null): void {
   }
 }
 
+const PUBLIC_CLUB_LOGOS_CACHE_KEY = 'brazuka_public_club_logos_v1';
+
+function readCachedClubLogos(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(PUBLIC_CLUB_LOGOS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, string> = {};
+    for (const [clubId, url] of Object.entries(parsed)) {
+      if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
+        clean[clubId] = url.trim();
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeCachedClubLogos(logos: Record<string, string>): void {
+  try {
+    if (Object.keys(logos).length === 0) return;
+    const merged = { ...readCachedClubLogos(), ...logos };
+    window.localStorage.setItem(PUBLIC_CLUB_LOGOS_CACHE_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export default function App() {
   const [customDb, setCustomDb] = useState<CustomDatabasePack>(() => createEmptyCustomDatabase());
+  const [cachedClubLogos, setCachedClubLogos] = useState<Record<string, string>>(() =>
+    readCachedClubLogos()
+  );
   const [preGameEditorOpen, setPreGameEditorOpen] = useState(false);
   const [career, setCareer] = useState<CareerSave | null>(null);
   const [restoringCareer, setRestoringCareer] = useState<boolean>(() => Boolean(getCareerIdFromUrl()));
@@ -175,9 +209,9 @@ export default function App() {
   }, [toast]);
 
   // Carrega automaticamente a Base Oficial do jogo publicada pelo Admin no Supabase
-  // (re-executa após login/restauração de sessão para enviar o token autenticado)
+  // (executa imediatamente no carregamento inicial para exibir escudos oficiais na landing page
+  // e re-executa após login/restauração de sessão para enviar o token autenticado)
   useEffect(() => {
-    if (cloud.hydrating) return;
     let active = true;
     void cloud.loadGlobalDbFromCloud().then((res) => {
       if (!active || !res.ok) return;
@@ -192,6 +226,11 @@ export default function App() {
       }
       const normalized = sanitizeCustomDatabasePack(res.pack);
       setCustomDb(normalized);
+      const fetchedLogos = getCustomClubLogosMap(normalized);
+      if (Object.keys(fetchedLogos).length > 0) {
+        writeCachedClubLogos(fetchedLogos);
+        setCachedClubLogos((prev) => ({ ...prev, ...fetchedLogos }));
+      }
       setCareer((prev) => {
         if (!prev) return prev;
         const overlaid = applyGlobalPackMetadataToCareer(prev, normalized);
@@ -204,6 +243,30 @@ export default function App() {
       active = false;
     };
   }, [cloud.hydrating, cloud.user?.id, cloud.isAdmin, cloud.loadGlobalDbFromCloud, showToast]);
+
+  // Também aproveita os escudos oficiais presentes na carreira carregada para manter o cache local sempre quente
+  useEffect(() => {
+    if (!career) return;
+    const fromCareer: Record<string, string> = {};
+    for (const c of career.clubes) {
+      if (c.logoUrl && /^https?:\/\//i.test(c.logoUrl.trim())) {
+        fromCareer[c.id] = c.logoUrl.trim();
+      }
+    }
+    if (Object.keys(fromCareer).length > 0) {
+      writeCachedClubLogos(fromCareer);
+      setCachedClubLogos((prev) => {
+        let changed = false;
+        for (const [k, v] of Object.entries(fromCareer)) {
+          if (prev[k] !== v) {
+            changed = true;
+            break;
+          }
+        }
+        return changed ? { ...prev, ...fromCareer } : prev;
+      });
+    }
+  }, [career]);
 
   // Ao recarregar a página com sessão ativa e ?career=<id>, restaura diretamente do Supabase
   useEffect(() => {
@@ -303,7 +366,10 @@ export default function App() {
     () => countCustomizedClubs(customDb) + countCustomizedTrophies(customDb),
     [customDb]
   );
-  const customClubLogos = useMemo(() => getCustomClubLogosMap(customDb), [customDb]);
+  const customClubLogos = useMemo(
+    () => ({ ...DEFAULT_CLUB_LOGOS, ...cachedClubLogos, ...getCustomClubLogosMap(customDb) }),
+    [cachedClubLogos, customDb]
+  );
   const preGamePreviewData = useMemo(
     () => (preGameEditorOpen && !career ? buildPreviewDatabaseData(customDb, 2026) : null),
     [preGameEditorOpen, career, customDb]

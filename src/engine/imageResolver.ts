@@ -287,8 +287,13 @@ export function useResilientImage(rawUrl?: string | null): {
   onImageError: () => void;
 } {
   const normalized = quickNormalizeImageUrl(rawUrl);
-  const [resolvedDirectUrl, setResolvedDirectUrl] = useState<string | null>(null);
-  const [stage, setStage] = useState<ImageLoadStage>('idle');
+  const isImmediateDirect = Boolean(normalized && !needsServerImageResolution(normalized));
+  const [resolvedDirectUrl, setResolvedDirectUrl] = useState<string | null>(() =>
+    isImmediateDirect ? (normalized ?? null) : null
+  );
+  const [stage, setStage] = useState<ImageLoadStage>(() =>
+    isImmediateDirect ? 'direct' : 'idle'
+  );
 
   useEffect(() => {
     if (!normalized) {

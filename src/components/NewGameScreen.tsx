@@ -80,7 +80,10 @@ export function NewGameScreen({
   const [selectedSponsorId, setSelectedSponsorId] = useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [importFeedback, setImportFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [preGameTutorialVisible, setPreGameTutorialVisible] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const isTutorialShown = preGameTutorialVisible || showTutorialStep1;
 
   const clubsWithCustomLogos = useMemo(() => {
     return INITIAL_CLUBS.map((club) =>
@@ -248,10 +251,13 @@ export function NewGameScreen({
       </header>
 
       <main id="main-content" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {showTutorialStep1 && onDismissTutorial && (
+        {isTutorialShown && (
           <PreGameTutorialBanner
             selectedClub={selectedClub}
-            onDismiss={onDismissTutorial}
+            onDismiss={() => {
+              setPreGameTutorialVisible(false);
+              onDismissTutorial?.();
+            }}
           />
         )}
 
@@ -410,10 +416,13 @@ export function NewGameScreen({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 tabular-nums">
-            {!showTutorialStep1 && onRestartTutorial && (
+            {!isTutorialShown && (
               <button
                 type="button"
-                onClick={onRestartTutorial}
+                onClick={() => {
+                  setPreGameTutorialVisible(true);
+                  onRestartTutorial?.();
+                }}
                 className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium transition-colors cursor-pointer"
               >
                 <Compass className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />

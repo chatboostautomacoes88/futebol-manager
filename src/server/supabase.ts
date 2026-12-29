@@ -1046,9 +1046,13 @@ export function createSupabaseRouter(): express.Router {
     const token = extractBearerToken(req);
     const anonClient = createAnonSupabaseClient();
     const userClient = token ? createUserSupabaseClient(token) : null;
-    const client = userClient ?? anonClient;
+    const serviceClient = createServiceRoleSupabaseClient();
+    // Para leitura pública do catálogo oficial (escudos, troféus e overrides),
+    // usa userClient quando autenticado; quando visitante anônimo, prefere serviceClient
+    // (se configurado no servidor) ou anonClient.
+    const primaryClient = userClient ?? serviceClient ?? anonClient;
 
-    if (!client) {
+    if (!primaryClient) {
       res.status(200).json({ ok: true, pack: null, updatedAt: null });
       return;
     }
@@ -1071,20 +1075,35 @@ export function createSupabaseRouter(): express.Router {
       ]);
 
     try {
-      let [mainRes, clubsRes, trophiesRes] = await queryGlobalTables(client);
+      let [mainRes, clubsRes, trophiesRes] = await queryGlobalTables(primaryClient);
 
-      let allErrored = Boolean(mainRes.error && clubsRes.error && trophiesRes.error);
-      let firstErr = mainRes.error ?? clubsRes.error ?? trophiesRes.error;
+      let anyErrored = Boolean(mainRes.error || clubsRes.error || trophiesRes.error);
+      let hasAnyData = Boolean(
+        mainRes.data ||
+          (Array.isArray(clubsRes.data) && clubsRes.data.length > 0) ||
+          (Array.isArray(trophiesRes.data) && trophiesRes.data.length > 0)
+      );
 
       // Fallback seguro apenas para leitura do catálogo público quando SUPABASE_SERVICE_ROLE_KEY existir no servidor
-      if (allErrored && firstErr?.code === '42501') {
-        const serviceClient = createServiceRoleSupabaseClient();
-        if (serviceClient) {
-          [mainRes, clubsRes, trophiesRes] = await queryGlobalTables(serviceClient);
-          allErrored = Boolean(mainRes.error && clubsRes.error && trophiesRes.error);
-          firstErr = mainRes.error ?? clubsRes.error ?? trophiesRes.error;
+      // (cobre tanto erro 42501 parcial quanto retorno vazio por RLS restrito ao role anon)
+      if ((anyErrored || !hasAnyData) && serviceClient && primaryClient !== serviceClient) {
+        const [sMain, sClubs, sTrophies] = await queryGlobalTables(serviceClient);
+        const sHasData = Boolean(
+          sMain.data ||
+            (Array.isArray(sClubs.data) && sClubs.data.length > 0) ||
+            (Array.isArray(sTrophies.data) && sTrophies.data.length > 0)
+        );
+        if (sHasData || (!sMain.error && !sClubs.error && !sTrophies.error)) {
+          mainRes = sMain;
+          clubsRes = sClubs;
+          trophiesRes = sTrophies;
+          anyErrored = Boolean(mainRes.error || clubsRes.error || trophiesRes.error);
+          hasAnyData = sHasData;
         }
       }
+
+      const allErrored = Boolean(mainRes.error && clubsRes.error && trophiesRes.error);
+      const firstErr = mainRes.error ?? clubsRes.error ?? trophiesRes.error;
 
       if (allErrored) {
         const isPermDenied = firstErr?.code === '42501';
