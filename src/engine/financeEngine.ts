@@ -1,4 +1,5 @@
 import {
+  ActiveSponsorContract,
   CareerSave,
   Club,
   ClubFinancialState,
@@ -10,10 +11,20 @@ import {
   FinancialTransactionCategory,
   NewsItem,
   Player,
+  SalaryCapAdjustmentEntry,
   TransferObligation,
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
 import { upsertNewsItems } from './newsFeed';
+import {
+  ClubMonthlyRevenueEstimate,
+  PAYROLL_CRITICAL_REVENUE_RATIO,
+  PAYROLL_WARNING_REVENUE_RATIO,
+  clampSalaryToPositionCap,
+  computeClubMonthlyTvRevenueBRL,
+  estimateClubMonthlyRevenue,
+  getPositionSalaryCapBRL,
+} from './salaryEngine';
 
 const MONTH_NAMES_PT = [
   'Jan',
@@ -111,6 +122,8 @@ export function getFinancialCategoryLabel(category: FinancialTransactionCategory
       return 'Folha Salarial';
     case 'PATROCINIO':
       return 'Patrocínio';
+    case 'COTA_TV':
+      return 'Direitos de TV';
     case 'PREMIACAO':
       return 'Premiação';
     case 'OPERACIONAL':
@@ -121,6 +134,8 @@ export function getFinancialCategoryLabel(category: FinancialTransactionCategory
 
 export function inferCompetitionCategoryFromId(competitionId: string): CompetitionCategory {
   const id = competitionId.toLowerCase();
+  if (id.includes('supercopa')) return 'SUPERCOPA_BRASIL';
+  if (id.includes('recopa')) return 'RECOPA_SULAMERICANA';
   if (id.includes('libertadores')) return 'LIBERTADORES';
   if (id.includes('sul-americana') || id.includes('sulamericana')) return 'SUL_AMERICANA';
   if (id.includes('copa-brasil') || id.includes('copadobrasil')) return 'COPA_BRASIL';
@@ -170,8 +185,8 @@ export function computeClubMonthlyPayroll(
       : 0;
 
   const folhaJogadores = folhaJogadoresAtivos + folhaEmprestadosSaida;
-  const minStaff = club.divisao === 'A' ? 320_000 : 120_000;
-  const repStaffRatio = 0.1 + clamp((club.reputacao - 60) / 35, 0, 1) * 0.04; // 10% a 14%
+  const minStaff = club.divisao === 'A' ? 280_000 : 75_000;
+  const repStaffRatio = 0.095 + clamp((club.reputacao - 60) / 35, 0, 1) * 0.04; // 9.5% a 13.5%
   const comissaoTecnica =
     folhaJogadores > 0
       ? Math.max(minStaff, roundTo(folhaJogadores * repStaffRatio, 10_000))
@@ -193,23 +208,25 @@ export function computeClubMonthlyPayroll(
  * Escala plausível do futebol brasileiro:
  * - Gigante Série A (rep 90-95, arena 45k-78k): ~R$ 2,8M a R$ 4,0M/mês
  * - Grande/Médio Série A (rep 76-86): ~R$ 1,2M a R$ 2,5M/mês
- * - Série A menor / Série B (rep 60-74): ~R$ 350 mil a R$ 1,0M/mês
+ * - Série A menor / Série B (rep 60-74): ~R$ 260 mil a R$ 950 mil/mês
  */
 export function computeClubMonthlyOperatingCosts(
   club: Pick<Club, 'divisao' | 'reputacao' | 'capacidade'>
 ): ClubMonthlyOperatingBreakdown {
   const repNorm = clamp((club.reputacao - 56) / 39, 0, 1);
-  const divMult = club.divisao === 'A' ? 1.0 : 0.58;
+  const divMult = club.divisao === 'A' ? 1.0 : 0.5;
 
   // Manutenção de estádio/arena ligada à capacidade e divisão
-  const stadiumBase = 110_000 + Math.min(85_000, Math.max(8_000, club.capacidade)) * (club.divisao === 'A' ? 21 : 11);
-  const estadioArena = roundTo(stadiumBase * (0.78 + repNorm * 0.42), 10_000);
+  const stadiumBase =
+    (club.divisao === 'A' ? 105_000 : 55_000) +
+    Math.min(85_000, Math.max(6_000, club.capacidade)) * (club.divisao === 'A' ? 20 : 8);
+  const estadioArena = roundTo(stadiumBase * (0.76 + repNorm * 0.42), 10_000);
 
   // CT, base e departamentos técnicos
-  const estruturaCtBase = roundTo((220_000 + Math.pow(repNorm, 1.55) * 1_450_000) * divMult, 10_000);
+  const estruturaCtBase = roundTo((180_000 + Math.pow(repNorm, 1.55) * 1_450_000) * divMult, 10_000);
 
   // Administrativo, departamento médico, fisiologia, scouting
-  const administrativoMedico = roundTo((140_000 + Math.pow(repNorm, 1.45) * 820_000) * divMult, 10_000);
+  const administrativoMedico = roundTo((120_000 + Math.pow(repNorm, 1.45) * 820_000) * divMult, 10_000);
 
   return {
     estadioArena,
@@ -234,8 +251,8 @@ export function computeAwayMatchTravelCost(
   if (cat === 'MUNDIAL') {
     return roundTo(950_000 * repFactor, 10_000);
   }
-  if (cat === 'LIBERTADORES' || cat === 'SUL_AMERICANA') {
-    const baseIntl = cat === 'LIBERTADORES' ? 540_000 : 380_000;
+  if (cat === 'LIBERTADORES' || cat === 'SUL_AMERICANA' || cat === 'RECOPA_SULAMERICANA') {
+    const baseIntl = cat === 'LIBERTADORES' ? 540_000 : cat === 'RECOPA_SULAMERICANA' ? 480_000 : 380_000;
     return roundTo(baseIntl * repFactor, 10_000);
   }
 
@@ -287,6 +304,12 @@ export function calculateMatchdayFinance(
   } else if (cat === 'SUL_AMERICANA') {
     occMult = options?.isKnockout ? 1.02 : 0.85;
     ticketMult = options?.isKnockout ? 1.05 : 0.9;
+  } else if (cat === 'SUPERCOPA_BRASIL') {
+    occMult = 1.16;
+    ticketMult = 1.25;
+  } else if (cat === 'RECOPA_SULAMERICANA') {
+    occMult = 1.14;
+    ticketMult = 1.24;
   } else if (cat === 'MUNDIAL') {
     occMult = 1.15;
     ticketMult = 1.25;
@@ -331,6 +354,87 @@ export function estimateAverageHomeMatchday(
   club: Pick<Club, 'divisao' | 'reputacao' | 'capacidade' | 'estado'>
 ): MatchdayFinanceEstimate {
   return calculateMatchdayFinance(club, undefined, { categoria: 'BRASILEIRAO' }, { deterministic: true });
+}
+
+/**
+ * Fonte única de verdade para a receita mensal média estimada de um clube
+ * (Patrocínio Master + Direitos de TV + Bilheteria líquida média) e orçamento salarial recomendado.
+ */
+export function computeClubMonthlyRevenueEstimate(
+  club: Pick<Club, 'divisao' | 'reputacao' | 'capacidade' | 'estado'>,
+  activeSponsor?: ActiveSponsorContract | null
+): ClubMonthlyRevenueEstimate {
+  const avgMatch = estimateAverageHomeMatchday(club);
+  return estimateClubMonthlyRevenue(club, activeSponsor, avgMatch.rendaLiquida);
+}
+
+export type PayrollHealthLevel = 'SAUDAVEL' | 'ATENCAO' | 'ALERTA_70' | 'CRITICO_85';
+
+export interface PayrollImpactAssessment {
+  folhaAtualMensal: number;
+  folhaProjetadaMensal: number;
+  deltaMensalTotal: number;
+  receitaMensalMedia: number;
+  orcamentoSalarialRecomendado: number;
+  limiteAlerta70: number;
+  percentualAtual: number;
+  percentualProjetado: number;
+  nivelProjetado: PayrollHealthLevel;
+  excedeLimite70: boolean;
+  excedeCritico85: boolean;
+}
+
+/**
+ * Avalia o impacto de um novo salário (ou ajuste em renovação) na folha mensal em relação
+ * à receita mensal média do clube, sinalizando alerta acima de 70% e risco crítico acima de 85%.
+ */
+export function evaluatePayrollHealthImpact(
+  club: Pick<Club, 'divisao' | 'reputacao' | 'capacidade' | 'estado'> & { id?: string },
+  clubPlayers: Player[],
+  addedPlayerSalaryDeltaBRL: number,
+  options?: {
+    activeSponsor?: ActiveSponsorContract | null;
+    allPlayers?: Player[];
+  }
+): PayrollImpactAssessment {
+  const currentPayroll = computeClubMonthlyPayroll(club, clubPlayers, options?.allPlayers);
+  const rev = computeClubMonthlyRevenueEstimate(club, options?.activeSponsor);
+  const repStaffRatio = 0.095 + clamp((club.reputacao - 60) / 35, 0, 1) * 0.04;
+  const projectedPlayersPayroll = Math.max(0, currentPayroll.folhaJogadores + addedPlayerSalaryDeltaBRL);
+  const minStaff = club.divisao === 'A' ? 280_000 : 75_000;
+  const projectedStaff =
+    projectedPlayersPayroll > 0
+      ? Math.max(minStaff, roundTo(projectedPlayersPayroll * repStaffRatio, 10_000))
+      : 0;
+  const folhaProjetadaMensal = projectedPlayersPayroll + projectedStaff;
+  const deltaMensalTotal = folhaProjetadaMensal - currentPayroll.folhaTotalMensal;
+
+  const denom = Math.max(1, rev.receitaMensalTotal);
+  const currentRatio = currentPayroll.folhaTotalMensal / denom;
+  const projectedRatio = folhaProjetadaMensal / denom;
+
+  let nivelProjetado: PayrollHealthLevel = 'SAUDAVEL';
+  if (projectedRatio >= PAYROLL_CRITICAL_REVENUE_RATIO) {
+    nivelProjetado = 'CRITICO_85';
+  } else if (projectedRatio > PAYROLL_WARNING_REVENUE_RATIO) {
+    nivelProjetado = 'ALERTA_70';
+  } else if (projectedRatio >= 0.6) {
+    nivelProjetado = 'ATENCAO';
+  }
+
+  return {
+    folhaAtualMensal: currentPayroll.folhaTotalMensal,
+    folhaProjetadaMensal,
+    deltaMensalTotal,
+    receitaMensalMedia: rev.receitaMensalTotal,
+    orcamentoSalarialRecomendado: rev.orcamentoSalarialRecomendado,
+    limiteAlerta70: rev.limiteAlertaFolha70,
+    percentualAtual: Math.round(currentRatio * 100),
+    percentualProjetado: Math.round(projectedRatio * 100),
+    nivelProjetado,
+    excedeLimite70: projectedRatio > PAYROLL_WARNING_REVENUE_RATIO,
+    excedeCritico85: projectedRatio >= PAYROLL_CRITICAL_REVENUE_RATIO,
+  };
 }
 
 /**
@@ -390,6 +494,10 @@ export const TOURNAMENT_PRIZES_BRL = {
     FinalCampeao: 22_000_000,
     FinalVice: 8_000_000,
   },
+  SUPERCOPA_BRASIL_CAMPEAO: 12_000_000,
+  SUPERCOPA_BRASIL_VICE: 6_000_000,
+  RECOPA_SULAMERICANA_CAMPEAO: 10_000_000,
+  RECOPA_SULAMERICANA_VICE: 5_000_000,
   MUNDIAL_CAMPEAO: 30_000_000,
   MUNDIAL_VICE: 12_000_000,
 } as const;
@@ -520,10 +628,24 @@ export function processMonthlyFinancesTick(
   }));
   const clubCreditsFromInstallments = new Map<string, number>();
 
+  const userTvMonthly = computeClubMonthlyTvRevenueBRL(userClub.reputacao, userClub.divisao);
+
   for (const closedMonthKey of monthsToClose) {
     const monthLabel = formatMonthKeyPT(closedMonthKey);
     const txDate = currentDateISO;
     const stamp = `${closedMonthKey}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+
+    // 0. Crédito mensal da cota de direitos de transmissão (TV / Brasileirão)
+    if (userTvMonthly > 0) {
+      nextUserBudget += userTvMonthly;
+      newTransactions.push({
+        id: `tx-tv-${stamp}`,
+        data: txDate,
+        descricao: `Direitos de TV (${userClub.divisao === 'A' ? 'Série A' : 'Série B'}) — ${monthLabel}`,
+        categoria: 'COTA_TV',
+        valor: userTvMonthly,
+      });
+    }
 
     // 1. Débito da folha salarial (jogadores + comissão técnica)
     if (userPayroll.folhaTotalMensal > 0) {
@@ -656,11 +778,12 @@ export function processMonthlyFinancesTick(
     const payroll = computeClubMonthlyPayroll(c, squad, career.jogadores).folhaTotalMensal;
     const ops = computeClubMonthlyOperatingCosts(c).totalMensal;
     const installmentCredit = clubCreditsFromInstallments.get(c.id) ?? 0;
-    // Estimativa de receita mensal de patrocínio/comercial dos rivais IA (proporcional à reputação/divisão)
+    // Receita mensal dos rivais IA: patrocínio master + cota mensal de direitos de TV
     const repNorm = clamp((c.reputacao - 56) / 39, 0, 1);
     const aiMonthlySponsor =
-      ((5_000_000 + Math.pow(repNorm, 1.85) * 115_000_000) * (c.divisao === 'A' ? 1.0 : 0.45)) / 12;
-    const netDelta = Math.round((aiMonthlySponsor - payroll - ops) * monthsCount) + installmentCredit;
+      ((7_500_000 + Math.pow(repNorm, 1.95) * 114_000_000) * (c.divisao === 'A' ? 1.0 : 0.58)) / 12;
+    const aiMonthlyTv = computeClubMonthlyTvRevenueBRL(c.reputacao, c.divisao);
+    const netDelta = Math.round((aiMonthlySponsor + aiMonthlyTv - payroll - ops) * monthsCount) + installmentCredit;
     // Evita que clubes IA fiquem travados em dívidas irreais no mercado
     const minAiFloor = -Math.round(c.orcamentoInicial * 0.25);
     return {
@@ -691,12 +814,105 @@ export function processMonthlyFinancesTick(
 }
 
 /**
+ * Migração de carreiras salvas para os novos tetos salariais por posição:
+ * - Ajusta imediatamente qualquer contrato vigente que ultrapasse o teto da posição
+ *   (ATA <= R$ 2,0M, MEI <= R$ 1,5M, ZAG/LAT <= R$ 1,0M, GOL <= R$ 800 mil).
+ * - Para clubes da IA, também ajusta salários acima do teto individual sustentável do clube.
+ * - Registra relatório detalhado em `financasEstado.migracaoSalarial` para exibição em Finanças.
+ * - Nunca quebra o save nem apaga histórico.
+ */
+export function migrateCareerSalaryCaps(career: CareerSave): CareerSave {
+  const clubById = new Map(career.clubes.map((c) => [c.id, c]));
+  const clubRevenueById = new Map<string, number>();
+  for (const club of career.clubes) {
+    if (!club.ehClubeAuxiliar) {
+      clubRevenueById.set(club.id, computeClubMonthlyRevenueEstimate(club).receitaMensalTotal);
+    }
+  }
+
+  let totalAjustadosGlobal = 0;
+  let economiaMensalUsuarioBRL = 0;
+  const ajustadosUsuario: SalaryCapAdjustmentEntry[] = [];
+  let playersChanged = false;
+
+  const updatedPlayers: Player[] = career.jogadores.map((p) => {
+    const posCap = getPositionSalaryCapBRL(p.posicao);
+    const isUserPlayer = p.clubId === career.clubIdUsuario;
+    const isAiClubPlayer = !isUserPlayer && clubById.has(p.clubId);
+    const aiClubRev = isAiClubPlayer ? clubRevenueById.get(p.clubId) : undefined;
+
+    const targetCap = isUserPlayer
+      ? posCap
+      : clampSalaryToPositionCap(posCap, p.posicao, aiClubRev);
+
+    if (p.salarioMensal > targetCap) {
+      playersChanged = true;
+      totalAjustadosGlobal += 1;
+      const salarioNovo = targetCap;
+      if (isUserPlayer) {
+        economiaMensalUsuarioBRL += p.salarioMensal - salarioNovo;
+        ajustadosUsuario.push({
+          playerId: p.id,
+          playerNome: p.nome,
+          posicao: p.posicao,
+          overall: p.overall,
+          clubId: p.clubId,
+          salarioAnterior: p.salarioMensal,
+          salarioNovo,
+          tetoPosicao: posCap,
+        });
+      }
+      return {
+        ...p,
+        salarioMensal: salarioNovo,
+      };
+    }
+
+    return p;
+  });
+
+  if (!playersChanged) {
+    return career;
+  }
+
+  const currentDateISO = career.temporada.dataAtual || `${career.temporada.ano || 2026}-01-14`;
+  const existingState = career.financasEstado ?? createInitialFinancialState(currentDateISO);
+  const prevReport = existingState.migracaoSalarial;
+  const mergedUserAdjustments = prevReport
+    ? [
+        ...prevReport.ajustadosUsuario.filter(
+          (old) => !ajustadosUsuario.some((cur) => cur.playerId === old.playerId)
+        ),
+        ...ajustadosUsuario,
+      ]
+    : ajustadosUsuario;
+
+  return {
+    ...career,
+    jogadores: updatedPlayers,
+    financasEstado: {
+      ...existingState,
+      migracaoSalarial: {
+        aplicadoEm: currentDateISO,
+        totalAjustadosGlobal: (prevReport?.totalAjustadosGlobal ?? 0) + totalAjustadosGlobal,
+        economiaMensalUsuarioBRL:
+          (prevReport?.economiaMensalUsuarioBRL ?? 0) + economiaMensalUsuarioBRL,
+        ajustadosUsuario: mergedUserAdjustments,
+        dispensado: false,
+      },
+    },
+  };
+}
+
+/**
  * Migração transparente para carreiras salvas antes da reforma econômica (cloud ou JSON):
  * - Reclassifica lançamentos "Orçamento inicial..." de PATROCINIO para ORCAMENTO_INICIAL
  * - Inicializa financasEstado sem cobrança retroativa de meses passados
+ * - Ajusta contratos acima dos novos tetos por posição preservando todo o histórico
  * - Sincroniza o status de bloqueio/crise com o saldo atual
  */
-export function normalizeLegacyCareerFinances(career: CareerSave): CareerSave {
+export function normalizeLegacyCareerFinances(rawCareer: CareerSave): CareerSave {
+  const career = migrateCareerSalaryCaps(rawCareer);
   const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario);
   const currentDateISO = career.temporada.dataAtual || `${career.temporada.ano || 2026}-01-14`;
   let ledgerChanged = false;

@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Eye,
   History,
+  Info,
   Loader2,
   MapPin,
   Trophy,
@@ -79,6 +80,8 @@ export function CompetitionsView({
   const [playerPhotoDraft, setPlayerPhotoDraft] = useState('');
   const [playerPhotoError, setPlayerPhotoError] = useState<string | null>(null);
   const [savingPlayerPhoto, setSavingPlayerPhoto] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [dismissedRegenBanner, setDismissedRegenBanner] = useState(false);
 
   const clubMap = useMemo(() => buildAllClubsMap(career.clubes), [career.clubes]);
   const playableClubIds = useMemo(
@@ -117,6 +120,8 @@ export function CompetitionsView({
   const isSingleTableEstadual = activeComp.categoria === 'ESTADUAL' && !isGroupStageComp;
   const isPureKnockout =
     activeComp.categoria === 'COPA_BRASIL' ||
+    activeComp.categoria === 'SUPERCOPA_BRASIL' ||
+    activeComp.categoria === 'RECOPA_SULAMERICANA' ||
     activeComp.categoria === 'MUNDIAL' ||
     (activeComp.tipo === 'CUP' && !isGroupStageComp && !isSingleTableEstadual);
   const hasKnockoutPhase = activeComp.tipo === 'CUP';
@@ -444,12 +449,42 @@ export function CompetitionsView({
     );
   };
 
+  const regenNotice = career.temporada.tabelaEquilibradaRegenerada;
+
   return (
     <div className="space-y-5">
+      {/* Changelog da Tabela (aviso automático se save antigo não iniciado foi regenerado) */}
+      {regenNotice && !dismissedRegenBanner && (
+        <section
+          role="status"
+          className="bg-emerald-950/35 border border-emerald-500/35 rounded-xl px-4 py-3 flex items-start justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-semibold text-emerald-300">
+                Changelog da Tabela — Temporada {regenNotice.ano} atualizada
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                Como <strong className="text-slate-100">{regenNotice.competicoes.join(', ')}</strong> ainda não tinha rodadas jogadas, a tabela foi regenerada com o novo gerador equilibrado (método de Berger com returno espelhado, no máximo 2 jogos seguidos em casa ou fora inclusive na virada do turno, equilíbrio 19C/19F e clássicos distribuídos).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissedRegenBanner(true)}
+            aria-label="Fechar aviso do changelog da tabela"
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </section>
+      )}
+
       {/* Competition Selector & Sub-Tab Header */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-3.5">
         {/* Visual Trophy Competition Selector Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+        <div className="grid grid-cols-3 sm:grid-cols-5 xl:grid-cols-9 gap-2">
           {primaryComps.map((comp) => {
             const isActive = activeComp.id === comp.id;
             return (
@@ -524,27 +559,66 @@ export function CompetitionsView({
             </div>
           </div>
 
-          {estadualComps.length > 0 && (
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[11px] text-slate-500 hidden sm:inline">Estaduais:</span>
-              <select
-                value={activeComp.categoria === 'ESTADUAL' ? activeComp.id : ''}
-                onChange={(e) => {
-                  if (e.target.value) setActiveCompId(e.target.value);
-                }}
-                aria-label="Selecionar campeonato estadual"
-                className="w-full sm:w-auto bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
-              >
-                <option value="">Outros Estaduais ({estadualComps.length})</option>
-                {estadualComps.map((est) => (
-                  <option key={est.id} value={est.id}>
-                    {est.nomeCurto} {est.clubIds.includes(userClub.id) ? '(Seu Clube)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setChangelogOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                changelogOpen
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[#0B0F17] border-slate-700 text-slate-300 hover:text-white hover:border-slate-600'
+              }`}
+              aria-expanded={changelogOpen}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>Changelog da Tabela</span>
+            </button>
+
+            {estadualComps.length > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] text-slate-500 hidden sm:inline">Estaduais:</span>
+                <select
+                  value={activeComp.categoria === 'ESTADUAL' ? activeComp.id : ''}
+                  onChange={(e) => {
+                    if (e.target.value) setActiveCompId(e.target.value);
+                  }}
+                  aria-label="Selecionar campeonato estadual"
+                  className="w-full sm:w-auto bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+                >
+                  <option value="">Outros Estaduais ({estadualComps.length})</option>
+                  {estadualComps.map((est) => (
+                    <option key={est.id} value={est.id}>
+                      {est.nomeCurto} {est.clubIds.includes(userClub.id) ? '(Seu Clube)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         </div>
+
+        {changelogOpen && (
+          <div className="rounded-xl bg-[#0B0F17] border border-slate-800 px-3.5 py-3 text-xs text-slate-300 space-y-1.5">
+            <div className="font-semibold text-slate-100 flex items-center justify-between gap-2">
+              <span>Notas da Tabela — Gerador Equilibrado (Berger)</span>
+              <span className="text-[10px] font-mono text-emerald-400">Regra ativa</span>
+            </div>
+            <ul className="list-disc pl-4 space-y-1 text-slate-400 leading-relaxed">
+              <li>
+                <strong className="text-slate-200">Turno e returno espelhados:</strong> todos contra todos pelo método canônico de Berger, com mando invertido no 2º turno.
+              </li>
+              <li>
+                <strong className="text-slate-200">Alternância garantida:</strong> nenhum clube faz 3 ou mais jogos seguidos em casa ou fora (inclusive na virada da 19ª para a 20ª rodada) — aplicado também a Estaduais e fases de grupos da Libertadores/Sul-Americana.
+              </li>
+              <li>
+                <strong className="text-slate-200">Equilíbrio e clássicos:</strong> exatos 19 jogos em casa e 19 fora na Série A/B (diferença máx. de 1 em outros tamanhos), com distribuição determinística de clássicos estaduais/locais.
+              </li>
+              <li>
+                <strong className="text-slate-200">Compatibilidade de saves:</strong> temporadas já em andamento preservam integralmente a tabela e resultados; ligas ainda com 0 rodadas jogadas e novas temporadas usam automaticamente a regra nova.
+              </li>
+            </ul>
+          </div>
+        )}
 
         {/* Sub-Tabs */}
         <ScrollableTabs
@@ -1091,6 +1165,16 @@ export function CompetitionsView({
                   Premiação crescente por fase até R$ 45M ao campeão
                 </div>
               )}
+              {activeComp.categoria === 'SUPERCOPA_BRASIL' && (
+                <div className="text-[11px] text-amber-300">
+                  Último domingo de Janeiro · Jogo único entre o Campeão do Brasileirão Série A e o Campeão da Copa do Brasil · Premiação de R$ 12M ao campeão
+                </div>
+              )}
+              {activeComp.categoria === 'RECOPA_SULAMERICANA' && (
+                <div className="text-[11px] text-teal-300">
+                  Fevereiro · Decisão em ida e volta entre o Campeão da Libertadores e o Campeão da Sul-Americana · Premiação de R$ 10M ao campeão
+                </div>
+              )}
             </section>
           )}
 
@@ -1139,7 +1223,8 @@ export function CompetitionsView({
                       </span>
                       {result ? (
                         <span className="text-emerald-400 font-semibold">
-                          Avança: {clubMap.get(result.winnerId)?.sigla}
+                          {fase === 'Final' ? 'Campeão:' : 'Avança:'}{' '}
+                          {clubMap.get(result.winnerId)?.sigla}
                         </span>
                       ) : (
                         <span className="text-slate-500 font-mono">
@@ -1689,6 +1774,12 @@ export function CompetitionsView({
                       <strong className="text-emerald-400">{h.campeaoCopaBrasilNome}</strong>
                     </div>
                   )}
+                  {h.campeaoSupercopaBrasilNome && (
+                    <div>
+                      <span className="text-slate-500">Supercopa: </span>
+                      <strong className="text-yellow-300">{h.campeaoSupercopaBrasilNome}</strong>
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-1">
                   {h.campeaoLibertadoresNome && (
@@ -1701,6 +1792,12 @@ export function CompetitionsView({
                     <div>
                       <span className="text-slate-500">Sul-Americana: </span>
                       <strong className="text-indigo-400">{h.campeaoSulAmericanaNome}</strong>
+                    </div>
+                  )}
+                  {h.campeaoRecopaSulAmericanaNome && (
+                    <div>
+                      <span className="text-slate-500">Recopa: </span>
+                      <strong className="text-teal-300">{h.campeaoRecopaSulAmericanaNome}</strong>
                     </div>
                   )}
                   {h.campeaoMundialNome && (

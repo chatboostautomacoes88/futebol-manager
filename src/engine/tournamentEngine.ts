@@ -4,11 +4,13 @@ import {
   Competition,
   FinancialTransaction,
   Fixture,
+  NewsItem,
   StandingRow,
 } from '../types';
 import { WORLD_CLUBS } from '../data/externalClubs';
 import { buildAllClubsMap } from './clubResolver';
 import { TOURNAMENT_PRIZES_BRL } from './financeEngine';
+import { upsertNewsItems } from './newsFeed';
 
 export function addDaysISO(baseIso: string, days: number): string {
   const [y, m, d] = baseIso.split('-').map(Number);
@@ -75,7 +77,13 @@ export function resolveSameDayConflicts(fixtures: Fixture[]): Fixture[] {
   // Prioridade: ligas e finais mantêm a data original; jogos secundários deslocam para o dia livre mais próximo
   const priorityScore = (f: Fixture): number => {
     if (f.competitionId.startsWith('brasileirao-')) return 1;
-    if (f.competitionId.startsWith('mundial-')) return 2;
+    if (
+      f.competitionId.startsWith('mundial-') ||
+      f.competitionId.startsWith('supercopa-brasil-') ||
+      f.competitionId.startsWith('recopa-sulamericana-')
+    ) {
+      return 2;
+    }
     if (f.fase === 'Final') return 3;
     if (f.competitionId.startsWith('libertadores-') || f.competitionId.startsWith('sulamericana-')) return 4;
     if (f.competitionId.startsWith('copa-brasil-')) return 5;
@@ -492,6 +500,7 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
   };
   const prizeCreditsByClub = new Map<string, number>();
   const newTransactions: FinancialTransaction[] = [...career.financasHistorico];
+  const titleNews: NewsItem[] = [];
 
   const creditPrize = (clubId: string, amount: number, label: string, dateIso: string) => {
     if (amount <= 0) return;
@@ -918,6 +927,103 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
       return c;
     }
 
+    // 4b) SUPERCOPA DO BRASIL (Jogo Único — Campeão Brasileirão x Campeão Copa do Brasil)
+    if (c.categoria === 'SUPERCOPA_BRASIL') {
+      const cf = compFixtures();
+      if (cf.length > 0 && cf.every((f) => f.status === 'FINALIZADO') && !c.campeaoClubId) {
+        const res = resolveKnockoutTieWinner(cf, allClubsMap);
+        if (res) {
+          const finalFixture = cf[cf.length - 1];
+          c.campeaoClubId = res.winnerId;
+          c.faseAtual = 'Encerrado';
+          c.rodadaAtual = 1;
+          creditPrize(
+            res.winnerId,
+            TOURNAMENT_PRIZES_BRL.SUPERCOPA_BRASIL_CAMPEAO,
+            `Premiação de Campeão — ${c.nome}`,
+            finalFixture.data
+          );
+          creditPrize(
+            res.loserId,
+            TOURNAMENT_PRIZES_BRL.SUPERCOPA_BRASIL_VICE,
+            `Premiação de Vice-Campeão — ${c.nome}`,
+            finalFixture.data
+          );
+          const winnerClub = allClubsMap.get(res.winnerId);
+          const loserClub = allClubsMap.get(res.loserId);
+          const penText =
+            finalFixture.penaltisHome !== null &&
+            finalFixture.penaltisHome !== undefined &&
+            finalFixture.penaltisAway !== null &&
+            finalFixture.penaltisAway !== undefined
+              ? ` (${finalFixture.penaltisHome}x${finalFixture.penaltisAway} nos pênaltis)`
+              : '';
+          titleNews.push({
+            id: `news-supercopa-${seasonYear}`,
+            eventKey: `title:supercopa-brasil:${seasonYear}`,
+            data: finalFixture.data,
+            tipo: 'RESULTADO',
+            titulo: `${winnerClub?.nome ?? 'Campeão'} conquista a Supercopa do Brasil ${seasonYear}!`,
+            resumo: `Em jogo único no ${finalFixture.estadio}, venceu o ${loserClub?.nome ?? 'adversário'} (${finalFixture.homeGols}x${finalFixture.awayGols}${penText}) e levantou a taça nacional.`,
+            clubId: res.winnerId,
+          });
+        }
+      }
+      return c;
+    }
+
+    // 4c) RECOPA SUL-AMERICANA (Ida e Volta — Campeão Libertadores x Campeão Sul-Americana)
+    if (c.categoria === 'RECOPA_SULAMERICANA') {
+      const cf = compFixtures().sort((a, b) => (a.perna ?? 1) - (b.perna ?? 1));
+      const leg1 = cf.find((f) => f.perna === 1);
+      const leg2 = cf.find((f) => f.perna === 2);
+      if (leg1?.status === 'FINALIZADO' && leg2?.status !== 'FINALIZADO') {
+        c.rodadaAtual = 2;
+      }
+      if (cf.length >= 2 && cf.every((f) => f.status === 'FINALIZADO') && !c.campeaoClubId) {
+        const res = resolveKnockoutTieWinner(cf, allClubsMap);
+        if (res) {
+          const decider = cf[cf.length - 1];
+          c.campeaoClubId = res.winnerId;
+          c.faseAtual = 'Encerrado';
+          c.rodadaAtual = 2;
+          creditPrize(
+            res.winnerId,
+            TOURNAMENT_PRIZES_BRL.RECOPA_SULAMERICANA_CAMPEAO,
+            `Premiação de Campeão — ${c.nome}`,
+            decider.data
+          );
+          creditPrize(
+            res.loserId,
+            TOURNAMENT_PRIZES_BRL.RECOPA_SULAMERICANA_VICE,
+            `Premiação de Vice-Campeão — ${c.nome}`,
+            decider.data
+          );
+          const winnerClub = allClubsMap.get(res.winnerId);
+          const loserClub = allClubsMap.get(res.loserId);
+          const penText =
+            decider.penaltisHome !== null &&
+            decider.penaltisHome !== undefined &&
+            decider.penaltisAway !== null &&
+            decider.penaltisAway !== undefined
+              ? ` (${decider.penaltisHome}x${decider.penaltisAway} nos pênaltis)`
+              : '';
+          const winnerAgg = res.winnerId === decider.homeClubId ? res.aggHome : res.aggAway;
+          const loserAgg = res.winnerId === decider.homeClubId ? res.aggAway : res.aggHome;
+          titleNews.push({
+            id: `news-recopa-${seasonYear}`,
+            eventKey: `title:recopa-sulamericana:${seasonYear}`,
+            data: decider.data,
+            tipo: 'RESULTADO',
+            titulo: `${winnerClub?.nome ?? 'Campeão'} conquista a Recopa Sul-Americana ${seasonYear}!`,
+            resumo: `No placar agregado de ${winnerAgg}x${loserAgg}${penText} contra o ${loserClub?.nome ?? 'adversário'}, confirmou o título continental de ida e volta.`,
+            clubId: res.winnerId,
+          });
+        }
+      }
+      return c;
+    }
+
     return c;
   });
 
@@ -1093,6 +1199,8 @@ export function advanceAllTournaments(career: CareerSave): CareerSave {
     ...career,
     clubes: updatedClubs,
     financasHistorico: newTransactions,
+    noticias:
+      titleNews.length > 0 ? upsertNewsItems(career.noticias, titleNews, 60) : career.noticias,
     temporada: {
       ...career.temporada,
       competicoes: finalCompetitions,

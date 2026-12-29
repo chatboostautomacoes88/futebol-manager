@@ -26,10 +26,13 @@ import {
 } from '../../engine/sponsorshipEngine';
 import {
   computeClubMonthlyOperatingCosts,
+  computeClubMonthlyRevenueEstimate,
   estimateAverageHomeMatchday,
+  evaluatePayrollHealthImpact,
   getFinancialCategoryLabel,
   syncClubFinancialHealth,
 } from '../../engine/financeEngine';
+import { getPositionSalaryCapBRL } from '../../engine/salaryEngine';
 import { EmptyStateCard } from '../EmptyStateCard';
 
 interface FinancesViewProps {
@@ -39,6 +42,7 @@ interface FinancesViewProps {
   onSignSponsorOffer?: (offer: SponsorOffer) => boolean | void;
   onRenewActiveSponsor?: () => boolean | void;
   onScoutSponsorOffers?: () => void;
+  onDismissSalaryMigration?: () => void;
 }
 
 export function FinancesView({
@@ -48,6 +52,7 @@ export function FinancesView({
   onSignSponsorOffer,
   onRenewActiveSponsor,
   onScoutSponsorOffers,
+  onDismissSalaryMigration,
 }: FinancesViewProps) {
   const [confirmOffer, setConfirmOffer] = useState<SponsorOffer | null>(null);
   const [confirmRenewalOpen, setConfirmRenewalOpen] = useState(false);
@@ -97,14 +102,33 @@ export function FinancesView({
     return [...(career.ofertasPatrocinio ?? [])].sort((a, b) => b.valorAnualBRL - a.valorAnualBRL);
   }, [career.ofertasPatrocinio]);
 
-  // Fonte única de verdade (financeEngine): bilheteria líquida média, custos operacionais e saúde financeira
+  // Fonte única de verdade (financeEngine): bilheteria líquida média, receita média (TV+Patrocínio+Bilheteria), custos operacionais e saúde financeira
   const avgMatchday = useMemo(() => estimateAverageHomeMatchday(userClub), [userClub]);
   const monthlyOps = useMemo(() => computeClubMonthlyOperatingCosts(userClub), [userClub]);
+  const revenueEstimate = useMemo(
+    () => computeClubMonthlyRevenueEstimate(userClub, activeSponsor && !sponsorExpired ? activeSponsor : null),
+    [userClub, activeSponsor, sponsorExpired]
+  );
+  const payrollHealth = useMemo(
+    () =>
+      evaluatePayrollHealthImpact(userClub, userPlayers, 0, {
+        activeSponsor: activeSponsor && !sponsorExpired ? activeSponsor : null,
+        allPlayers: career.jogadores,
+      }),
+    [userClub, userPlayers, activeSponsor, sponsorExpired, career.jogadores]
+  );
   const financialHealth = useMemo(
     () => syncClubFinancialHealth(userClub.orcamentoAtual, career.financasEstado, currentDate),
     [userClub.orcamentoAtual, career.financasEstado, currentDate]
   );
+  const salaryMigration = career.financasEstado?.migracaoSalarial;
+  const showSalaryMigrationNotice = Boolean(
+    salaryMigration &&
+      !salaryMigration.dispensado &&
+      (salaryMigration.ajustadosUsuario.length > 0 || salaryMigration.totalAjustadosGlobal > 0)
+  );
   const totalFixedMonthlyOutflow = summary.folhaMensal + monthlyOps.totalMensal;
+  const projectedMonthlyBalance = revenueEstimate.receitaMensalTotal - totalFixedMonthlyOutflow;
 
   const confirmNetImpact = confirmOffer ? confirmOffer.luvasAssinaturaBRL - currentBreakFee : 0;
   const canAffordSwitch =
@@ -142,6 +166,79 @@ export function FinancesView({
               Risco de demissão: {financialHealth.riscoDemissaoFinanceira}%
             </span>
           </div>
+        </section>
+      )}
+
+      {/* Salary Scale Migration Notice (Legacy Save Adjustment) */}
+      {showSalaryMigrationNotice && salaryMigration && (
+        <section className="bg-sky-950/30 border border-sky-500/40 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <Sparkles className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-sky-100">
+                  Readequação Salarial Aplicada — Novos Tetos por Posição
+                </div>
+                <p className="text-xs text-sky-200/85 leading-relaxed">
+                  Contratos vigentes acima dos tetos oficiais (ATA R$ 2,0M · MEI R$ 1,5M · ZAG/LAT R$ 1,0M · GOL R$ 800 mil) foram readequados automaticamente sem perder histórico do save.
+                  {salaryMigration.totalAjustadosGlobal > 0 && (
+                    <>
+                      {' '}
+                      Total ajustado no campeonato: <strong>{salaryMigration.totalAjustadosGlobal} atleta(s)</strong>.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            {onDismissSalaryMigration && (
+              <button
+                type="button"
+                onClick={onDismissSalaryMigration}
+                aria-label="Dispensar aviso de readequação salarial"
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 shrink-0 cursor-pointer"
+              >
+                Entendi
+              </button>
+            )}
+          </div>
+
+          {salaryMigration.ajustadosUsuario.length > 0 && (
+            <div className="bg-[#0B0F17]/80 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-200">
+                  Atletas ajustados no {userClub.nome} ({salaryMigration.ajustadosUsuario.length})
+                </span>
+                <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                  Economia mensal: {formatCurrencyBRL(salaryMigration.economiaMensalUsuarioBRL, true)}/mês
+                </span>
+              </div>
+              <div className="divide-y divide-slate-800/70">
+                {salaryMigration.ajustadosUsuario.map((adj) => (
+                  <div
+                    key={adj.playerId}
+                    className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono font-bold ${getPositionTextColor(adj.posicao)}`}>
+                        {adj.posicao}
+                      </span>
+                      <span className="font-medium text-slate-100">{adj.playerNome}</span>
+                      <span className="font-mono text-[11px] text-slate-400">OVR {adj.overall}</span>
+                    </div>
+                    <div className="font-mono tabular-nums text-[11px] flex items-center gap-2">
+                      <span className="text-rose-300 line-through">
+                        {formatCurrencyBRL(adj.salarioAnterior, true)}
+                      </span>
+                      <span className="text-slate-500">→</span>
+                      <span className="text-emerald-400 font-bold">
+                        {formatCurrencyBRL(adj.salarioNovo, true)}/mês
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -200,6 +297,100 @@ export function FinancesView({
           </div>
           <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
             ~{formatNumberBR(avgMatchday.publico)} pag. · R$ {avgMatchday.precoMedioIngresso}
+          </div>
+        </div>
+      </section>
+
+      {/* Sustainable Monthly Revenue vs Payroll Health */}
+      <section className="bg-[#121824] border border-slate-800/90 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">
+              Sustentabilidade: Receita Mensal Média vs. Folha Salarial
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Orçamento salarial recomendado até 60% da receita; alerta da diretoria acima de 70%.
+            </p>
+          </div>
+          <div className="text-right font-mono tabular-nums">
+            <div
+              className={`text-sm font-bold ${
+                payrollHealth.excedeCritico85
+                  ? 'text-rose-400'
+                  : payrollHealth.excedeLimite70
+                    ? 'text-amber-300'
+                    : 'text-emerald-400'
+              }`}
+            >
+              Folha: {payrollHealth.percentualAtual}% da receita
+            </div>
+            <div
+              className={`text-[11px] ${
+                projectedMonthlyBalance >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              Saldo operacional est.: {projectedMonthlyBalance >= 0 ? '+' : ''}
+              {formatCurrencyBRL(projectedMonthlyBalance, true)}/mês
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs font-mono tabular-nums">
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3">
+            <div className="text-[11px] font-sans text-slate-400">Patrocínio/mês</div>
+            <div className="text-sky-400 font-bold mt-1">
+              {formatCurrencyBRL(revenueEstimate.patrocinioMensal, true)}
+            </div>
+          </div>
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3">
+            <div className="text-[11px] font-sans text-slate-400">Direitos de TV/mês</div>
+            <div className="text-emerald-400 font-bold mt-1">
+              {formatCurrencyBRL(revenueEstimate.cotaTvMensal, true)}
+            </div>
+          </div>
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3">
+            <div className="text-[11px] font-sans text-slate-400">Bilheteria média/mês</div>
+            <div className="text-slate-100 font-bold mt-1">
+              {formatCurrencyBRL(revenueEstimate.bilheteriaMensal, true)}
+            </div>
+          </div>
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3">
+            <div className="text-[11px] font-sans text-slate-400">Receita Mensal Total</div>
+            <div className="text-emerald-300 font-bold mt-1">
+              {formatCurrencyBRL(revenueEstimate.receitaMensalTotal, true)}
+            </div>
+          </div>
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3 col-span-2 lg:col-span-1">
+            <div className="text-[11px] font-sans text-slate-400">Orçamento Folha (60%)</div>
+            <div className="text-amber-300 font-bold mt-1">
+              {formatCurrencyBRL(revenueEstimate.orcamentoSalarialRecomendado, true)}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="relative h-2.5 bg-[#0B0F17] rounded-full overflow-hidden border border-slate-800">
+            <div
+              className={`h-full rounded-full transition-all ${
+                payrollHealth.excedeCritico85
+                  ? 'bg-rose-500'
+                  : payrollHealth.excedeLimite70
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-500'
+              }`}
+              style={{ width: `${Math.min(100, payrollHealth.percentualAtual)}%` }}
+            />
+            <div
+              className="absolute top-0 bottom-0 w-0.5 bg-amber-300/85"
+              style={{ left: '70%' }}
+              title="Limite de alerta: 70% da receita mensal"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 font-mono">
+            <span>Folha atual: {formatCurrencyBRL(summary.folhaMensal, true)}/mês</span>
+            <span className="text-amber-300/90">
+              Limite alerta (70%): {formatCurrencyBRL(revenueEstimate.limiteAlertaFolha70, true)}/mês
+            </span>
           </div>
         </div>
       </section>
@@ -554,7 +745,12 @@ export function FinancesView({
             <tbody className="divide-y divide-slate-800/60">
               {topEarners.map((p) => (
                 <tr key={p.id} className="hover:bg-slate-800/30">
-                  <td className="py-2.5 pl-5 pr-2 font-medium text-slate-100">{p.nome}</td>
+                  <td className="py-2.5 pl-5 pr-2 font-medium text-slate-100">
+                    <div>{p.nome}</div>
+                    <div className="text-[10px] font-mono text-slate-500">
+                      OVR {p.overall} · {p.idade}a · Teto {formatCurrencyBRL(getPositionSalaryCapBRL(p.posicao), true)}
+                    </div>
+                  </td>
                   <td className={`py-2.5 px-2 font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
                     {p.posicao}
                   </td>

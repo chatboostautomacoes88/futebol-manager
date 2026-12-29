@@ -23,6 +23,11 @@ import {
   getPositionFullName,
   getPositionTextColor,
 } from '../../engine/formatters';
+import { evaluatePayrollHealthImpact } from '../../engine/financeEngine';
+import {
+  getPositionSalaryCapBRL,
+  getPositionSalaryCapLabel,
+} from '../../engine/salaryEngine';
 import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
 
@@ -92,6 +97,33 @@ export function ContractRenewalModal({
   const activeLuvas = finalContract ? finalContract.luvasBRL : luvasBRL;
   const canAfford = userClub.orcamentoAtual >= activeLuvas;
   const isLocked = response?.status === 'RECUSADA_DEFINITIVA' || Boolean(finalContract);
+
+  const positionCapBRL = getPositionSalaryCapBRL(player.posicao);
+  const positionCapLabel = getPositionSalaryCapLabel(player.posicao);
+  const activeSalary = finalContract ? finalContract.salarioMensal : salaryOffer;
+  const effectiveSalaryForImpact = Math.min(positionCapBRL, Math.max(0, activeSalary));
+  const salaryExceedsPosCap = !finalContract && salaryOffer > positionCapBRL;
+
+  const payrollImpact = useMemo(
+    () =>
+      evaluatePayrollHealthImpact(
+        userClub,
+        userSquad,
+        effectiveSalaryForImpact - player.salarioMensal,
+        {
+          activeSponsor: career.patrocinioAtivo,
+          allPlayers: career.jogadores,
+        }
+      ),
+    [
+      userClub,
+      userSquad,
+      effectiveSalaryForImpact,
+      player.salarioMensal,
+      career.patrocinioAtivo,
+      career.jogadores,
+    ]
+  );
 
   const handleSendOffer = () => {
     if (isLocked) return;
@@ -310,15 +342,30 @@ export function ContractRenewalModal({
                 value={salaryOffer}
                 onChange={setSalaryOffer}
                 placeholder="Digite o salário em R$"
-                className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                className={`w-full bg-[#0B0F17] border rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none disabled:opacity-50 ${
+                  salaryExceedsPosCap
+                    ? 'border-amber-500/70 focus:border-amber-400'
+                    : 'border-slate-700 focus:border-emerald-500'
+                }`}
               />
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-400">{positionCapLabel}</span>
+                {salaryExceedsPosCap && (
+                  <span className="text-amber-300 font-medium">
+                    Teto: {formatCurrencyBRL(positionCapBRL, true)}
+                  </span>
+                )}
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { label: 'Atual', val: player.salarioMensal },
-                  { label: 'Esperado', val: expectation.salarioEsperado },
+                  { label: 'Atual', val: Math.min(positionCapBRL, player.salarioMensal) },
+                  { label: 'Esperado', val: Math.min(positionCapBRL, expectation.salarioEsperado) },
                   {
                     label: '+10%',
-                    val: Math.round((expectation.salarioEsperado * 1.1) / 5_000) * 5_000,
+                    val: Math.min(
+                      positionCapBRL,
+                      Math.round((expectation.salarioEsperado * 1.1) / 5_000) * 5_000
+                    ),
                   },
                 ].map((preset) => (
                   <button
@@ -465,6 +512,62 @@ export function ContractRenewalModal({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Impacto na Folha Salarial Mensal */}
+          <div
+            className={`rounded-lg border p-3.5 space-y-2.5 text-xs ${
+              payrollImpact.excedeCritico85
+                ? 'bg-rose-950/30 border-rose-500/45'
+                : payrollImpact.excedeLimite70
+                  ? 'bg-amber-950/25 border-amber-500/45'
+                  : 'bg-[#0B0F17] border-slate-800'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">
+                Impacto na Folha Salarial do Clube
+              </span>
+              <span
+                className={`font-mono font-bold tabular-nums ${
+                  payrollImpact.excedeCritico85
+                    ? 'text-rose-300'
+                    : payrollImpact.excedeLimite70
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }`}
+              >
+                {payrollImpact.percentualAtual}% → {payrollImpact.percentualProjetado}% da receita média
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-300">
+              <span>
+                Nova folha: <strong>{formatCurrencyBRL(payrollImpact.folhaProjetadaMensal, true)}/mês</strong>{' '}
+                <span
+                  className={
+                    payrollImpact.deltaMensalTotal > 0
+                      ? 'text-amber-300'
+                      : payrollImpact.deltaMensalTotal < 0
+                        ? 'text-emerald-400'
+                        : 'text-slate-400'
+                  }
+                >
+                  ({payrollImpact.deltaMensalTotal >= 0 ? '+' : ''}
+                  {formatCurrencyBRL(payrollImpact.deltaMensalTotal, true)})
+                </span>
+              </span>
+              <span className="text-slate-400">
+                Receita média: {formatCurrencyBRL(payrollImpact.receitaMensalMedia, true)}/mês
+              </span>
+            </div>
+            {payrollImpact.excedeLimite70 && (
+              <div className="flex items-start gap-2 rounded-md bg-amber-950/50 border border-amber-500/35 px-2.5 py-2 text-[11px] text-amber-200">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Atenção: esta renovação leva a folha salarial acima de <strong>70%</strong> da receita mensal média ({payrollImpact.percentualProjetado}%). Avalie reduzir o salário ou negociar o atleta.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Response Feedback */}

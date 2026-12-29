@@ -15,6 +15,7 @@ import {
   TransferObligation,
 } from './types';
 import { createNewCareer } from './engine/scheduleGenerator';
+import { ensureCareerSupercups, migrateUnstartedLeagueSchedules } from './engine/fixtureGenerator';
 import {
   MAX_BENCH_SIZE,
   autoReplaceUnavailableStarters,
@@ -54,6 +55,7 @@ import {
   normalizeLegacyCareerFinances,
   syncClubFinancialHealth,
 } from './engine/financeEngine';
+import { clampSalaryToPositionCap } from './engine/salaryEngine';
 import { formatCurrencyBRL, formatDateBR, sanitizeImageUrl } from './engine/formatters';
 import { parseCareerJson } from './engine/storage';
 import { upsertNewsItems } from './engine/newsFeed';
@@ -291,7 +293,11 @@ export default function App() {
     void cloud.loadCareerFromCloud(urlCareerId).then((res) => {
       if (res.ok && res.career) {
         const migrated = ensureCareerBoardState(
-          ensureCareerDevelopmentState(normalizeLegacyCareerFinances(res.career))
+          ensureCareerDevelopmentState(
+            migrateUnstartedLeagueSchedules(
+              ensureCareerSupercups(normalizeLegacyCareerFinances(res.career))
+            )
+          )
         );
         const overlaid = applyGlobalPackMetadataToCareer(migrated, customDb);
         skipNextAutoSaveRef.current = true;
@@ -542,7 +548,11 @@ export default function App() {
         return;
       }
       const migratedCareer = ensureCareerBoardState(
-        ensureCareerDevelopmentState(normalizeLegacyCareerFinances(res.career))
+        ensureCareerDevelopmentState(
+          migrateUnstartedLeagueSchedules(
+            ensureCareerSupercups(normalizeLegacyCareerFinances(res.career))
+          )
+        )
       );
       const overlaid = applyGlobalPackMetadataToCareer(migratedCareer, customDb);
       skipNextAutoSaveRef.current = true;
@@ -970,11 +980,12 @@ export default function App() {
     }
 
     const newContractEndYear = career.temporada.ano + payload.contract.anosContrato;
+    const cappedSalary = clampSalaryToPositionCap(payload.contract.salarioMensal, player.posicao);
     const updatedPlayers = career.jogadores.map((p) =>
       p.id === player.id
         ? {
             ...p,
-            salarioMensal: payload.contract.salarioMensal,
+            salarioMensal: cappedSalary,
             contratoAteAno: newContractEndYear,
             clausulaRescisaoBRL:
               payload.contract.clausulaRescisaoBRL ??
@@ -1028,7 +1039,7 @@ export default function App() {
       data: career.temporada.dataAtual,
       titulo: `OFICIAL: ${player.nome} renova contrato com o ${userClub.nome} até ${newContractEndYear}`,
       resumo: `Novo vínculo com salário de ${formatCurrencyBRL(
-        payload.contract.salarioMensal,
+        cappedSalary,
         true
       )}/mês (${SQUAD_ROLE_LABELS[payload.contract.papelElenco]})${
         luvas > 0 ? ` e ${formatCurrencyBRL(luvas, true)} de luvas` : ''
@@ -1626,6 +1637,10 @@ export default function App() {
     let newShirt = player.numeroCamisa;
     while (usedShirts.has(newShirt)) newShirt++;
 
+    const cappedSalary = clampSalaryToPositionCap(
+      payload.playerContract.salarioMensal,
+      player.posicao
+    );
     const updatedPlayers = career.jogadores.map((p) =>
       p.id === player.id
         ? {
@@ -1634,7 +1649,7 @@ export default function App() {
             numeroCamisa: newShirt,
             listadoTransferencia: false,
             emprestimo: null,
-            salarioMensal: payload.playerContract.salarioMensal,
+            salarioMensal: cappedSalary,
             contratoAteAno: career.temporada.ano + payload.playerContract.anosContrato,
             clausulaRescisaoBRL:
               payload.playerContract.clausulaRescisaoBRL ??
@@ -2846,6 +2861,20 @@ export default function App() {
               onSignSponsorOffer={handleSignSponsorOffer}
               onRenewActiveSponsor={handleRenewActiveSponsor}
               onScoutSponsorOffers={handleScoutSponsorOffers}
+              onDismissSalaryMigration={() => {
+                if (!career.financasEstado?.migracaoSalarial) return;
+                setCareer({
+                  ...career,
+                  atualizadoEm: new Date().toISOString(),
+                  financasEstado: {
+                    ...career.financasEstado,
+                    migracaoSalarial: {
+                      ...career.financasEstado.migracaoSalarial,
+                      dispensado: true,
+                    },
+                  },
+                });
+              }}
             />
           )}
 

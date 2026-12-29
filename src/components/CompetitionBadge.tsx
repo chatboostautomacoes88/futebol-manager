@@ -53,6 +53,12 @@ export function getCompetitionVisual(comp?: CompetitionBadgeTarget | null): {
   if (comp.categoria === 'MUNDIAL') {
     return { sigla, accent: '#F472B6', bgTint: 'rgba(244,114,182,0.15)', shape: 'globe' };
   }
+  if (comp.categoria === 'SUPERCOPA_BRASIL' || comp.id.startsWith('supercopa-brasil')) {
+    return { sigla, accent: '#FACC15', bgTint: 'rgba(250,204,21,0.15)', shape: 'cup' };
+  }
+  if (comp.categoria === 'RECOPA_SULAMERICANA' || comp.id.startsWith('recopa-sulamericana')) {
+    return { sigla, accent: '#2DD4BF', bgTint: 'rgba(45,212,191,0.15)', shape: 'cup' };
+  }
   if (comp.categoria === 'COPA_BRASIL' || comp.id.startsWith('copa-brasil')) {
     return { sigla, accent: '#22C55E', bgTint: 'rgba(34,197,94,0.14)', shape: 'cup' };
   }

@@ -16,13 +16,12 @@ import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames';
 import { formatCurrencyBRL } from './formatters';
 import { buildSeasonState, SeasonQualificationContext } from './fixtureGenerator';
 import { buildAllClubsMap, resolveClubWithSquad } from './clubResolver';
-import { advanceAllTournaments } from './tournamentEngine';
+import { advanceAllTournaments, resolveKnockoutTieWinner } from './tournamentEngine';
 import {
   FREE_AGENT_CLUB_ID,
   MAX_BENCH_SIZE,
   autoReplaceUnavailableStarters,
   calculateMarketValue,
-  calculateMonthlySalary,
   calculateOverall,
   selectBestBench,
   selectBestStartingXI,
@@ -43,6 +42,11 @@ import {
   processMonthlyFinancesTick,
   syncClubFinancialHealth,
 } from './financeEngine';
+import {
+  calculateBaseMonthlySalary,
+  clampSalaryToPositionCap,
+  estimateClubMonthlyRevenue,
+} from './salaryEngine';
 import {
   applyMatchToPlayerStats,
   buildEffectiveCompetitionStatsIndex,
@@ -706,8 +710,10 @@ export interface SeasonSummaryData {
   campeaoSerieA: { club: Club; row: StandingRow };
   campeaoSerieB: { club: Club; row: StandingRow };
   campeaoCopaBrasil: Club | null;
+  campeaoSupercopaBrasil: Club | null;
   campeaoLibertadores: Club | null;
   campeaoSulAmericana: Club | null;
+  campeaoRecopaSulAmericana: Club | null;
   campeaoMundial: Club | null;
   estadualUsuario: { compNome: string; campeao: Club | null } | null;
   artilheiroSerieA: TopScorerSummary | null;
@@ -816,8 +822,10 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
 
   const allClubsMap = buildAllClubsMap(career.clubes);
   const compCopaBr = career.temporada.competicoes.find((c) => c.categoria === 'COPA_BRASIL');
+  const compSupercopa = career.temporada.competicoes.find((c) => c.categoria === 'SUPERCOPA_BRASIL');
   const compLib = career.temporada.competicoes.find((c) => c.categoria === 'LIBERTADORES');
   const compSul = career.temporada.competicoes.find((c) => c.categoria === 'SUL_AMERICANA');
+  const compRecopa = career.temporada.competicoes.find((c) => c.categoria === 'RECOPA_SULAMERICANA');
   const compMundial = career.temporada.competicoes.find((c) => c.categoria === 'MUNDIAL');
   const compEstUsuario = career.temporada.competicoes.find(
     (c) => c.categoria === 'ESTADUAL' && c.clubIds.includes(userClub.id)
@@ -828,8 +836,14 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
     campeaoSerieA: { club: clubMap.get(champARow.clubId)!, row: champARow },
     campeaoSerieB: { club: clubMap.get(champBRow.clubId)!, row: champBRow },
     campeaoCopaBrasil: compCopaBr?.campeaoClubId ? allClubsMap.get(compCopaBr.campeaoClubId) ?? null : null,
+    campeaoSupercopaBrasil: compSupercopa?.campeaoClubId
+      ? allClubsMap.get(compSupercopa.campeaoClubId) ?? null
+      : null,
     campeaoLibertadores: compLib?.campeaoClubId ? allClubsMap.get(compLib.campeaoClubId) ?? null : null,
     campeaoSulAmericana: compSul?.campeaoClubId ? allClubsMap.get(compSul.campeaoClubId) ?? null : null,
+    campeaoRecopaSulAmericana: compRecopa?.campeaoClubId
+      ? allClubsMap.get(compRecopa.campeaoClubId) ?? null
+      : null,
     campeaoMundial: compMundial?.campeaoClubId ? allClubsMap.get(compMundial.campeaoClubId) ?? null : null,
     estadualUsuario: compEstUsuario
       ? {
@@ -899,8 +913,13 @@ function createYouthAcademyPlayer(
     atributos: attr,
     overall,
     potencial,
-    valorMercado: calculateMarketValue(overall, idade, potencial),
-    salarioMensal: calculateMonthlySalary(overall, idade, club.reputacao),
+    valorMercado: calculateMarketValue(overall, idade, potencial, posicao),
+    salarioMensal: calculateBaseMonthlySalary(posicao, overall, idade, club.reputacao, {
+      potencial,
+      divisao: club.divisao,
+      clubMonthlyRevenueBRL: estimateClubMonthlyRevenue(club).receitaMensalTotal,
+      isYouthContract: true,
+    }),
     contratoAteAno: seasonYear + 4,
     listadoTransferencia: false,
     lesionadoRodadas: 0,
@@ -957,6 +976,21 @@ export function executeSeasonRollover(
   const relegatedIds = new Set(summary.rebaixadosSerieA.map((r) => r.club.id));
   const promotedIds = new Set(summary.promovidosSerieB.map((p) => p.club.id));
 
+  // Mapa de posição final para premiação da CBF para todos os clubes (usuário + IA)
+  const finalPosByClubId = new Map<string, { divisao: Division; posicao: number }>();
+  const compAEnd = settledCareer.temporada.competicoes.find((c) => c.tipo === 'LEAGUE' && c.divisao === 'A');
+  const compBEnd = settledCareer.temporada.competicoes.find((c) => c.tipo === 'LEAGUE' && c.divisao === 'B');
+  if (compAEnd) {
+    for (const row of settledCareer.temporada.classificacoes[compAEnd.id] ?? []) {
+      finalPosByClubId.set(row.clubId, { divisao: 'A', posicao: row.posicao });
+    }
+  }
+  if (compBEnd) {
+    for (const row of settledCareer.temporada.classificacoes[compBEnd.id] ?? []) {
+      finalPosByClubId.set(row.clubId, { divisao: 'B', posicao: row.posicao });
+    }
+  }
+
   // 1. Atualiza divisões, expectativas, reputação leve e premiação
   const clubsWithNewDivisions: Club[] = settledCareer.clubes.map((c) => {
     let nextDiv = c.divisao;
@@ -977,7 +1011,13 @@ export function executeSeasonRollover(
       nextRep = clamp(c.reputacao + 2, 55, 98);
     }
 
-    const prizeBonus = c.id === career.clubIdUsuario ? summary.prizeMoney : 0;
+    const endStanding = finalPosByClubId.get(c.id);
+    const prizeBonus =
+      c.id === career.clubIdUsuario
+        ? summary.prizeMoney
+        : endStanding
+          ? calculateBrasileiraoSeasonPrize(endStanding.divisao, endStanding.posicao)
+          : 0;
     const boardBonus =
       c.id === career.clubIdUsuario ? (summary.boardEvaluation?.bonusOrcamentoBRL ?? 0) : 0;
     if (c.id === career.clubIdUsuario && summary.boardEvaluation?.deltaReputacaoClube) {
@@ -991,8 +1031,10 @@ export function executeSeasonRollover(
       activeSponsor.bonusTituloBRL > 0 &&
       (summary.userStanding.posicao === 1 ||
         summary.campeaoCopaBrasil?.id === c.id ||
+        summary.campeaoSupercopaBrasil?.id === c.id ||
         summary.campeaoLibertadores?.id === c.id ||
         summary.campeaoSulAmericana?.id === c.id ||
+        summary.campeaoRecopaSulAmericana?.id === c.id ||
         (summary.userDivision === 'B' && summary.userStanding.posicao <= 4));
     const sponsorBonus = wonSponsorBonus ? activeSponsor.bonusTituloBRL : 0;
 
@@ -1198,6 +1240,22 @@ export function executeSeasonRollover(
       }
     }
 
+    const targetClubObj = clubMap.get(nextClubId);
+    const targetRevenueBRL = targetClubObj
+      ? estimateClubMonthlyRevenue(targetClubObj).receitaMensalTotal
+      : undefined;
+    const keepUserContractSalary =
+      nextClubId === career.clubIdUsuario && player.contratoAteAno > previousYear;
+    const nextSalary = keepUserContractSalary
+      ? clampSalaryToPositionCap(player.salarioMensal, player.posicao)
+      : calculateBaseMonthlySalary(player.posicao, nextOverall, newAge, targetClubObj?.reputacao ?? clubRep, {
+          potencial: nextPotential,
+          divisao: targetClubObj?.divisao ?? club?.divisao,
+          clubMonthlyRevenueBRL: targetRevenueBRL,
+          isYouthContract: player.ehBaseOuCoringa && newAge <= 19,
+          isRenewal: true,
+        });
+
     survivingPlayers.push({
       ...player,
       clubId: nextClubId,
@@ -1208,8 +1266,8 @@ export function executeSeasonRollover(
       potencialOculto: dev.nextHiddenPotential,
       progressoAtributos: { ataque: 0, defesa: 0, passe: 0, fisico: 0, goleiro: 0 },
       evolucaoTemporada: 0,
-      valorMercado: calculateMarketValue(nextOverall, newAge, nextPotential),
-      salarioMensal: calculateMonthlySalary(nextOverall, newAge, clubRep),
+      valorMercado: calculateMarketValue(nextOverall, newAge, nextPotential, player.posicao),
+      salarioMensal: nextSalary,
       contratoAteAno: nextContratoAteAno,
       clausulaRescisaoBRL: nextReleaseClause,
       listadoTransferencia: nextListed,
@@ -1315,13 +1373,26 @@ export function executeSeasonRollover(
     };
   });
 
-  // 5. Gera o novo calendário completo do ano seguinte (com vagas CONMEBOL baseadas no desempenho da temporada encerrada!)
+  // 5. Gera o novo calendário completo do ano seguinte (com vagas CONMEBOL, Supercopa e Recopa baseadas na temporada encerrada!)
   const prevCompA = career.temporada.competicoes.find((c) => c.tipo === 'LEAGUE' && c.divisao === 'A');
   const prevStandingsA = prevCompA ? career.temporada.classificacoes[prevCompA.id] ?? [] : [];
+  const prevCopaBrasil = career.temporada.competicoes.find((c) => c.categoria === 'COPA_BRASIL');
+  const prevCopaFinalFixtures = prevCopaBrasil
+    ? career.temporada.partidas.filter(
+        (f) => f.competitionId === prevCopaBrasil.id && f.fase === 'Final'
+      )
+    : [];
+  const prevCopaFinalRes =
+    prevCopaFinalFixtures.length > 0
+      ? resolveKnockoutTieWinner(prevCopaFinalFixtures, buildAllClubsMap(career.clubes))
+      : null;
+
   const qualificationContext: SeasonQualificationContext = {
     previousSerieAOrder: prevStandingsA.map((r) => r.clubId),
     previousCopaBrasilWinnerId: summary.campeaoCopaBrasil?.id,
+    previousCopaBrasilRunnerUpId: prevCopaFinalRes?.loserId,
     previousLibertadoresWinnerId: summary.campeaoLibertadores?.id,
+    previousSulAmericanaWinnerId: summary.campeaoSulAmericana?.id,
   };
 
   const rawNextSeasonState = buildSeasonState(finalClubs, nextYear, qualificationContext);
@@ -1348,10 +1419,14 @@ export function executeSeasonRollover(
     campeaoSerieBNome: summary.campeaoSerieB.club.nome,
     campeaoCopaBrasilId: summary.campeaoCopaBrasil?.id,
     campeaoCopaBrasilNome: summary.campeaoCopaBrasil?.nome,
+    campeaoSupercopaBrasilId: summary.campeaoSupercopaBrasil?.id,
+    campeaoSupercopaBrasilNome: summary.campeaoSupercopaBrasil?.nome,
     campeaoLibertadoresId: summary.campeaoLibertadores?.id,
     campeaoLibertadoresNome: summary.campeaoLibertadores?.nome,
     campeaoSulAmericanaId: summary.campeaoSulAmericana?.id,
     campeaoSulAmericanaNome: summary.campeaoSulAmericana?.nome,
+    campeaoRecopaSulAmericanaId: summary.campeaoRecopaSulAmericana?.id,
+    campeaoRecopaSulAmericanaNome: summary.campeaoRecopaSulAmericana?.nome,
     campeaoMundialId: summary.campeaoMundial?.id,
     campeaoMundialNome: summary.campeaoMundial?.nome,
     artilheiroSerieANome: summary.artilheiroSerieA?.playerNome ?? '—',
@@ -1374,8 +1449,10 @@ export function executeSeasonRollover(
     activeSponsor.bonusTituloBRL > 0 &&
     (summary.userStanding.posicao === 1 ||
       summary.campeaoCopaBrasil?.id === career.clubIdUsuario ||
+      summary.campeaoSupercopaBrasil?.id === career.clubIdUsuario ||
       summary.campeaoLibertadores?.id === career.clubIdUsuario ||
       summary.campeaoSulAmericana?.id === career.clubIdUsuario ||
+      summary.campeaoRecopaSulAmericana?.id === career.clubIdUsuario ||
       (summary.userDivision === 'B' && summary.userStanding.posicao <= 4))
       ? activeSponsor.bonusTituloBRL
       : 0;

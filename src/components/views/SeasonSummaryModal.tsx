@@ -303,15 +303,17 @@ export function SeasonSummaryModal({
 
           {/* Copas Nacionais, Estaduais, Continentais e Mundial */}
           {(summary.campeaoCopaBrasil ||
+            summary.campeaoSupercopaBrasil ||
             summary.campeaoLibertadores ||
             summary.campeaoSulAmericana ||
+            summary.campeaoRecopaSulAmericana ||
             summary.campeaoMundial ||
             summary.estadualUsuario?.campeao) && (
             <section className="bg-[#0E131E] border border-slate-800 rounded-xl p-4">
               <div className="text-xs font-semibold text-slate-300 mb-3">
                 Campeões das Copas, Estaduais &amp; Torneios Internacionais ({summary.ano})
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
                   {
                     label: summary.estadualUsuario?.compNome ?? 'Estadual',
@@ -319,9 +321,19 @@ export function SeasonSummaryModal({
                     accent: 'text-sky-400',
                   },
                   {
+                    label: 'Supercopa do Brasil',
+                    club: summary.campeaoSupercopaBrasil,
+                    accent: 'text-yellow-300',
+                  },
+                  {
                     label: 'Copa do Brasil',
                     club: summary.campeaoCopaBrasil,
                     accent: 'text-emerald-400',
+                  },
+                  {
+                    label: 'Recopa Sul-Americana',
+                    club: summary.campeaoRecopaSulAmericana,
+                    accent: 'text-teal-300',
                   },
                   {
                     label: 'Libertadores',

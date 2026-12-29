@@ -46,6 +46,11 @@ import {
   getOverallTextColor,
   getPositionTextColor,
 } from '../../engine/formatters';
+import { evaluatePayrollHealthImpact } from '../../engine/financeEngine';
+import {
+  getPositionSalaryCapBRL,
+  getPositionSalaryCapLabel,
+} from '../../engine/salaryEngine';
 import { ClubBadge } from '../ClubBadge';
 import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
@@ -177,6 +182,32 @@ export function TransferNegotiationModal({
   };
   const immediateTotalCost = getUpfrontTransferCost(clubAgreement, activeContractForCost);
   const canAffordFinal = userClub.orcamentoAtual >= immediateTotalCost;
+
+  const positionCapBRL = getPositionSalaryCapBRL(player.posicao);
+  const positionCapLabel = getPositionSalaryCapLabel(player.posicao);
+  const activeSalaryForImpact = Math.min(positionCapBRL, Math.max(0, activeContractForCost.salarioMensal));
+  const salaryExceedsPosCap = !finalContract && salaryOffer > positionCapBRL;
+
+  const payrollImpact = useMemo(
+    () =>
+      evaluatePayrollHealthImpact(userClub, buyerSquad, activeSalaryForImpact, {
+        activeSponsor: career.patrocinioAtivo,
+        allPlayers: career.jogadores,
+      }),
+    [userClub, buyerSquad, activeSalaryForImpact, career.patrocinioAtivo, career.jogadores]
+  );
+
+  const loanMonthlyWageShare = Math.round(
+    (player.salarioMensal * (loanAgreement?.salarioPercentualUsuario ?? loanWagePct)) / 100
+  );
+  const loanPayrollImpact = useMemo(
+    () =>
+      evaluatePayrollHealthImpact(userClub, buyerSquad, loanMonthlyWageShare, {
+        activeSponsor: career.patrocinioAtivo,
+        allPlayers: career.jogadores,
+      }),
+    [userClub, buyerSquad, loanMonthlyWageShare, career.patrocinioAtivo, career.jogadores]
+  );
 
   const handlePayReleaseClause = () => {
     if (!sellerClub || !canAffordReleaseClause) return;
@@ -679,6 +710,43 @@ export function TransferNegotiationModal({
                       </div>
                     </div>
                   )}
+
+                  {/* Impacto na Folha Salarial (Empréstimo) */}
+                  <div
+                    className={`rounded-xl border p-3.5 space-y-2 text-xs ${
+                      loanPayrollImpact.excedeCritico85
+                        ? 'bg-rose-950/30 border-rose-500/45'
+                        : loanPayrollImpact.excedeLimite70
+                          ? 'bg-amber-950/25 border-amber-500/45'
+                          : 'bg-[#0B0F17] border-slate-800'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-200">
+                        Impacto na Folha Salarial (Sua Parte: +{formatCurrencyBRL(loanMonthlyWageShare, true)}/mês)
+                      </span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          loanPayrollImpact.excedeCritico85
+                            ? 'text-rose-300'
+                            : loanPayrollImpact.excedeLimite70
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        {loanPayrollImpact.percentualAtual}% → {loanPayrollImpact.percentualProjetado}% da receita média
+                      </span>
+                    </div>
+                    {loanPayrollImpact.excedeLimite70 && (
+                      <div className="flex items-start gap-2 text-[11px] text-amber-200">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span>
+                          Atenção: com este empréstimo, a folha salarial ({formatCurrencyBRL(loanPayrollImpact.folhaProjetadaMensal, true)}/mês) ultrapassa{' '}
+                          <strong>70%</strong> da receita mensal média do clube ({formatCurrencyBRL(loanPayrollImpact.receitaMensalMedia, true)}/mês).
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1116,9 +1184,9 @@ export function TransferNegotiationModal({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Salário Mensal */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
+                    <div className="flex items-center justify-between text-xs gap-2">
                       <label className="text-slate-300 font-medium">Salário Mensal (R$)</label>
-                      <span className="font-mono font-bold text-emerald-400">
+                      <span className="font-mono font-bold text-emerald-400 tabular-nums">
                         {formatCurrencyBRL(salaryOffer)}/mês
                       </span>
                     </div>
@@ -1127,8 +1195,20 @@ export function TransferNegotiationModal({
                       onChange={setSalaryOffer}
                       placeholder="Digite o salário em R$"
                       ariaLabel="Salário mensal em reais"
-                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
+                      className={`w-full bg-[#0B0F17] border rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none ${
+                        salaryExceedsPosCap
+                          ? 'border-amber-500/70 focus:border-amber-400'
+                          : 'border-slate-700 focus:border-emerald-500'
+                      }`}
                     />
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-400">{positionCapLabel}</span>
+                      {salaryExceedsPosCap && (
+                        <span className="text-amber-300 font-medium">
+                          Acima do teto ({formatCurrencyBRL(positionCapBRL, true)})
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1.5">
                       {[0.9, 1.0, 1.15, 1.3].map((m) => (
                         <button
@@ -1136,7 +1216,10 @@ export function TransferNegotiationModal({
                           type="button"
                           onClick={() =>
                             setSalaryOffer(
-                              Math.max(15_000, Math.round((playerExpectation.salarioEsperado * m) / 5_000) * 5_000)
+                              Math.min(
+                                positionCapBRL,
+                                Math.max(15_000, Math.round((playerExpectation.salarioEsperado * m) / 5_000) * 5_000)
+                              )
                             )
                           }
                           className="flex-1 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-300 cursor-pointer"
@@ -1258,6 +1341,121 @@ export function TransferNegotiationModal({
                   </div>
                 </div>
               )}
+
+              {/* Impacto na Folha Salarial Mensal */}
+              <div
+                className={`rounded-xl border p-4 space-y-3 text-xs ${
+                  payrollImpact.excedeCritico85
+                    ? 'bg-rose-950/30 border-rose-500/50'
+                    : payrollImpact.excedeLimite70
+                      ? 'bg-amber-950/25 border-amber-500/50'
+                      : 'bg-[#0B0F17] border-slate-800'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200">
+                    Impacto na Folha Salarial Mensal
+                  </span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      payrollImpact.excedeCritico85
+                        ? 'text-rose-300'
+                        : payrollImpact.excedeLimite70
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
+                    }`}
+                  >
+                    {payrollImpact.percentualAtual}% → {payrollImpact.percentualProjetado}% da receita média
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono tabular-nums">
+                  <div className="bg-[#121824] border border-slate-800/80 rounded-lg px-3 py-2">
+                    <div className="text-[10px] font-sans text-slate-400">Folha Atual</div>
+                    <div className="text-slate-200 font-semibold mt-0.5">
+                      {formatCurrencyBRL(payrollImpact.folhaAtualMensal, true)}/mês
+                    </div>
+                  </div>
+                  <div className="bg-[#121824] border border-slate-800/80 rounded-lg px-3 py-2">
+                    <div className="text-[10px] font-sans text-slate-400">Nova Folha Projetada</div>
+                    <div
+                      className={`font-bold mt-0.5 ${
+                        payrollImpact.excedeCritico85
+                          ? 'text-rose-300'
+                          : payrollImpact.excedeLimite70
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                      }`}
+                    >
+                      {formatCurrencyBRL(payrollImpact.folhaProjetadaMensal, true)}/mês
+                      <span className="text-[10px] font-normal text-slate-400 ml-1">
+                        (+{formatCurrencyBRL(payrollImpact.deltaMensalTotal, true)})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="bg-[#121824] border border-slate-800/80 rounded-lg px-3 py-2">
+                    <div className="text-[10px] font-sans text-slate-400">Receita Média / Limite 70%</div>
+                    <div className="text-slate-200 font-semibold mt-0.5">
+                      {formatCurrencyBRL(payrollImpact.receitaMensalMedia, true)}
+                      <span className="text-[10px] font-normal text-slate-400 ml-1">
+                        (70%: {formatCurrencyBRL(payrollImpact.limiteAlerta70, true)})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Barra visual com marcação do limite de 70% */}
+                <div className="space-y-1">
+                  <div className="relative h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        payrollImpact.excedeCritico85
+                          ? 'bg-rose-500'
+                          : payrollImpact.excedeLimite70
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, payrollImpact.percentualProjetado)}%` }}
+                    />
+                    <div
+                      className="absolute top-0 bottom-0 w-0.5 bg-amber-300/85"
+                      style={{ left: '70%' }}
+                      title="Limite saudável de 70% da receita"
+                    />
+                  </div>
+                  <div className="flex justify-between text-[10px] text-slate-500 font-mono">
+                    <span>0%</span>
+                    <span>Saudável ≤ 60%</span>
+                    <span className="text-amber-400/90">Alerta 70%</span>
+                    <span>100%</span>
+                  </div>
+                </div>
+
+                {payrollImpact.excedeLimite70 && (
+                  <div
+                    className={`flex items-start gap-2 rounded-lg px-3 py-2 text-[11px] leading-relaxed ${
+                      payrollImpact.excedeCritico85
+                        ? 'bg-rose-950/60 border border-rose-500/40 text-rose-200'
+                        : 'bg-amber-950/50 border border-amber-500/40 text-amber-200'
+                    }`}
+                  >
+                    <AlertTriangle
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        payrollImpact.excedeCritico85 ? 'text-rose-400' : 'text-amber-400'
+                      }`}
+                    />
+                    <span>
+                      <strong>
+                        {payrollImpact.excedeCritico85
+                          ? 'Alerta Crítico de Folha Salarial:'
+                          : 'Alerta de Sustentabilidade Financeira:'}
+                      </strong>{' '}
+                      com este salário, a folha mensal passará para{' '}
+                      <strong className="font-mono">{payrollImpact.percentualProjetado}%</strong> da receita mensal média (acima do limite saudável de <strong>70%</strong>). Considere reduzir o salário, negociar bônus menores ou vender atletas antes de assinar.
+                    </span>
+                  </div>
+                )}
+              </div>
 
               {/* Resumo de Impacto no Caixa */}
               <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">

@@ -359,8 +359,10 @@ export type CompetitionCategory =
   | 'BRASILEIRAO'
   | 'ESTADUAL'
   | 'COPA_BRASIL'
+  | 'SUPERCOPA_BRASIL'
   | 'LIBERTADORES'
   | 'SUL_AMERICANA'
+  | 'RECOPA_SULAMERICANA'
   | 'MUNDIAL';
 
 export interface Competition {
@@ -488,6 +490,7 @@ export type FinancialTransactionCategory =
   | 'TRANSFERENCIA'
   | 'SALARIOS'
   | 'PATROCINIO'
+  | 'COTA_TV'
   | 'PREMIACAO'
   | 'OPERACIONAL'
   | 'MANUTENCAO';
@@ -502,6 +505,25 @@ export interface FinancialTransaction {
 
 export type FinancialCrisisLevel = 'SAUDAVEL' | 'ALERTA' | 'CRITICO' | 'RISCO_DEMISSAO';
 
+export interface SalaryCapAdjustmentEntry {
+  playerId: string;
+  playerNome: string;
+  posicao: PlayerPosition;
+  overall: number;
+  clubId: string;
+  salarioAnterior: number;
+  salarioNovo: number;
+  tetoPosicao: number;
+}
+
+export interface SalaryScaleMigrationReport {
+  aplicadoEm: string;
+  totalAjustadosGlobal: number;
+  economiaMensalUsuarioBRL: number;
+  ajustadosUsuario: SalaryCapAdjustmentEntry[];
+  dispensado?: boolean;
+}
+
 export interface ClubFinancialState {
   /** Último mês (YYYY-MM) cujo fechamento mensal (folha + custos operacionais) já foi debitado */
   ultimoMesFechado?: string;
@@ -515,6 +537,8 @@ export interface ClubFinancialState {
   riscoDemissaoFinanceira: number;
   /** Data ISO do último comunicado oficial da diretoria sobre crise financeira */
   ultimoAlertaDiretoriaEm?: string;
+  /** Relatório de migração de contratos acima do teto por posição ao abrir saves antigos */
+  migracaoSalarial?: SalaryScaleMigrationReport;
 }
 
 export type BoardObjectiveCategory = 'LIGA' | 'COPAS' | 'FINANCEIRO' | 'BASE';
@@ -672,6 +696,11 @@ export interface SeasonState {
   competicoes: Competition[];
   partidas: Fixture[];
   classificacoes: Record<string, StandingRow[]>; // competitionId -> StandingRow[]
+  /** Registra se ligas ainda não iniciadas (0 rodadas jogadas) de um save antigo foram regeneradas com o gerador Berger equilibrado */
+  tabelaEquilibradaRegenerada?: {
+    ano: number;
+    competicoes: string[];
+  };
 }
 
 export interface SeasonHistoryEntry {
@@ -682,10 +711,14 @@ export interface SeasonHistoryEntry {
   campeaoSerieBNome: string;
   campeaoCopaBrasilId?: string;
   campeaoCopaBrasilNome?: string;
+  campeaoSupercopaBrasilId?: string;
+  campeaoSupercopaBrasilNome?: string;
   campeaoLibertadoresId?: string;
   campeaoLibertadoresNome?: string;
   campeaoSulAmericanaId?: string;
   campeaoSulAmericanaNome?: string;
+  campeaoRecopaSulAmericanaId?: string;
+  campeaoRecopaSulAmericanaNome?: string;
   campeaoMundialId?: string;
   campeaoMundialNome?: string;
   artilheiroSerieANome: string;

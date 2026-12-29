@@ -10,7 +10,7 @@ import {
   TransferObligation,
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
-import { processMonthlyFinancesTick } from './financeEngine';
+import { computeClubMonthlyPayroll, processMonthlyFinancesTick } from './financeEngine';
 import { processSponsorshipTick } from './sponsorshipEngine';
 import {
   FREE_AGENT_CLUB_ID,
@@ -20,6 +20,10 @@ import {
 } from './squadGenerator';
 import { upsertNewsItems } from './newsFeed';
 import { getPlayerReleaseClauseBRL } from './transferNegotiation';
+import {
+  calculateBaseMonthlySalary,
+  estimateClubMonthlyRevenue,
+} from './salaryEngine';
 
 export interface TransferWindowStatus {
   isMarketOpen: boolean;
@@ -581,6 +585,19 @@ export function processAiClubTransfersTick(
 
     const neededPos = findWeakestPosition(buyer);
     const buyerSquad = getSquad(buyer.id);
+    const buyerRevenue = estimateClubMonthlyRevenue(buyer);
+    const buyerPayroll = computeClubMonthlyPayroll(buyer, buyerSquad, workingPlayers).folhaTotalMensal;
+    const maxAiPayroll = buyerRevenue.receitaMensalTotal * 0.68;
+    const computeAiSignedSalary = (p: Player) =>
+      calculateBaseMonthlySalary(p.posicao, p.overall, p.idade, buyer.reputacao, {
+        potencial: p.potencial,
+        divisao: buyer.divisao,
+        clubMonthlyRevenueBRL: buyerRevenue.receitaMensalTotal,
+        isYouthContract: p.ehBaseOuCoringa && p.idade <= 19,
+      });
+    const canSustainNewWage = (addedMonthlyWage: number) =>
+      buyerPayroll + Math.round(addedMonthlyWage * 1.12) <= maxAiPayroll;
+
     const buyerBestAtPos = buyerSquad
       .filter((p) => p.posicao === neededPos)
       .sort((a, b) => b.overall - a.overall)[0]?.overall ?? 65;
@@ -588,18 +605,23 @@ export function processAiClubTransfersTick(
     // Fora da janela ou 20% das vezes na janela: tenta assinar jogador livre
     const tryFreeAgent = !windowStatus.isMarketOpen || Math.random() < 0.2;
     if (tryFreeAgent) {
-      const freeCandidates = workingPlayers.filter(
-        (p) =>
-          p.clubId === FREE_AGENT_CLUB_ID &&
-          p.posicao === neededPos &&
-          p.overall >= Math.max(63, buyerBestAtPos - 4) &&
-          p.overall <= buyer.reputacao + 5 &&
-          p.salarioMensal * 6 <= buyer.orcamentoAtual * 0.4
-      );
+      const freeCandidates = workingPlayers.filter((p) => {
+        if (
+          p.clubId !== FREE_AGENT_CLUB_ID ||
+          p.posicao !== neededPos ||
+          p.overall < Math.max(63, buyerBestAtPos - 4) ||
+          p.overall > buyer.reputacao + 5
+        ) {
+          return false;
+        }
+        const newWage = computeAiSignedSalary(p);
+        return newWage * 6 <= buyer.orcamentoAtual * 0.4 && canSustainNewWage(newWage);
+      });
       if (freeCandidates.length > 0) {
         freeCandidates.sort((a, b) => b.overall - a.overall);
         const target = freeCandidates[Math.floor(Math.random() * Math.min(3, freeCandidates.length))];
-        const luvas = roundOfferValue(Math.max(100_000, target.salarioMensal * 4));
+        const signedSalary = computeAiSignedSalary(target);
+        const luvas = roundOfferValue(Math.max(80_000, signedSalary * 3.5));
         const nextBudget = Math.max(0, buyer.orcamentoAtual - luvas);
 
         clubMap.set(buyer.id, { ...buyer, orcamentoAtual: nextBudget });
@@ -608,10 +630,14 @@ export function processAiClubTransfersTick(
             ? {
                 ...p,
                 clubId: buyer.id,
+                salarioMensal: signedSalary,
                 listadoTransferencia: false,
                 emprestimo: null,
                 contratoAteAno: career.temporada.ano + (p.idade >= 32 ? 1 : 3),
-                clausulaRescisaoBRL: getPlayerReleaseClauseBRL(p, buyer.reputacao),
+                clausulaRescisaoBRL: getPlayerReleaseClauseBRL(
+                  { ...p, salarioMensal: signedSalary },
+                  buyer.reputacao
+                ),
               }
             : p
         );
@@ -672,6 +698,8 @@ export function processAiClubTransfersTick(
         if (owner.tatica.titularesIds.includes(p.id)) return false;
         const ownerSquad = getSquad(owner.id);
         if (ownerSquad.length <= 22) return false;
+        const wageShare = Math.round(p.salarioMensal * (buyer.divisao === 'A' ? 0.8 : 0.6));
+        if (!canSustainNewWage(wageShare)) return false;
         return p.overall >= Math.max(62, buyerBestAtPos - 5) && p.overall <= buyer.reputacao + 2;
       });
 
@@ -758,6 +786,8 @@ export function processAiClubTransfersTick(
       if (topSellerIds.includes(p.id) && seller.orcamentoAtual >= 18_000_000 && !p.listadoTransferencia) {
         return false;
       }
+      const projectedWage = computeAiSignedSalary(p);
+      if (!canSustainNewWage(projectedWage)) return false;
       return true;
     });
 
@@ -774,15 +804,20 @@ export function processAiClubTransfersTick(
     clubMap.set(seller.id, { ...seller, orcamentoAtual: seller.orcamentoAtual + fee });
 
     const newContractYears = target.idade >= 32 ? 2 : target.idade <= 23 ? 4 : 3;
+    const signedSalary = computeAiSignedSalary(target);
     workingPlayers = workingPlayers.map((p) =>
       p.id === target.id
         ? {
             ...p,
             clubId: buyer.id,
+            salarioMensal: signedSalary,
             listadoTransferencia: false,
             emprestimo: null,
             contratoAteAno: career.temporada.ano + newContractYears,
-            clausulaRescisaoBRL: getPlayerReleaseClauseBRL(p, buyer.reputacao),
+            clausulaRescisaoBRL: getPlayerReleaseClauseBRL(
+              { ...p, salarioMensal: signedSalary },
+              buyer.reputacao
+            ),
           }
         : p
     );

@@ -9,6 +9,12 @@ import {
 } from '../types';
 import { EUR_TO_BRL_RATE, formatCurrencyBRL, formatCurrencyEUR } from './formatters';
 import { FREE_AGENT_CLUB_ID } from './squadGenerator';
+import {
+  calculateBaseMonthlySalary,
+  clampSalaryToPositionCap,
+  estimateClubMonthlyRevenue,
+  getPositionSalaryCapBRL,
+} from './salaryEngine';
 
 export interface ClubOfferInput {
   valorBaseBRL: number;
@@ -158,7 +164,8 @@ export function getPlayerReleaseClauseBRL(player: Player, clubReputation = 75): 
   if (clubReputation >= 85) mult += 0.14;
   else if (clubReputation <= 66) mult -= 0.08;
   const clampedMult = Math.max(1.4, Math.min(2.45, mult));
-  return roundTransferValue(Math.max(450_000, player.valorMercado * clampedMult));
+  const salaryFloor = Math.max(300_000, player.salarioMensal * 18);
+  return roundTransferValue(Math.max(450_000, salaryFloor, player.valorMercado * clampedMult));
 }
 
 /**
@@ -582,19 +589,42 @@ export function getPlayerExpectation(
     salaryMultiplier *= 0.92;
   }
 
-  const salarioEsperado = roundSalary(Math.max(18_000, player.salarioMensal * salaryMultiplier));
+  const buyerRevenue = estimateClubMonthlyRevenue(buyerClub);
+  const scaleReferenceSalary = calculateBaseMonthlySalary(
+    player.posicao,
+    player.overall,
+    player.idade,
+    buyerClub.reputacao,
+    {
+      potencial: player.potencial,
+      divisao: buyerClub.divisao,
+      clubMonthlyRevenueBRL: buyerRevenue.receitaMensalTotal,
+      isYouthContract: player.ehBaseOuCoringa && player.idade <= 19,
+    }
+  );
+  const posCap = getPositionSalaryCapBRL(player.posicao);
+  const currentCapped = Math.min(posCap, player.salarioMensal);
+  // Ancora a expectativa na nova escala salarial (e no contrato atual quando vindo de outro clube)
+  const anchorSalary = isFree
+    ? scaleReferenceSalary
+    : Math.max(scaleReferenceSalary * 0.92, currentCapped * 0.65 + scaleReferenceSalary * 0.35);
 
-  // Luvas: jogadores livres ou estrelas pedem luvas mais robustas
+  const salarioEsperado = clampSalaryToPositionCap(
+    roundSalary(Math.max(12_000, anchorSalary * salaryMultiplier)),
+    player.posicao
+  );
+
+  // Luvas: jogadores livres ou estrelas pedem luvas proporcionais ao novo salário
   const luvasBase = isFree
-    ? Math.max(150_000, salarioEsperado * 5.5)
+    ? Math.max(100_000, salarioEsperado * 4.5)
     : papelEsperado === 'ESTRELA'
-      ? salarioEsperado * 3.5
-      : salarioEsperado * 2.0;
+      ? salarioEsperado * 3.0
+      : salarioEsperado * 1.8;
   const luvasEsperadas = roundToStep(luvasBase, 50_000);
 
   const anosIdeais = player.idade >= 34 ? 1 : player.idade >= 31 ? 2 : player.idade <= 23 ? 4 : 3;
   const clausulaSugeridaBRL = roundTransferValue(
-    Math.max(500_000, player.valorMercado * (player.idade <= 23 ? 2.0 : 1.75))
+    Math.max(450_000, salarioEsperado * 18, player.valorMercado * (player.idade <= 23 ? 2.0 : 1.75))
   );
 
   return {
@@ -677,18 +707,19 @@ export function evaluatePlayerOffer(
   // Aceitação!
   const competitionBoost = Math.min(2, Math.max(0, competingClubsCount)) * 0.02;
   const acceptThreshold = (offer.rodada >= 2 ? 0.96 : 0.98) + competitionBoost;
+  const cappedOfferedSalary = clampSalaryToPositionCap(offer.salarioMensal, player.posicao);
   if (totalScore >= acceptThreshold && salaryOnlyRatio >= 0.86 && roleDiff >= -1) {
     return {
       status: 'ACEITA',
       mensagem: `${player.nome} aceitou a proposta de ${formatCurrencyBRL(
-        offer.salarioMensal,
+        cappedOfferedSalary,
         true
       )}/mês por ${offer.anosContrato} ano(s) (${SQUAD_ROLE_LABELS[offer.papelElenco]}) e está pronto para assinar com o ${
         buyerClub.nome
       }!`,
       expectativa,
       contratoFinal: {
-        salarioMensal: offer.salarioMensal,
+        salarioMensal: cappedOfferedSalary,
         anosContrato: offer.anosContrato,
         luvasBRL: offer.luvasBRL,
         papelElenco: offer.papelElenco,
@@ -706,10 +737,11 @@ export function evaluatePlayerOffer(
     };
   }
 
-  // Contraproposta salarial do empresário
+  // Contraproposta salarial do empresário (sempre respeitando o teto da posição)
   const concession = offer.rodada === 1 ? 1.02 : 0.96;
-  const counterSalary = roundSalary(
-    Math.max(offer.salarioMensal * 1.08, expectativa.salarioEsperado * concession)
+  const counterSalary = clampSalaryToPositionCap(
+    roundSalary(Math.max(cappedOfferedSalary * 1.08, expectativa.salarioEsperado * concession)),
+    player.posicao
   );
   const counterLuvas = roundToStep(
     Math.max(offer.luvasBRL, expectativa.luvasEsperadas * (offer.rodada === 1 ? 1.0 : 0.85)),
@@ -838,25 +870,51 @@ export function getContractRenewalExpectation(
   }
 
   if (player.idade <= 23 && player.potencial - player.overall >= 5) {
-    salaryMult *= 1.08;
+    salaryMult *= 1.06;
     fatores.push('Jovem em ascensão busca contrato compatível com seu potencial');
-  } else if (player.idade >= 33) {
-    salaryMult *= 0.92;
-    fatores.push('Veterano aceita reajuste mais contido por segurança contratual');
+  } else if (player.idade >= 34) {
+    salaryMult *= 0.82;
+    fatores.push('Veterano em declínio aceita redução salarial por novo vínculo');
+  } else if (player.idade >= 32) {
+    salaryMult *= 0.9;
+    fatores.push('Atleta acima de 32 anos aceita adequação salarial na renovação');
   }
 
   if (difficulty === 'DIFICIL') {
-    salaryMult *= 1.08;
+    salaryMult *= 1.06;
   } else {
     salaryMult *= 0.95;
   }
 
-  const salarioEsperado = roundSalary(Math.max(18_000, player.salarioMensal * salaryMult));
-  const luvasMult = isUnhappy ? 3.2 : papelEsperado === 'ESTRELA' ? 2.6 : 1.5;
+  const clubRevenue = estimateClubMonthlyRevenue(userClub);
+  const scaleRenewalSalary = calculateBaseMonthlySalary(
+    player.posicao,
+    player.overall,
+    player.idade,
+    userClub.reputacao,
+    {
+      potencial: player.potencial,
+      divisao: userClub.divisao,
+      clubMonthlyRevenueBRL: clubRevenue.receitaMensalTotal,
+      isRenewal: true,
+    }
+  );
+  const currentCapped = Math.min(getPositionSalaryCapBRL(player.posicao), player.salarioMensal);
+  // Veteranos convergem para o salário-base de declínio; demais equilibram escala + contrato atual
+  const renewalAnchor =
+    player.idade >= 32
+      ? Math.min(currentCapped * 0.94, scaleRenewalSalary * 0.65 + currentCapped * 0.35)
+      : Math.max(scaleRenewalSalary * 0.9, currentCapped * 0.55 + scaleRenewalSalary * 0.45);
+
+  const salarioEsperado = clampSalaryToPositionCap(
+    roundSalary(Math.max(12_000, renewalAnchor * salaryMult)),
+    player.posicao
+  );
+  const luvasMult = isUnhappy ? 2.8 : papelEsperado === 'ESTRELA' ? 2.2 : 1.4;
   const luvasEsperadas = roundToStep(salarioEsperado * luvasMult, 50_000);
   const anosIdeais = player.idade >= 34 ? 1 : player.idade >= 31 ? 2 : player.idade <= 24 ? 4 : 3;
   const clausulaSugeridaBRL = roundTransferValue(
-    Math.max(500_000, getPlayerReleaseClauseBRL(player, userClub.reputacao))
+    Math.max(450_000, salarioEsperado * 18, getPlayerReleaseClauseBRL(player, userClub.reputacao))
   );
 
   return {
@@ -933,15 +991,16 @@ export function evaluateContractRenewalOffer(
 
   // Acordo fechado!
   const acceptThreshold = offer.rodada >= 2 ? 0.95 : 0.98;
+  const cappedRenewalSalary = clampSalaryToPositionCap(offer.salarioMensal, player.posicao);
   if (totalScore >= acceptThreshold && salaryRatio >= 0.87 && roleDiff >= -1) {
     const stayedMsg = player.pediuTransferencia
       ? `${player.nome} voltou atrás no pedido de saída, aceitou renovar por ${offer.anosContrato} ano(s) recebendo ${formatCurrencyBRL(
-          offer.salarioMensal,
+          cappedRenewalSalary,
           true
         )}/mês e recuperou a confiança no projeto!`
       : `${player.nome} aceitou a renovação de contrato até ${
           currentYear + offer.anosContrato
-        } com salário de ${formatCurrencyBRL(offer.salarioMensal, true)}/mês (${
+        } com salário de ${formatCurrencyBRL(cappedRenewalSalary, true)}/mês (${
           SQUAD_ROLE_LABELS[offer.papelElenco]
         })!`;
     return {
@@ -949,7 +1008,7 @@ export function evaluateContractRenewalOffer(
       mensagem: stayedMsg,
       expectativa,
       contratoFinal: {
-        salarioMensal: offer.salarioMensal,
+        salarioMensal: cappedRenewalSalary,
         anosContrato: offer.anosContrato,
         luvasBRL: offer.luvasBRL,
         papelElenco: offer.papelElenco,
@@ -974,10 +1033,11 @@ export function evaluateContractRenewalOffer(
     };
   }
 
-  // Contraproposta
+  // Contraproposta (sempre respeitando o teto da posição)
   const concession = offer.rodada === 1 ? 1.01 : 0.96;
-  const counterSalary = roundSalary(
-    Math.max(offer.salarioMensal * 1.07, expectativa.salarioEsperado * concession)
+  const counterSalary = clampSalaryToPositionCap(
+    roundSalary(Math.max(cappedRenewalSalary * 1.07, expectativa.salarioEsperado * concession)),
+    player.posicao
   );
   const counterLuvas = roundToStep(
     Math.max(offer.luvasBRL, expectativa.luvasEsperadas * (offer.rodada === 1 ? 1.0 : 0.85)),

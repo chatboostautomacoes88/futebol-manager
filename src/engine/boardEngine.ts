@@ -403,6 +403,8 @@ export function evaluateBoardObjectives(
       bestCupLabel = `Campeão (${comp.nomeCurto})`;
       continue;
     }
+    const isDirectFinalSupercup =
+      comp.categoria === 'SUPERCOPA_BRASIL' || comp.categoria === 'RECOPA_SULAMERICANA';
     const clubCupFixtures = career.temporada.partidas.filter(
       (f) =>
         f.competitionId === comp.id &&
@@ -412,6 +414,7 @@ export function evaluateBoardObjectives(
     if (hasPendingInComp || (!comp.campeaoClubId && clubCupFixtures.length === 0)) {
       hasActiveCup = true;
     }
+    if (isDirectFinalSupercup) continue;
     for (const f of clubCupFixtures) {
       const rank = inferStageRankFromFixtureName(f.fase);
       if (rank > bestCupRank) {
@@ -951,8 +954,13 @@ export function processBoardPostMatchTick(
     }
   }
 
-  // Checa título de copa conquistado neste jogo (ex.: Final de Estadual/Copa do Brasil/Libertadores)
-  if (comp && comp.tipo === 'CUP' && comp.campeaoClubId === userClub.id && outcome === 'V') {
+  // Checa título de copa conquistado neste jogo (ex.: Final de Estadual/Copa do Brasil/Supercopa/Libertadores/Recopa)
+  if (
+    comp &&
+    comp.tipo === 'CUP' &&
+    comp.campeaoClubId === userClub.id &&
+    !nextReunioes.some((m) => m.id === `meet-title-${comp.id}`)
+  ) {
     const titleBoost = difficulty === 'DIFICIL' ? 12 : 15;
     nextConfidence = clamp(nextConfidence + titleBoost, 0, 100);
     nextReunioes = [

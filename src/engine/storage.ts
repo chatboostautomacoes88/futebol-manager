@@ -5,10 +5,15 @@ import {
   generateFreeAgents,
   selectBestBench,
 } from './squadGenerator';
-import { createInitialFinancialState, syncClubFinancialHealth } from './financeEngine';
+import {
+  createInitialFinancialState,
+  migrateCareerSalaryCaps,
+  syncClubFinancialHealth,
+} from './financeEngine';
 import { deduplicateNewsFeed } from './newsFeed';
 import { ensureCareerDevelopmentState } from './developmentEngine';
 import { ensureCareerBoardState } from './boardEngine';
+import { ensureCareerSupercups, migrateUnstartedLeagueSchedules } from './fixtureGenerator';
 
 export const CAREER_STORAGE_KEY = 'brasileiro_manager_career_v1';
 
@@ -144,8 +149,11 @@ export function parseCareerJson(rawJson: string): CareerSave {
     currentDateISO
   );
 
-  return ensureCareerBoardState(
-    ensureCareerDevelopmentState({
+  return migrateCareerSalaryCaps(
+    ensureCareerBoardState(
+      ensureCareerDevelopmentState(
+        migrateUnstartedLeagueSchedules(
+          ensureCareerSupercups({
       schemaVersion: Math.max(candidate.schemaVersion ?? 1, 3),
       id: candidate.id ?? `career-imported-${Date.now()}`,
       criadoEm: candidate.criadoEm ?? new Date().toISOString(),
@@ -192,7 +200,10 @@ export function parseCareerJson(rawJson: string): CareerSave {
       diretoria: candidate.diretoria,
       reputacaoTecnico:
         typeof candidate.reputacaoTecnico === 'number' ? candidate.reputacaoTecnico : undefined,
-    })
+          })
+        )
+      )
+    )
   );
 }
 

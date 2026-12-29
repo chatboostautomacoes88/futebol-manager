@@ -976,7 +976,7 @@ export function DatabaseEditorView({
             },
             {
               id: 'trophies',
-              label: 'Troféus (15)',
+              label: `Troféus (${COMPETITION_TROPHY_CATALOG.length})`,
               shortLabel: 'Troféus',
               icon: Trophy,
               badge: dirtyTrophyKeys.length,
@@ -1150,9 +1150,18 @@ export function DatabaseEditorView({
                 {(
                   [
                     { id: 'ALL', label: `Todos (${COMPETITION_TROPHY_CATALOG.length})` },
-                    { id: 'Nacionais', label: 'Nacionais (3)' },
-                    { id: 'Internacionais', label: 'Internacionais (3)' },
-                    { id: 'Estaduais & Regionais', label: 'Estaduais (9)' },
+                    {
+                      id: 'Nacionais',
+                      label: `Nacionais (${COMPETITION_TROPHY_CATALOG.filter((i) => i.grupo === 'Nacionais').length})`,
+                    },
+                    {
+                      id: 'Internacionais',
+                      label: `Internacionais (${COMPETITION_TROPHY_CATALOG.filter((i) => i.grupo === 'Internacionais').length})`,
+                    },
+                    {
+                      id: 'Estaduais & Regionais',
+                      label: `Estaduais (${COMPETITION_TROPHY_CATALOG.filter((i) => i.grupo === 'Estaduais & Regionais').length})`,
+                    },
                   ] as const
                 ).map((grp) => (
                   <button

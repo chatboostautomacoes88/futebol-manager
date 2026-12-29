@@ -28,7 +28,7 @@ import {
   PlayerPosition,
   PlayerTransferRequest,
 } from '../../types';
-import { isTransferEmbargoActive } from '../../engine/financeEngine';
+import { evaluatePayrollHealthImpact, isTransferEmbargoActive } from '../../engine/financeEngine';
 import {
   formatCurrencyBRL,
   formatCurrencyEUR,
@@ -124,9 +124,19 @@ export function MarketView({
     [career.jogadores]
   );
 
-  const userSquadCount = useMemo(
-    () => career.jogadores.filter((p) => p.clubId === userClub.id).length,
+  const userSquadPlayers = useMemo(
+    () => career.jogadores.filter((p) => p.clubId === userClub.id),
     [career.jogadores, userClub.id]
+  );
+  const userSquadCount = userSquadPlayers.length;
+
+  const payrollHealth = useMemo(
+    () =>
+      evaluatePayrollHealthImpact(userClub, userSquadPlayers, 0, {
+        activeSponsor: career.patrocinioAtivo,
+        allPlayers: career.jogadores,
+      }),
+    [userClub, userSquadPlayers, career.patrocinioAtivo, career.jogadores]
   );
 
   const windowStatus = useMemo(
@@ -383,7 +393,22 @@ export function MarketView({
           </div>
         </ScrollableTabs>
 
-        <div className="flex items-center justify-between sm:justify-end gap-4 text-xs tabular-nums shrink-0">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-4 gap-y-1 text-xs tabular-nums shrink-0">
+          <div>
+            <span className="text-slate-400">Folha/Receita: </span>
+            <span
+              className={`font-mono font-bold whitespace-nowrap ${
+                payrollHealth.excedeCritico85
+                  ? 'text-rose-400'
+                  : payrollHealth.excedeLimite70
+                    ? 'text-amber-300'
+                    : 'text-emerald-400'
+              }`}
+              title={`Folha mensal ${formatCurrencyBRL(payrollHealth.folhaAtualMensal, true)} vs Receita mensal média ${formatCurrencyBRL(payrollHealth.receitaMensalMedia, true)}`}
+            >
+              {payrollHealth.percentualAtual}%
+            </span>
+          </div>
           <div>
             <span className="text-slate-400">Caixa: </span>
             <span
@@ -408,6 +433,29 @@ export function MarketView({
             suspendeu compras e contratações de livres até o saldo voltar ao positivo. Use as abas{' '}
             <strong className="text-white">Elenco &amp; Contratos</strong> e{' '}
             <strong className="text-white">Propostas</strong> para vender atletas.
+          </div>
+        </section>
+      )}
+
+      {payrollHealth.excedeLimite70 && (
+        <section
+          className={`rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs border ${
+            payrollHealth.excedeCritico85
+              ? 'bg-rose-950/30 border-rose-500/45 text-rose-200'
+              : 'bg-amber-950/25 border-amber-500/45 text-amber-200'
+          }`}
+        >
+          <AlertTriangle
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              payrollHealth.excedeCritico85 ? 'text-rose-400' : 'text-amber-400'
+            }`}
+          />
+          <div>
+            <span className="font-semibold text-white">
+              Alerta de Folha Salarial ({payrollHealth.percentualAtual}% da receita média):
+            </span>{' '}
+            sua folha atual ({formatCurrencyBRL(payrollHealth.folhaAtualMensal, true)}/mês) está acima do teto recomendado de{' '}
+            <strong>70%</strong> da receita mensal média ({formatCurrencyBRL(payrollHealth.receitaMensalMedia, true)}/mês). Evite novas contratações caras antes de enxugar a folha.
           </div>
         </section>
       )}

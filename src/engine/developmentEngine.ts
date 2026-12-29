@@ -543,12 +543,9 @@ function evolvePlayerForOneWeek(
     evolucaoTemporada: nextSeasonDelta,
     valorMercado:
       ovrDelta !== 0
-        ? calculateMarketValue(nextOverall, player.idade, nextVisiblePot)
+        ? calculateMarketValue(nextOverall, player.idade, nextVisiblePot, player.posicao)
         : player.valorMercado,
-    salarioMensal:
-      ovrDelta > 0 && player.salarioMensal < calculateMonthlySalary(nextOverall, player.idade, clubReputation) * 0.5
-        ? player.salarioMensal
-        : player.salarioMensal,
+    salarioMensal: player.salarioMensal,
   };
 
   return {
@@ -828,10 +825,17 @@ export function promoteYouthProspect(
     progressoAtributos: emptyProgress(),
     evolucaoTemporada: 0,
     emprestimo: null,
-    valorMercado: calculateMarketValue(prospect.overall, prospect.idade, visiblePot),
-    salarioMensal: Math.max(
-      18_000,
-      Math.round(calculateMonthlySalary(prospect.overall, prospect.idade, userClub.reputacao) * 0.6)
+    valorMercado: calculateMarketValue(prospect.overall, prospect.idade, visiblePot, prospect.posicao),
+    salarioMensal: calculateMonthlySalary(
+      prospect.overall,
+      prospect.idade,
+      userClub.reputacao,
+      prospect.posicao,
+      {
+        potencial: visiblePot,
+        divisao: userClub.divisao,
+        isYouthContract: true,
+      }
     ),
     contratoAteAno: career.temporada.ano + 4,
     listadoTransferencia: false,

@@ -11,6 +11,13 @@ import {
 import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames';
 import { sanitizeImageUrl } from './formatters';
 import { isPlayerSuspendedForCompetition } from './playerCondition';
+import {
+  BaseSalaryOptions,
+  calculateBaseMonthlySalary,
+  calculateCoherentMarketValue,
+  clampSalaryToPositionCap,
+  estimateClubMonthlyRevenue,
+} from './salaryEngine';
 
 export const FREE_AGENT_CLUB_ID = 'FREE_AGENT';
 export const MAX_BENCH_SIZE = 12;
@@ -203,40 +210,29 @@ export function calculateOverall(posicao: PlayerPosition, attr: PlayerAttributes
 }
 
 /**
- * Calcula valor de mercado realista em R$ baseado em Overall, Idade e Potencial.
+ * Calcula valor de mercado realista em R$ coerente com posição, Overall, Idade e Potencial.
  */
-export function calculateMarketValue(overall: number, idade: number, potencial: number): number {
-  const baseExponent = Math.pow(Math.max(0, overall - 46) / 10, 3.05);
-  let baseValue = 350000 + baseExponent * 520000;
-
-  // Fator etário (pico de valor entre 20 e 26 anos)
-  let ageFactor = 1.0;
-  if (idade <= 20) ageFactor = 1.25 + (potencial - overall) * 0.035;
-  else if (idade <= 25) ageFactor = 1.2;
-  else if (idade <= 29) ageFactor = 1.0;
-  else if (idade <= 32) ageFactor = 0.68;
-  else ageFactor = 0.4;
-
-  const raw = baseValue * ageFactor;
-  // Arredonda para múltiplos de R$ 50 mil ou R$ 100 mil
-  if (raw >= 5000000) return Math.round(raw / 250000) * 250000;
-  if (raw >= 1000000) return Math.round(raw / 100000) * 100000;
-  return Math.max(250000, Math.round(raw / 50000) * 50000);
+export function calculateMarketValue(
+  overall: number,
+  idade: number,
+  potencial: number,
+  posicao: PlayerPosition = 'MEI'
+): number {
+  return calculateCoherentMarketValue(overall, idade, potencial, posicao);
 }
 
 /**
- * Calcula salário mensal realista em R$ para o futebol brasileiro (escala 2025/2026).
- * Evita folhas artificiais acima de R$ 40M/mês na Série A ou R$ 10M/mês na Série B.
+ * Calcula salário mensal realista em R$ usando a função única de escala salarial por posição,
+ * OVR, idade, potencial e reputação/receita do clube. Nunca ultrapassa o teto da posição.
  */
-export function calculateMonthlySalary(overall: number, idade: number, clubReputation: number): number {
-  const qualityFactor = Math.pow(Math.max(1, overall - 54), 2.85) * 62;
-  const repFactor = 0.5 + Math.max(0, clubReputation - 55) * 0.0205;
-  const experienceFactor = idade <= 19 ? 0.42 : idade <= 22 ? 0.68 : idade >= 30 ? 1.12 : 1.0;
-
-  const raw = (12000 + qualityFactor) * repFactor * experienceFactor;
-  if (raw >= 200000) return Math.round(raw / 10000) * 10000;
-  if (raw >= 50000) return Math.round(raw / 5000) * 5000;
-  return Math.max(15000, Math.round(raw / 1000) * 1000);
+export function calculateMonthlySalary(
+  overall: number,
+  idade: number,
+  clubReputation: number,
+  posicao: PlayerPosition = 'MEI',
+  options?: BaseSalaryOptions
+): number {
+  return calculateBaseMonthlySalary(posicao, overall, idade, clubReputation, options);
 }
 
 function generateAttributesForPosition(
@@ -608,8 +604,20 @@ export function generateSquadForClub(
             : 0;
     const potencial = clamp(overall + growthRoom, overall, 95);
 
-    const valorMercado = calculateMarketValue(overall, idade, potencial);
-    const salarioMensal = calculateMonthlySalary(overall, idade, club.reputacao);
+    const clubRevenueBRL = estimateClubMonthlyRevenue(club).receitaMensalTotal;
+    const valorMercado = calculateMarketValue(overall, idade, potencial, slot.posicao);
+    const salarioMensal = calculateBaseMonthlySalary(
+      slot.posicao,
+      overall,
+      idade,
+      club.reputacao,
+      {
+        potencial,
+        divisao: club.divisao,
+        clubMonthlyRevenueBRL: clubRevenueBRL,
+        isYouthContract: slot.ehBaseOuCoringa,
+      }
+    );
     const peRoll = rng();
     const pePreferido: Player['pePreferido'] =
       peRoll < 0.72 ? 'Direito' : peRoll < 0.94 ? 'Esquerdo' : 'Ambidestro';
@@ -722,8 +730,12 @@ export function generateFreeAgents(seasonYear = 2026, count = 26): Player[] {
           ? clamp(4 + Math.floor(rng() * 6), 3, 10)
           : 0;
     const potencial = clamp(overall + growthRoom, overall, 91);
-    const valorMercado = calculateMarketValue(overall, idade, potencial);
-    const salarioMensal = calculateMonthlySalary(overall, idade, 72);
+    const valorMercado = calculateMarketValue(overall, idade, potencial, pos);
+    const salarioMensal = calculateBaseMonthlySalary(pos, overall, idade, 74, {
+      potencial,
+      divisao: overall >= 72 ? 'A' : 'B',
+      isYouthContract: idade <= 19,
+    });
     const peRoll = rng();
     const pePreferido: Player['pePreferido'] =
       peRoll < 0.72 ? 'Direito' : peRoll < 0.94 ? 'Esquerdo' : 'Ambidestro';
@@ -1028,13 +1040,22 @@ export function parseExternalSquadJson(
     } else if (typeof item.valorMercado === 'number' && item.valorMercado > 0) {
       valorMercado = Math.round(item.valorMercado);
     } else {
-      valorMercado = calculateMarketValue(overall, idade, potencial);
+      valorMercado = calculateMarketValue(overall, idade, potencial, rawPos);
     }
 
+    const clubRevenueRef = estimateClubMonthlyRevenue({
+      ...targetClub,
+      reputacao: effectiveReputation,
+    }).receitaMensalTotal;
     const salarioMensal =
       item.salarioMensal && Number(item.salarioMensal) > 0
-        ? Math.round(Number(item.salarioMensal))
-        : calculateMonthlySalary(overall, idade, effectiveReputation);
+        ? clampSalaryToPositionCap(Number(item.salarioMensal), rawPos)
+        : calculateBaseMonthlySalary(rawPos, overall, idade, effectiveReputation, {
+            potencial,
+            divisao: targetClub.divisao,
+            clubMonthlyRevenueBRL: clubRevenueRef,
+            isYouthContract: Boolean(item.ehBaseOuCoringa ?? idade <= 19),
+          });
 
     const secPositions = Array.isArray(item.posicoesSecundarias)
       ? item.posicoesSecundarias.filter((p): p is PlayerPosition => VALID_POSITIONS.includes(p))

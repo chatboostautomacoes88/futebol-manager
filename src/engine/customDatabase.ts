@@ -64,6 +64,15 @@ export const COMPETITION_TROPHY_CATALOG: CompetitionTrophyCatalogItem[] = [
     categoria: 'COPA_BRASIL',
     grupo: 'Nacionais',
   },
+  {
+    key: 'supercopa-brasil',
+    nome: 'Supercopa do Brasil',
+    nomeCurto: 'Supercopa do Brasil',
+    sigla: 'SCB',
+    corDestaque: '#FACC15',
+    categoria: 'SUPERCOPA_BRASIL',
+    grupo: 'Nacionais',
+  },
   // Internacionais
   {
     key: 'libertadores',
@@ -81,6 +90,15 @@ export const COMPETITION_TROPHY_CATALOG: CompetitionTrophyCatalogItem[] = [
     sigla: 'SUL',
     corDestaque: '#6366F1',
     categoria: 'SUL_AMERICANA',
+    grupo: 'Internacionais',
+  },
+  {
+    key: 'recopa-sulamericana',
+    nome: 'Recopa Sul-Americana',
+    nomeCurto: 'Recopa Sul-Americana',
+    sigla: 'REC',
+    corDestaque: '#2DD4BF',
+    categoria: 'RECOPA_SULAMERICANA',
     grupo: 'Internacionais',
   },
   {
@@ -1274,7 +1292,9 @@ export function getSampleBulkClubsJson(): string {
       trophies: {
         'brasileirao-a': 'https://exemplo.com/trofeu-brasileirao-a.png',
         'copa-brasil': 'https://exemplo.com/trofeu-copa-do-brasil.png',
+        'supercopa-brasil': 'https://exemplo.com/trofeu-supercopa-do-brasil.png',
         libertadores: 'https://exemplo.com/trofeu-libertadores.png',
+        'recopa-sulamericana': 'https://exemplo.com/trofeu-recopa-sul-americana.png',
       },
       clubs: [
         {
