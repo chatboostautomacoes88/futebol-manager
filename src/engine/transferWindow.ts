@@ -7,10 +7,15 @@ import {
   NewsItem,
   Player,
   PlayerPosition,
+  SquadRolePromise,
   TransferObligation,
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
-import { computeClubMonthlyPayroll, processMonthlyFinancesTick } from './financeEngine';
+import {
+  computeClubMonthlyPayroll,
+  processMonthlyFinancesTick,
+  syncClubFinancialHealth,
+} from './financeEngine';
 import { processSponsorshipTick } from './sponsorshipEngine';
 import {
   FREE_AGENT_CLUB_ID,
@@ -22,8 +27,99 @@ import { upsertNewsItems } from './newsFeed';
 import { getPlayerReleaseClauseBRL } from './transferNegotiation';
 import {
   calculateBaseMonthlySalary,
+  clampSalaryToPositionCap,
   estimateClubMonthlyRevenue,
 } from './salaryEngine';
+
+/** Limite máximo de atletas no elenco de clubes da IA para evitar acúmulo irreal */
+export const MAX_AI_SQUAD_SIZE = 30;
+/** Mínimo de atletas que o clube do usuário precisa manter ao vender */
+export const MIN_USER_SQUAD_SIZE = 16;
+/** Desconto padrão da venda direta rápida dentro da janela de transferências */
+export const DIRECT_SALE_STANDARD_RATIO = 0.85;
+/** Desconto da venda de emergência para o exterior (sempre abaixo da venda direta nacional) */
+export const FOREIGN_SALE_RATIO = 0.62;
+
+interface ForeignClubDef {
+  nome: string;
+  tier: 'ELITE' | 'MID' | 'BASE';
+}
+
+const FOREIGN_CLUB_POOL: readonly ForeignClubDef[] = [
+  // Elite (OVR 79+)
+  { nome: 'Al-Hilal (Arábia Saudita)', tier: 'ELITE' },
+  { nome: 'Al-Nassr (Arábia Saudita)', tier: 'ELITE' },
+  { nome: 'FC Porto (Portugal)', tier: 'ELITE' },
+  { nome: 'SL Benfica (Portugal)', tier: 'ELITE' },
+  { nome: 'Zenit (Rússia)', tier: 'ELITE' },
+  { nome: 'Sevilla FC (Espanha)', tier: 'ELITE' },
+  { nome: 'Inter Miami (EUA)', tier: 'ELITE' },
+  { nome: 'Tigres UANL (México)', tier: 'ELITE' },
+  // Intermediário (OVR 71–78)
+  { nome: 'SC Braga (Portugal)', tier: 'MID' },
+  { nome: 'CF Monterrey (México)', tier: 'MID' },
+  { nome: 'Orlando City (EUA)', tier: 'MID' },
+  { nome: 'Olympiacos (Grécia)', tier: 'MID' },
+  { nome: 'Shakhtar Donetsk (Ucrânia)', tier: 'MID' },
+  { nome: 'Al-Ain (Emirados Árabes)', tier: 'MID' },
+  { nome: 'FK Krasnodar (Rússia)', tier: 'MID' },
+  { nome: 'LA Galaxy (EUA)', tier: 'MID' },
+  // Base / emergente (OVR <= 70)
+  { nome: 'Estoril Praia (Portugal)', tier: 'BASE' },
+  { nome: 'FC Famalicão (Portugal)', tier: 'BASE' },
+  { nome: 'FC Juárez (México)', tier: 'BASE' },
+  { nome: 'Charlotte FC (EUA)', tier: 'BASE' },
+  { nome: 'Al-Ettifaq (Arábia Saudita)', tier: 'BASE' },
+  { nome: 'Kashima Antlers (Japão)', tier: 'BASE' },
+];
+
+export interface InterestedBuyerCandidate {
+  club: Club;
+  score: number;
+  projectedSalaryBRL: number;
+  maxAffordableBRL: number;
+  needsPosition: boolean;
+}
+
+export interface DirectSaleReducedOption {
+  priceBRL: number;
+  discountPct: number;
+  eligibleBuyersCount: number;
+  sampleClubNames: string[];
+}
+
+export interface DirectSaleEvaluation {
+  isWindowOpen: boolean;
+  windowStatus: TransferWindowStatus;
+  canSellMinimumSquad: boolean;
+  standardPriceBRL: number;
+  eligibleBuyersAtStandard: InterestedBuyerCandidate[];
+  reducedDomesticOption: DirectSaleReducedOption | null;
+  foreignOption: {
+    priceBRL: number;
+    discountPct: number;
+    sampleDestinationLabel: string;
+  };
+  /** Motivo resumido quando não há comprador nacional nos 85% */
+  noDomesticStandardReason: string | null;
+}
+
+export type DirectSaleMode =
+  | { kind: 'DOMESTIC_STANDARD' }
+  | { kind: 'DOMESTIC_REDUCED'; priceBRL: number }
+  | { kind: 'FOREIGN' };
+
+export interface DirectSaleExecutionResult {
+  ok: boolean;
+  career: CareerSave;
+  message: string;
+  buyerClubName?: string;
+  buyerClubId?: string | null;
+  salePriceBRL?: number;
+  newPlayerSalaryBRL?: number;
+  isForeignSale?: boolean;
+  evaluation?: DirectSaleEvaluation;
+}
 
 export interface TransferWindowStatus {
   isMarketOpen: boolean;
@@ -159,54 +255,672 @@ function roundOfferValue(value: number): number {
   return Math.max(50_000, Math.round(value / 25_000) * 25_000);
 }
 
-function pickInterestedBuyerClubs(
+function inferSquadRoleForBuyer(player: Player, buyerSquad: Player[]): SquadRolePromise {
+  const sorted = [...buyerSquad].sort((a, b) => b.overall - a.overall);
+  const top3 = sorted[2]?.overall ?? 76;
+  const top11 = sorted[10]?.overall ?? 70;
+  if (player.overall >= top3) return 'ESTRELA';
+  if (player.overall >= top11) return 'TITULAR';
+  if (player.idade <= 21 && player.potencial >= top11 + 2) return 'PROMESSA';
+  return 'ROTACAO';
+}
+
+function allocateShirtNumber(preferred: number, squad: Player[]): number {
+  const used = new Set(squad.map((p) => p.numeroCamisa));
+  if (preferred > 0 && preferred <= 99 && !used.has(preferred)) return preferred;
+  for (let n = 1; n <= 99; n++) {
+    if (!used.has(n)) return n;
+  }
+  return Math.max(1, preferred);
+}
+
+/**
+ * Sorteio ponderado sem reposição: clubes com maior interesse têm mais chance,
+ * mas múltiplos interessados reais se alternam — nenhum clube monopoliza as compras.
+ */
+function weightedSampleWithoutReplacement<T extends { score: number }>(
+  items: T[],
+  count: number,
+  rng: () => number = Math.random
+): T[] {
+  const pool = [...items];
+  const picked: T[] = [];
+  const limit = Math.min(count, pool.length);
+
+  for (let k = 0; k < limit; k++) {
+    const weights = pool.map((it) => Math.pow(Math.max(1, it.score), 1.35));
+    const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+    let r = rng() * totalWeight;
+    let chosenIdx = pool.length - 1;
+    for (let i = 0; i < pool.length; i++) {
+      r -= weights[i];
+      if (r <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    picked.push(pool[chosenIdx]);
+    pool.splice(chosenIdx, 1);
+  }
+
+  return picked;
+}
+
+/**
+ * Avalia todos os clubes brasileiros genuinamente interessados e aptos a contratar o jogador,
+ * verificando:
+ * 1) Limite máximo de elenco (< MAX_AI_SQUAD_SIZE)
+ * 2) Compatibilidade realista de OVR com divisão/reputação (Série B não leva craque OVR 80+,
+ *    clube grande não compra veterano muito abaixo do elenco, salvo promessa jovem barata)
+ * 3) Folha salarial sustentável após recalcular o salário na escala do comprador (respeitando tetos)
+ * 4) Caixa disponível real (com reserva mínima de segurança ou preço mínimo exigido)
+ */
+export function evaluateInterestedBuyerClubs(
+  career: CareerSave,
+  player: Player,
+  options?: {
+    excludeClubIds?: Set<string>;
+    forLoan?: boolean;
+    requiredPriceBRL?: number;
+    allowBelowPriceQuote?: boolean;
+  }
+): InterestedBuyerCandidate[] {
+  const sellerClubId = player.clubId;
+  const excludeClubIds = options?.excludeClubIds ?? new Set<string>();
+  const forLoan = Boolean(options?.forLoan);
+  const minRequiredBudget =
+    typeof options?.requiredPriceBRL === 'number'
+      ? Math.max(0, options.requiredPriceBRL)
+      : forLoan
+        ? Math.max(150_000, player.salarioMensal * 6)
+        : Math.max(200_000, Math.round(player.valorMercado * 0.58));
+
+  // Agrupa jogadores por clube uma única vez
+  const squadByClub = new Map<string, Player[]>();
+  for (const p of career.jogadores) {
+    const arr = squadByClub.get(p.clubId);
+    if (arr) arr.push(p);
+    else squadByClub.set(p.clubId, [p]);
+  }
+
+  const results: InterestedBuyerCandidate[] = [];
+
+  for (const club of career.clubes) {
+    if (club.id === sellerClubId || club.id === career.clubIdUsuario || excludeClubIds.has(club.id)) {
+      continue;
+    }
+    if (!isBrazilianClub(club) || club.ehClubeAuxiliar) continue;
+    if (club.orcamentoAtual <= 0) continue;
+
+    const clubPlayers = squadByClub.get(club.id) ?? [];
+    // 1) Limite de elenco: clube cheio não compra até liberar vaga
+    if (clubPlayers.length >= MAX_AI_SQUAD_SIZE) continue;
+
+    // 2) Compatibilidade de OVR, divisão e reputação
+    // Série B não leva craque de OVR alto fora da realidade da divisão
+    if (club.divisao === 'B' && (player.overall >= 79 || player.overall > club.reputacao + 7)) {
+      continue;
+    }
+    // Nenhum clube compra craque muito acima da sua estatura esportiva
+    if (player.overall > club.reputacao + 6) continue;
+
+    const samePosGroup = clubPlayers
+      .filter((p) => p.posicao === player.posicao)
+      .sort((a, b) => b.overall - a.overall);
+    const samePosBest = samePosGroup[0];
+    const samePosSecond = samePosGroup[1];
+    const minPosDepth = player.posicao === 'GOL' ? 2 : 4;
+    const lacksDepth = samePosGroup.length < minPosDepth;
+
+    const isCheapYouthProspect =
+      player.idade <= 21 &&
+      player.potencial >= Math.max(club.reputacao - 4, (samePosBest?.overall ?? 68) - 1) &&
+      player.valorMercado <= club.orcamentoAtual * 0.35;
+
+    // Evita que clube compre jogador muito abaixo do nível do elenco (salvo promessa jovem barata ou carência)
+    const minUsefulOvr = lacksDepth
+      ? Math.max(58, (samePosSecond?.overall ?? samePosBest?.overall ?? 64) - 5)
+      : Math.max(60, (samePosBest?.overall ?? 65) - 5);
+
+    if (!isCheapYouthProspect && player.overall < minUsefulOvr) {
+      continue;
+    }
+
+    // Evita superlotar uma única posição específica (ex.: 5 goleiros ou 9 zagueiros)
+    const maxSamePos = player.posicao === 'GOL' ? 4 : player.posicao === 'MEI' ? 9 : 7;
+    if (samePosGroup.length >= maxSamePos && (!samePosBest || player.overall <= samePosBest.overall)) {
+      continue;
+    }
+
+    // 3) Novo salário na escala do comprador + sustentabilidade da folha (<= 70% receita média)
+    const buyerRevenue = estimateClubMonthlyRevenue(club);
+    const rawProjectedSalary = forLoan
+      ? Math.round(player.salarioMensal * (club.divisao === 'A' ? 0.8 : 0.6))
+      : calculateBaseMonthlySalary(player.posicao, player.overall, player.idade, club.reputacao, {
+          potencial: player.potencial,
+          divisao: club.divisao,
+          clubMonthlyRevenueBRL: buyerRevenue.receitaMensalTotal,
+          isYouthContract: player.ehBaseOuCoringa && player.idade <= 19,
+        });
+    const projectedSalaryBRL = forLoan
+      ? rawProjectedSalary
+      : clampSalaryToPositionCap(rawProjectedSalary, player.posicao, buyerRevenue.receitaMensalTotal);
+
+    const currentPayroll = computeClubMonthlyPayroll(
+      club,
+      clubPlayers,
+      career.jogadores
+    ).folhaTotalMensal;
+    const maxSustainablePayroll = buyerRevenue.receitaMensalTotal * 0.7;
+    if (currentPayroll + Math.round(projectedSalaryBRL * 1.12) > maxSustainablePayroll) {
+      continue;
+    }
+
+    // 4) Caixa disponível real (mantém reserva mínima de 12% do caixa para não quebrar comprando)
+    const maxAffordableBRL = roundOfferValue(Math.max(0, club.orcamentoAtual * 0.88));
+    if (!options?.allowBelowPriceQuote && club.orcamentoAtual < minRequiredBudget) {
+      continue;
+    }
+    if (!options?.allowBelowPriceQuote && maxAffordableBRL < minRequiredBudget && club.orcamentoAtual - minRequiredBudget < 500_000) {
+      continue;
+    }
+
+    // 5) Pontuação de interesse (necessidade de posição + encaixe OVR/reputação + divisão + espaço no elenco)
+    const isUpgrade = !samePosBest || player.overall > samePosBest.overall;
+    const isCloseStarter = Boolean(samePosBest && player.overall >= samePosBest.overall - 2);
+    const needsPosition = isUpgrade || isCloseStarter || lacksDepth;
+
+    const positionScore = isUpgrade ? 10 : isCloseStarter ? 6.5 : lacksDepth ? 5.5 : isCheapYouthProspect ? 4.5 : 1.5;
+    const repFit = 10 - Math.min(10, Math.abs(club.reputacao - (player.overall + 3)) / 3.5);
+    const divisionFit = forLoan
+      ? player.overall <= 72
+        ? club.divisao === 'B'
+          ? 5
+          : 2
+        : club.divisao === 'A'
+          ? 4
+          : 1
+      : player.overall >= 74
+        ? club.divisao === 'A'
+          ? 5
+          : -3
+        : player.overall <= 70
+          ? club.divisao === 'B'
+            ? 4.5
+            : 1.5
+          : club.divisao === 'A'
+            ? 3
+            : 2.5;
+    const squadRoomBonus = Math.min(3, Math.max(0, (MAX_AI_SQUAD_SIZE - clubPlayers.length) * 0.45));
+    // Pequeno bônus de folga financeira (limitado a 2 pts para não dar monopólio aos clubes mais ricos)
+    const budgetComfort = minRequiredBudget > 0
+      ? Math.min(2, Math.max(0, (club.orcamentoAtual / Math.max(1, minRequiredBudget) - 1) * 0.6))
+      : 1;
+
+    const score = Math.max(1, positionScore + repFit + divisionFit + squadRoomBonus + budgetComfort);
+    results.push({
+      club,
+      score,
+      projectedSalaryBRL,
+      maxAffordableBRL: Math.min(club.orcamentoAtual, maxAffordableBRL),
+      needsPosition,
+    });
+  }
+
+  return results.sort((a, b) => b.score - a.score);
+}
+
+export function pickInterestedBuyerClubs(
   career: CareerSave,
   player: Player,
   excludeClubIds: Set<string>,
   maxCount: number,
-  forLoan = false
+  forLoan = false,
+  requiredPriceBRL?: number
 ): Club[] {
-  const userClubId = career.clubIdUsuario;
-  const minBudget = forLoan
-    ? Math.max(150_000, player.salarioMensal * 6)
-    : Math.max(250_000, player.valorMercado * 0.58);
+  const candidates = evaluateInterestedBuyerClubs(career, player, {
+    excludeClubIds,
+    forLoan,
+    requiredPriceBRL,
+  });
+  if (candidates.length === 0) return [];
+  // Sorteio ponderado entre os melhores interessados (top 8) para garantir variedade sem perder realismo
+  const topPool = candidates.slice(0, Math.max(maxCount + 4, 8));
+  return weightedSampleWithoutReplacement(topPool, maxCount).map((c) => c.club);
+}
 
-  const candidates = career.clubes.filter((c) => {
-    if (c.id === userClubId || excludeClubIds.has(c.id)) return false;
-    if (!isBrazilianClub(c)) return false;
-    if (c.ehClubeAuxiliar) return false;
-    return c.orcamentoAtual >= minBudget;
+function pickForeignClubForPlayer(player: Player): ForeignClubDef {
+  const tier: ForeignClubDef['tier'] =
+    player.overall >= 79 ? 'ELITE' : player.overall >= 71 ? 'MID' : 'BASE';
+  const tierClubs = FOREIGN_CLUB_POOL.filter((c) => c.tier === tier);
+  const pool = tierClubs.length > 0 ? tierClubs : FOREIGN_CLUB_POOL;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/**
+ * Avalia em tempo real as opções reais de venda direta para um jogador do usuário:
+ * - Dentro da janela: venda rápida a 85% se houver comprador nacional real;
+ * - Sem comprador nacional nos 85%: calcula alternativa real de preço reduzido,
+ *   venda ao exterior (62%, removendo o atleta do futebol brasileiro) ou listagem para propostas.
+ */
+export function evaluateDirectSaleOptions(
+  career: CareerSave,
+  player: Player
+): DirectSaleEvaluation {
+  const windowStatus = getTransferWindowStatus(career.temporada.dataAtual);
+  const userSquadCount = career.jogadores.filter((p) => p.clubId === career.clubIdUsuario).length;
+  const canSellMinimumSquad = userSquadCount > MIN_USER_SQUAD_SIZE;
+  const standardPriceBRL = roundOfferValue(Math.max(100_000, player.valorMercado * DIRECT_SALE_STANDARD_RATIO));
+  const foreignPriceBRL = roundOfferValue(Math.max(75_000, player.valorMercado * FOREIGN_SALE_RATIO));
+  const foreignDiscountPct = Math.round((1 - FOREIGN_SALE_RATIO) * 100);
+  const tierSample =
+    player.overall >= 79
+      ? 'Europa / Oriente Médio / EUA'
+      : player.overall >= 71
+        ? 'Portugal / México / MLS / Leste Europeu'
+        : 'Exterior (Portugal / MLS / Ásia)';
+
+  const eligibleBuyersAtStandard = windowStatus.isMarketOpen
+    ? evaluateInterestedBuyerClubs(career, player, { requiredPriceBRL: standardPriceBRL })
+    : [];
+
+  let reducedDomesticOption: DirectSaleReducedOption | null = null;
+  let noDomesticStandardReason: string | null = null;
+
+  if (!windowStatus.isMarketOpen) {
+    noDomesticStandardReason = `Janela de transferências fechada (${windowStatus.nextWindowLabel}). Liste o atleta para receber propostas assim que reabrir.`;
+  } else if (eligibleBuyersAtStandard.length === 0) {
+    // Busca compradores nacionais compatíveis que tenham caixa para um valor menor (>= 40% do valor de mercado)
+    const minViableReduced = roundOfferValue(Math.max(100_000, player.valorMercado * 0.4));
+    const allCompatibleDomestic = evaluateInterestedBuyerClubs(career, player, {
+      allowBelowPriceQuote: true,
+    }).filter((c) => c.maxAffordableBRL >= minViableReduced && c.maxAffordableBRL < standardPriceBRL);
+
+    if (allCompatibleDomestic.length > 0) {
+      // Escolhe um patamar de preço reduzido onde os melhores interessados possam pagar
+      const sortedByCash = [...allCompatibleDomestic].sort((a, b) => b.maxAffordableBRL - a.maxAffordableBRL);
+      const anchorOffer =
+        sortedByCash.length >= 2
+          ? Math.min(sortedByCash[0].maxAffordableBRL, roundOfferValue((sortedByCash[0].maxAffordableBRL + sortedByCash[1].maxAffordableBRL) * 0.52))
+          : sortedByCash[0].maxAffordableBRL;
+      const reducedPriceBRL = Math.min(
+        standardPriceBRL - 50_000,
+        Math.max(minViableReduced, roundOfferValue(anchorOffer))
+      );
+      const buyersAtReduced = allCompatibleDomestic.filter(
+        (c) => c.club.orcamentoAtual >= reducedPriceBRL && (c.maxAffordableBRL >= reducedPriceBRL || c.club.orcamentoAtual - reducedPriceBRL >= 500_000)
+      );
+      if (buyersAtReduced.length > 0 && reducedPriceBRL > 0) {
+        reducedDomesticOption = {
+          priceBRL: reducedPriceBRL,
+          discountPct: Math.max(16, Math.round((1 - reducedPriceBRL / Math.max(1, player.valorMercado)) * 100)),
+          eligibleBuyersCount: buyersAtReduced.length,
+          sampleClubNames: buyersAtReduced.slice(0, 3).map((b) => b.club.nome),
+        };
+      }
+    }
+
+    noDomesticStandardReason =
+      'Nenhum clube brasileiro com interesse e espaço na folha/elenco tem caixa disponível para pagar 85% do valor de mercado agora.';
+  }
+
+  return {
+    isWindowOpen: windowStatus.isMarketOpen,
+    windowStatus,
+    canSellMinimumSquad,
+    standardPriceBRL,
+    eligibleBuyersAtStandard,
+    reducedDomesticOption,
+    foreignOption: {
+      priceBRL: foreignPriceBRL,
+      discountPct: foreignDiscountPct,
+      sampleDestinationLabel: tierSample,
+    },
+    noDomesticStandardReason,
+  };
+}
+
+/**
+ * Executa a venda direta com consistência financeira e esportiva 100% real:
+ * - Nunca cria dinheiro sem pagador real;
+ * - Sorteio ponderado entre compradores brasileiros interessados;
+ * - Debita caixa do comprador, credita no usuário, transfere o jogador com salário recalibrado
+ *   (dentro do teto da posição) e atualiza escalação/banco de ambos os clubes;
+ * - Na venda para o exterior, o dinheiro entra de fora e o atleta sai do futebol brasileiro.
+ */
+export function executeDirectSale(
+  career: CareerSave,
+  playerId: string,
+  mode: DirectSaleMode = { kind: 'DOMESTIC_STANDARD' }
+): DirectSaleExecutionResult {
+  const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario);
+  if (!userClub) {
+    return { ok: false, career, message: 'Clube do usuário não encontrado.' };
+  }
+
+  const player = career.jogadores.find((p) => p.id === playerId && p.clubId === userClub.id);
+  if (!player) {
+    return { ok: false, career, message: 'Jogador não encontrado no seu elenco.' };
+  }
+  if (player.emprestimo) {
+    return { ok: false, career, message: 'Jogadores emprestados não podem ser negociados por venda direta.' };
+  }
+
+  const evaluation = evaluateDirectSaleOptions(career, player);
+  if (!evaluation.isWindowOpen) {
+    return {
+      ok: false,
+      career,
+      message: `Venda direta indisponível: janela de transferências fechada (${evaluation.windowStatus.nextWindowLabel}).`,
+      evaluation,
+    };
+  }
+  if (!evaluation.canSellMinimumSquad) {
+    return {
+      ok: false,
+      career,
+      message: `Elenco mínimo atingido (${MIN_USER_SQUAD_SIZE} atletas). Contrate antes de vender outro jogador.`,
+      evaluation,
+    };
+  }
+
+  const ts = Date.now();
+  const currentDate = career.temporada.dataAtual;
+
+  // Cancela propostas pendentes e pedidos de transferência do jogador vendido
+  const nextOffers = (career.propostasRecebidas ?? []).map((o) =>
+    o.playerId === player.id && o.status === 'PENDENTE'
+      ? { ...o, status: 'RECUSADA' as const }
+      : o
+  );
+  const nextRequests = (career.pedidosTransferencia ?? []).map((r) =>
+    r.playerId === player.id && r.status === 'PENDENTE'
+      ? { ...r, status: 'ATENDIDO' as const }
+      : r
+  );
+
+  // ==================== CAMINHO B: VENDA PARA O EXTERIOR ====================
+  if (mode.kind === 'FOREIGN') {
+    const foreignClub = pickForeignClubForPlayer(player);
+    const salePriceBRL = evaluation.foreignOption.priceBRL;
+    const updatedPlayers = career.jogadores.filter((p) => p.id !== player.id);
+    const remainingUserPlayers = updatedPlayers.filter((p) => p.clubId === userClub.id);
+    const updatedUserStarters = userClub.tatica.titularesIds.filter((id) => id !== player.id);
+    const nextXI =
+      updatedUserStarters.length === 11
+        ? updatedUserStarters
+        : selectBestStartingXI(remainingUserPlayers, userClub.tatica.formacao);
+    const nextBench = selectBestBench(remainingUserPlayers, nextXI, MAX_BENCH_SIZE);
+
+    const updatedClubs = career.clubes.map((c) =>
+      c.id === userClub.id
+        ? {
+            ...c,
+            orcamentoAtual: c.orcamentoAtual + salePriceBRL,
+            tatica: {
+              ...c.tatica,
+              titularesIds: nextXI,
+              reservasIds: nextBench,
+              capitaoId:
+                c.tatica.capitaoId && nextXI.includes(c.tatica.capitaoId)
+                  ? c.tatica.capitaoId
+                  : nextXI[0],
+            },
+          }
+        : c
+    );
+
+    const saleNews: NewsItem = {
+      id: `news-sell-ext-${ts}`,
+      eventKey: `transfer-lifecycle:${player.id}`,
+      data: currentDate,
+      titulo: `${userClub.nome} negocia ${player.nome} com ${foreignClub.nome}`,
+      resumo: `Venda para o mercado internacional fechada por ${formatCurrencyBRL(salePriceBRL, true)}. O atleta deixa o futebol brasileiro.`,
+      tipo: 'VENDA',
+      playerId: player.id,
+      clubId: userClub.id,
+      fromClubId: userClub.id,
+      valor: salePriceBRL,
+    };
+
+    const record: MarketTransferRecord = {
+      id: `mkt-sell-ext-${ts}-${player.id.slice(-4)}`,
+      data: currentDate,
+      tipo: 'COMPRA',
+      playerId: player.id,
+      playerNome: player.nome,
+      posicao: player.posicao,
+      overall: player.overall,
+      idade: player.idade,
+      fromClubId: userClub.id,
+      fromClubNome: userClub.nome,
+      toClubId: null,
+      toClubNome: foreignClub.nome,
+      valorBRL: salePriceBRL,
+      detalhe: 'Venda para o exterior',
+      envolveUsuario: true,
+    };
+
+    const nextCareer: CareerSave = {
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      clubes: updatedClubs,
+      jogadores: updatedPlayers,
+      propostasRecebidas: nextOffers,
+      pedidosTransferencia: nextRequests,
+      financasEstado: syncClubFinancialHealth(
+        userClub.orcamentoAtual + salePriceBRL,
+        career.financasEstado,
+        currentDate
+      ),
+      movimentacoesMercado: [record, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
+      financasHistorico: [
+        ...career.financasHistorico,
+        {
+          id: `tx-sell-ext-${ts}`,
+          data: currentDate,
+          descricao: `Venda para o exterior — ${player.nome} (${foreignClub.nome})`,
+          categoria: 'TRANSFERENCIA',
+          valor: salePriceBRL,
+        },
+      ],
+      noticias: upsertNewsItems(career.noticias, saleNews, 50),
+    };
+
+    return {
+      ok: true,
+      career: nextCareer,
+      message: `${player.nome} vendido ao exterior (${foreignClub.nome}) por ${formatCurrencyBRL(salePriceBRL, true)}.`,
+      buyerClubName: foreignClub.nome,
+      buyerClubId: null,
+      salePriceBRL,
+      isForeignSale: true,
+      evaluation,
+    };
+  }
+
+  // ==================== CAMINHO A: VENDA DIRETA NACIONAL (85% OU PREÇO REDUZIDO) ====================
+  const targetPriceBRL =
+    mode.kind === 'DOMESTIC_REDUCED'
+      ? Math.max(50_000, roundOfferValue(mode.priceBRL))
+      : evaluation.standardPriceBRL;
+
+  const eligibleBuyers = evaluateInterestedBuyerClubs(career, player, {
+    requiredPriceBRL: targetPriceBRL,
   });
 
-  const scored = candidates
-    .map((club) => {
-      const clubPlayers = career.jogadores.filter((p) => p.clubId === club.id);
-      const samePosBest = clubPlayers
-        .filter((p) => p.posicao === player.posicao)
-        .sort((a, b) => b.overall - a.overall)[0];
-      const needsPosition = !samePosBest || player.overall >= samePosBest.overall - 2;
-      const repFit = 10 - Math.min(10, Math.abs(club.reputacao - (player.overall + 4)) / 4);
-      const divisionFit = forLoan
-        ? player.overall <= 72
-          ? club.divisao === 'B'
-            ? 5
-            : 2
-          : club.divisao === 'A'
-            ? 4
-            : 1
-        : player.overall >= 74
-          ? club.divisao === 'A'
-            ? 5
-            : -2
-          : club.divisao === 'B'
-            ? 3
-            : 1;
-      const score = (needsPosition ? 6 : 1) + repFit + divisionFit + Math.random() * 4;
-      return { club, score };
-    })
-    .sort((a, b) => b.score - a.score);
+  if (eligibleBuyers.length === 0) {
+    return {
+      ok: false,
+      career,
+      message:
+        'Nenhum clube brasileiro interessado tem caixa e margem salarial para pagar esse valor. Reduza o preço, venda ao exterior ou liste o atleta para aguardar propostas.',
+      evaluation,
+    };
+  }
 
-  return scored.slice(0, maxCount).map((item) => item.club);
+  // Sorteio ponderado entre os clubes interessados (top 8 por pontuação de interesse)
+  const [selected] = weightedSampleWithoutReplacement(
+    eligibleBuyers.slice(0, 8),
+    1
+  );
+  const buyer = selected.club;
+  const buyerSquadBefore = career.jogadores.filter((p) => p.clubId === buyer.id);
+
+  // Novo contrato coerente com a escala salarial e teto da posição
+  const newSalaryBRL = selected.projectedSalaryBRL;
+  const newContractYears = player.idade >= 33 ? 1 : player.idade >= 30 ? 2 : player.idade <= 23 ? 4 : 3;
+  const newShirtNumber = allocateShirtNumber(player.numeroCamisa, buyerSquadBefore);
+  const newRole = inferSquadRoleForBuyer(player, buyerSquadBefore);
+  const newClauseBRL = getPlayerReleaseClauseBRL(
+    { ...player, salarioMensal: newSalaryBRL },
+    buyer.reputacao
+  );
+
+  const updatedPlayers = career.jogadores.map((p) =>
+    p.id === player.id
+      ? {
+          ...p,
+          clubId: buyer.id,
+          numeroCamisa: newShirtNumber,
+          salarioMensal: newSalaryBRL,
+          contratoAteAno: career.temporada.ano + newContractYears,
+          clausulaRescisaoBRL: newClauseBRL,
+          papelElenco: newRole,
+          listadoTransferencia: false,
+          pediuTransferencia: false,
+          motivoInsatisfacao: undefined,
+          emprestimo: null,
+          atributos: {
+            ...p.atributos,
+            moral: Math.min(95, Math.max(68, p.atributos.moral + 6)),
+          },
+        }
+      : p
+  );
+
+  const remainingUserPlayers = updatedPlayers.filter((p) => p.clubId === userClub.id);
+  const updatedUserStarters = userClub.tatica.titularesIds.filter((id) => id !== player.id);
+  const nextUserXI =
+    updatedUserStarters.length === 11
+      ? updatedUserStarters
+      : selectBestStartingXI(remainingUserPlayers, userClub.tatica.formacao);
+  const nextUserBench = selectBestBench(remainingUserPlayers, nextUserXI, MAX_BENCH_SIZE);
+
+  const buyerSquadAfter = updatedPlayers.filter((p) => p.clubId === buyer.id);
+  const nextBuyerXI = selectBestStartingXI(buyerSquadAfter, buyer.tatica.formacao);
+  const nextBuyerBench = selectBestBench(buyerSquadAfter, nextBuyerXI, MAX_BENCH_SIZE);
+
+  // Conservação estrita de dinheiro: debita do comprador e credita no usuário
+  const updatedClubs = career.clubes.map((c) => {
+    if (c.id === userClub.id) {
+      return {
+        ...c,
+        orcamentoAtual: c.orcamentoAtual + targetPriceBRL,
+        tatica: {
+          ...c.tatica,
+          titularesIds: nextUserXI,
+          reservasIds: nextUserBench,
+          capitaoId:
+            c.tatica.capitaoId && nextUserXI.includes(c.tatica.capitaoId)
+              ? c.tatica.capitaoId
+              : nextUserXI[0],
+        },
+      };
+    }
+    if (c.id === buyer.id) {
+      return {
+        ...c,
+        orcamentoAtual: Math.max(0, c.orcamentoAtual - targetPriceBRL),
+        tatica: {
+          ...c.tatica,
+          titularesIds: nextBuyerXI,
+          reservasIds: nextBuyerBench,
+          capitaoId:
+            c.tatica.capitaoId && nextBuyerXI.includes(c.tatica.capitaoId)
+              ? c.tatica.capitaoId
+              : nextBuyerXI[0],
+        },
+      };
+    }
+    return c;
+  });
+
+  const saleDetail =
+    mode.kind === 'DOMESTIC_REDUCED'
+      ? `Venda direta (preço reduzido · contrato até ${career.temporada.ano + newContractYears})`
+      : `Venda direta (contrato até ${career.temporada.ano + newContractYears})`;
+
+  const saleNews: NewsItem = {
+    id: `news-sell-${ts}`,
+    eventKey: `transfer-lifecycle:${player.id}`,
+    data: currentDate,
+    titulo: `${userClub.nome} conclui venda de ${player.nome} para o ${buyer.nome}`,
+    resumo: `Negócio fechado por ${formatCurrencyBRL(targetPriceBRL, true)}. O atleta assina com o ${buyer.nome} até ${
+      career.temporada.ano + newContractYears
+    } (${formatCurrencyBRL(newSalaryBRL, true)}/mês).`,
+    tipo: 'VENDA',
+    playerId: player.id,
+    clubId: buyer.id,
+    fromClubId: userClub.id,
+    valor: targetPriceBRL,
+  };
+
+  const directSaleRecord: MarketTransferRecord = {
+    id: `mkt-sell-${ts}-${player.id.slice(-4)}`,
+    data: currentDate,
+    tipo: 'COMPRA',
+    playerId: player.id,
+    playerNome: player.nome,
+    posicao: player.posicao,
+    overall: player.overall,
+    idade: player.idade,
+    fromClubId: userClub.id,
+    fromClubNome: userClub.nome,
+    toClubId: buyer.id,
+    toClubNome: buyer.nome,
+    valorBRL: targetPriceBRL,
+    detalhe: saleDetail,
+    envolveUsuario: true,
+  };
+
+  const nextCareer: CareerSave = {
+    ...career,
+    atualizadoEm: new Date().toISOString(),
+    clubes: updatedClubs,
+    jogadores: updatedPlayers,
+    propostasRecebidas: nextOffers,
+    pedidosTransferencia: nextRequests,
+    financasEstado: syncClubFinancialHealth(
+      userClub.orcamentoAtual + targetPriceBRL,
+      career.financasEstado,
+      currentDate
+    ),
+    movimentacoesMercado: [directSaleRecord, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
+    financasHistorico: [
+      ...career.financasHistorico,
+      {
+        id: `tx-sell-${ts}`,
+        data: currentDate,
+        descricao: `Venda de ${player.nome} para ${buyer.nome}`,
+        categoria: 'TRANSFERENCIA',
+        valor: targetPriceBRL,
+      },
+    ],
+    noticias: upsertNewsItems(career.noticias, saleNews, 50),
+  };
+
+  return {
+    ok: true,
+    career: nextCareer,
+    message: `${player.nome} vendido para o ${buyer.nome} por ${formatCurrencyBRL(targetPriceBRL, true)}.`,
+    buyerClubName: buyer.nome,
+    buyerClubId: buyer.id,
+    salePriceBRL: targetPriceBRL,
+    newPlayerSalaryBRL: newSalaryBRL,
+    isForeignSale: false,
+    evaluation,
+  };
 }
 
 export function createIncomingOffersForListedPlayer(
@@ -585,16 +1299,23 @@ export function processAiClubTransfersTick(
 
     const neededPos = findWeakestPosition(buyer);
     const buyerSquad = getSquad(buyer.id);
+    // Clube da IA com elenco cheio não contrata até liberar vaga
+    if (buyerSquad.length >= MAX_AI_SQUAD_SIZE) continue;
+
     const buyerRevenue = estimateClubMonthlyRevenue(buyer);
     const buyerPayroll = computeClubMonthlyPayroll(buyer, buyerSquad, workingPlayers).folhaTotalMensal;
     const maxAiPayroll = buyerRevenue.receitaMensalTotal * 0.68;
     const computeAiSignedSalary = (p: Player) =>
-      calculateBaseMonthlySalary(p.posicao, p.overall, p.idade, buyer.reputacao, {
-        potencial: p.potencial,
-        divisao: buyer.divisao,
-        clubMonthlyRevenueBRL: buyerRevenue.receitaMensalTotal,
-        isYouthContract: p.ehBaseOuCoringa && p.idade <= 19,
-      });
+      clampSalaryToPositionCap(
+        calculateBaseMonthlySalary(p.posicao, p.overall, p.idade, buyer.reputacao, {
+          potencial: p.potencial,
+          divisao: buyer.divisao,
+          clubMonthlyRevenueBRL: buyerRevenue.receitaMensalTotal,
+          isYouthContract: p.ehBaseOuCoringa && p.idade <= 19,
+        }),
+        p.posicao,
+        buyerRevenue.receitaMensalTotal
+      );
     const canSustainNewWage = (addedMonthlyWage: number) =>
       buyerPayroll + Math.round(addedMonthlyWage * 1.12) <= maxAiPayroll;
 
@@ -610,7 +1331,8 @@ export function processAiClubTransfersTick(
           p.clubId !== FREE_AGENT_CLUB_ID ||
           p.posicao !== neededPos ||
           p.overall < Math.max(63, buyerBestAtPos - 4) ||
-          p.overall > buyer.reputacao + 5
+          p.overall > buyer.reputacao + 5 ||
+          (buyer.divisao === 'B' && p.overall >= 79)
         ) {
           return false;
         }
@@ -622,7 +1344,9 @@ export function processAiClubTransfersTick(
         const target = freeCandidates[Math.floor(Math.random() * Math.min(3, freeCandidates.length))];
         const signedSalary = computeAiSignedSalary(target);
         const luvas = roundOfferValue(Math.max(80_000, signedSalary * 3.5));
-        const nextBudget = Math.max(0, buyer.orcamentoAtual - luvas);
+        if (buyer.orcamentoAtual < luvas) continue;
+        const nextBudget = buyer.orcamentoAtual - luvas;
+        const nextShirt = allocateShirtNumber(target.numeroCamisa, buyerSquad);
 
         clubMap.set(buyer.id, { ...buyer, orcamentoAtual: nextBudget });
         workingPlayers = workingPlayers.map((p) =>
@@ -630,6 +1354,7 @@ export function processAiClubTransfersTick(
             ? {
                 ...p,
                 clubId: buyer.id,
+                numeroCamisa: nextShirt,
                 salarioMensal: signedSalary,
                 listadoTransferencia: false,
                 emprestimo: null,
@@ -774,6 +1499,7 @@ export function processAiClubTransfersTick(
       if (p.valorMercado > maxAffordable || p.valorMercado < 400_000) return false;
       if (p.overall < Math.max(66, buyerBestAtPos - 2)) return false;
       if (p.overall > buyer.reputacao + 5) return false;
+      if (buyer.divisao === 'B' && p.overall >= 79) return false;
       const sellerSquad = getSquad(seller.id);
       if (sellerSquad.length <= 21) return false;
       const sellerSamePos = sellerSquad.filter((x) => x.posicao === p.posicao).length;
@@ -799,17 +1525,20 @@ export function processAiClubTransfersTick(
     const fee = roundOfferValue(
       Math.min(maxAffordable, Math.max(400_000, target.valorMercado * (0.94 + Math.random() * 0.22)))
     );
+    if (buyer.orcamentoAtual < fee) continue;
 
-    clubMap.set(buyer.id, { ...buyer, orcamentoAtual: Math.max(0, buyer.orcamentoAtual - fee) });
+    clubMap.set(buyer.id, { ...buyer, orcamentoAtual: buyer.orcamentoAtual - fee });
     clubMap.set(seller.id, { ...seller, orcamentoAtual: seller.orcamentoAtual + fee });
 
     const newContractYears = target.idade >= 32 ? 2 : target.idade <= 23 ? 4 : 3;
     const signedSalary = computeAiSignedSalary(target);
+    const nextShirt = allocateShirtNumber(target.numeroCamisa, buyerSquad);
     workingPlayers = workingPlayers.map((p) =>
       p.id === target.id
         ? {
             ...p,
             clubId: buyer.id,
+            numeroCamisa: nextShirt,
             salarioMensal: signedSalary,
             listadoTransferencia: false,
             emprestimo: null,

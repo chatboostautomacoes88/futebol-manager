@@ -41,7 +41,12 @@ import {
   getPlayerReleaseClauseBRL,
   getUpfrontTransferCost,
 } from './engine/transferNegotiation';
-import { createIncomingOffersForListedPlayer, getTransferWindowStatus } from './engine/transferWindow';
+import {
+  DirectSaleMode,
+  createIncomingOffersForListedPlayer,
+  executeDirectSale,
+  getTransferWindowStatus,
+} from './engine/transferWindow';
 import {
   activateSponsorOffer,
   buildActiveSponsorRenewalOffer,
@@ -55,7 +60,11 @@ import {
   normalizeLegacyCareerFinances,
   syncClubFinancialHealth,
 } from './engine/financeEngine';
-import { clampSalaryToPositionCap } from './engine/salaryEngine';
+import {
+  calculateBaseMonthlySalary,
+  clampSalaryToPositionCap,
+  estimateClubMonthlyRevenue,
+} from './engine/salaryEngine';
 import { formatCurrencyBRL, formatDateBR, sanitizeImageUrl } from './engine/formatters';
 import { parseCareerJson } from './engine/storage';
 import { upsertNewsItems } from './engine/newsFeed';
@@ -746,12 +755,63 @@ export default function App() {
     if (!player || !buyer) return;
 
     const isLoanOffer = offer.tipo === 'EMPRESTIMO';
+
+    // Consistência financeira estrita: comprador precisa ter caixa real para honrar a proposta
+    if (buyer.orcamentoAtual < offer.valorBRL) {
+      setCareer({
+        ...career,
+        atualizadoEm: new Date().toISOString(),
+        propostasRecebidas: (career.propostasRecebidas ?? []).map((o) =>
+          o.id === offerId
+            ? {
+                ...o,
+                status: 'RECUSADA' as const,
+                mensagem: `${buyer.nome} retirou a proposta por indisponibilidade de caixa no momento.`,
+              }
+            : o
+        ),
+      });
+      showToast(
+        `${buyer.nome} não tem mais caixa suficiente (${formatCurrencyBRL(
+          buyer.orcamentoAtual,
+          true
+        )}) e retirou a proposta.`
+      );
+      return;
+    }
+
+    const buyerSquadBefore = career.jogadores.filter((p) => p.clubId === buyer.id);
+    const usedBuyerShirts = new Set(buyerSquadBefore.map((p) => p.numeroCamisa));
+    let newBuyerShirt = player.numeroCamisa;
+    if (usedBuyerShirts.has(newBuyerShirt)) {
+      for (let n = 1; n <= 99; n++) {
+        if (!usedBuyerShirts.has(n)) {
+          newBuyerShirt = n;
+          break;
+        }
+      }
+    }
+
+    const buyerRevenue = estimateClubMonthlyRevenue(buyer);
+    const newPermanentSalary = clampSalaryToPositionCap(
+      calculateBaseMonthlySalary(player.posicao, player.overall, player.idade, buyer.reputacao, {
+        potencial: player.potencial,
+        divisao: buyer.divisao,
+        clubMonthlyRevenueBRL: buyerRevenue.receitaMensalTotal,
+        isYouthContract: player.ehBaseOuCoringa && player.idade <= 19,
+      }),
+      player.posicao,
+      buyerRevenue.receitaMensalTotal
+    );
+    const newContractYears = player.idade >= 33 ? 1 : player.idade >= 30 ? 2 : player.idade <= 23 ? 4 : 3;
+
     const updatedPlayers = career.jogadores.map((p) =>
       p.id === player.id
         ? isLoanOffer
           ? {
               ...p,
               clubId: buyer.id,
+              numeroCamisa: newBuyerShirt,
               listadoTransferencia: false,
               emprestimo: {
                 clubeOrigemId: userClub.id,
@@ -766,9 +826,21 @@ export default function App() {
           : {
               ...p,
               clubId: buyer.id,
+              numeroCamisa: newBuyerShirt,
+              salarioMensal: newPermanentSalary,
+              contratoAteAno: career.temporada.ano + newContractYears,
               listadoTransferencia: false,
+              pediuTransferencia: false,
+              motivoInsatisfacao: undefined,
               emprestimo: null,
-              clausulaRescisaoBRL: getPlayerReleaseClauseBRL(p, buyer.reputacao),
+              clausulaRescisaoBRL: getPlayerReleaseClauseBRL(
+                { ...p, salarioMensal: newPermanentSalary },
+                buyer.reputacao
+              ),
+              atributos: {
+                ...p.atributos,
+                moral: Math.min(95, Math.max(68, p.atributos.moral + 6)),
+              },
             }
         : p
     );
@@ -798,15 +870,21 @@ export default function App() {
         };
       }
       if (c.id === buyer.id) {
-        const buyerSquad = updatedPlayers.filter((p) => p.clubId === buyer.id);
-        const healedBuyer = autoReplaceUnavailableStarters(
-          { ...c, orcamentoAtual: Math.max(0, c.orcamentoAtual - offer.valorBRL) },
-          buyerSquad
-        );
+        const buyerSquadAfter = updatedPlayers.filter((p) => p.clubId === buyer.id);
+        const buyerXI = selectBestStartingXI(buyerSquadAfter, c.tatica.formacao);
+        const buyerBench = selectBestBench(buyerSquadAfter, buyerXI, MAX_BENCH_SIZE);
         return {
           ...c,
-          orcamentoAtual: Math.max(0, c.orcamentoAtual - offer.valorBRL),
-          tatica: healedBuyer.tactics,
+          orcamentoAtual: c.orcamentoAtual - offer.valorBRL,
+          tatica: {
+            ...c.tatica,
+            titularesIds: buyerXI,
+            reservasIds: buyerBench,
+            capitaoId:
+              c.tatica.capitaoId && buyerXI.includes(c.tatica.capitaoId)
+                ? c.tatica.capitaoId
+                : buyerXI[0],
+          },
         };
       }
       return c;
@@ -1912,105 +1990,20 @@ export default function App() {
     showToast(cleaned ? 'Foto do jogador atualizada e salva na Base Oficial.' : 'Foto restaurada para o avatar padrão.');
   };
 
-  const handleSellPlayer = (playerId: string) => {
-    if (!career || !userClub) return;
-    const player = career.jogadores.find((p) => p.id === playerId && p.clubId === userClub.id);
-    if (!player) return;
-
-    const saleValue = Math.round(player.valorMercado * 0.85);
-    const buyer =
-      career.clubes.find((c) => c.id !== userClub.id && c.orcamentoAtual >= saleValue) ??
-      career.clubes.find((c) => c.id !== userClub.id)!;
-
-    const updatedPlayers = career.jogadores.map((p) =>
-      p.id === player.id
-        ? { ...p, clubId: buyer.id, listadoTransferencia: false }
-        : p
-    );
-
-    const remainingUserPlayers = updatedPlayers.filter((p) => p.clubId === userClub.id);
-    const updatedUserStarters = userClub.tatica.titularesIds.filter((id) => id !== player.id);
-    const nextXI =
-      updatedUserStarters.length === 11
-        ? updatedUserStarters
-        : selectBestStartingXI(remainingUserPlayers, userClub.tatica.formacao);
-    const updatedBench = (userClub.tatica.reservasIds ?? []).filter(
-      (id) => id !== player.id && !nextXI.includes(id)
-    );
-
-    const updatedClubs = career.clubes.map((c) => {
-      if (c.id === userClub.id) {
-        return {
-          ...c,
-          orcamentoAtual: c.orcamentoAtual + saleValue,
-          tatica: {
-            ...c.tatica,
-            titularesIds: nextXI,
-            reservasIds:
-              updatedBench.length >= MAX_BENCH_SIZE
-                ? updatedBench.slice(0, MAX_BENCH_SIZE)
-                : selectBestBench(remainingUserPlayers, nextXI, MAX_BENCH_SIZE),
-          },
-        };
-      }
-      return c;
-    });
-
-    const saleNews: NewsItem = {
-      id: `news-sell-${Date.now()}`,
-      eventKey: `transfer-lifecycle:${player.id}`,
-      data: career.temporada.dataAtual,
-      titulo: `${userClub.nome} conclui venda de ${player.nome} para o ${buyer.nome}`,
-      resumo: `Negócio fechado por ${formatCurrencyBRL(saleValue, true)}, reforçando o caixa do clube para novas investidas.`,
-      tipo: 'VENDA',
-      playerId: player.id,
-      clubId: buyer.id,
-      fromClubId: userClub.id,
-      valor: saleValue,
-    };
-
-    const nextUserCashAfterSale = userClub.orcamentoAtual + saleValue;
-    const directSaleRecord: MarketTransferRecord = {
-      id: `mkt-sell-${Date.now()}-${player.id.slice(-4)}`,
-      data: career.temporada.dataAtual,
-      tipo: 'COMPRA',
-      playerId: player.id,
-      playerNome: player.nome,
-      posicao: player.posicao,
-      overall: player.overall,
-      idade: player.idade,
-      fromClubId: userClub.id,
-      fromClubNome: userClub.nome,
-      toClubId: buyer.id,
-      toClubNome: buyer.nome,
-      valorBRL: saleValue,
-      detalhe: 'Venda direta',
-      envolveUsuario: true,
-    };
-    setCareer({
-      ...career,
-      atualizadoEm: new Date().toISOString(),
-      clubes: updatedClubs,
-      jogadores: updatedPlayers,
-      financasEstado: syncClubFinancialHealth(
-        nextUserCashAfterSale,
-        career.financasEstado,
-        career.temporada.dataAtual
-      ),
-      movimentacoesMercado: [directSaleRecord, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
-      financasHistorico: [
-        ...career.financasHistorico,
-        {
-          id: `tx-sell-${Date.now()}`,
-          data: career.temporada.dataAtual,
-          descricao: `Venda de ${player.nome} para ${buyer.nome}`,
-          categoria: 'TRANSFERENCIA',
-          valor: saleValue,
-        },
-      ],
-      noticias: upsertNewsItems(career.noticias, saleNews, 50),
-    });
-    showToast(`${player.nome} vendido para o ${buyer.nome}.`);
+  const handleSellPlayer = (
+    playerId: string,
+    mode: DirectSaleMode = { kind: 'DOMESTIC_STANDARD' }
+  ): boolean => {
+    if (!career || !userClub) return false;
+    const result = executeDirectSale(career, playerId, mode);
+    if (!result.ok) {
+      showToast(result.message);
+      return false;
+    }
+    setCareer(result.career);
+    soundEngine.playSaveConfirm();
+    showToast(result.message);
+    return true;
   };
 
   const handleCompleteLoanIn = (payload: CompletedLoanInPayload): boolean => {

@@ -46,7 +46,12 @@ import {
   getPlayerReleaseClauseBRL,
   isFreeAgentPlayer,
 } from '../../engine/transferNegotiation';
-import { getTransferWindowStatus } from '../../engine/transferWindow';
+import {
+  DirectSaleMode,
+  MIN_USER_SQUAD_SIZE,
+  evaluateDirectSaleOptions,
+  getTransferWindowStatus,
+} from '../../engine/transferWindow';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { ClubBadge } from '../ClubBadge';
 import { EmptyStateCard } from '../EmptyStateCard';
@@ -67,7 +72,7 @@ interface MarketViewProps {
   onCompleteContractRenewal?: (payload: CompletedRenewalPayload) => boolean | void;
   onRenewalFailedTransferRequest?: (playerId: string, reason: string) => void;
   onRespondTransferRequest?: (requestId: string, action: 'LIST' | 'REJECT') => void;
-  onSellPlayer: (playerId: string) => void;
+  onSellPlayer: (playerId: string, mode?: DirectSaleMode) => boolean | void;
   onAcceptOffer?: (offerId: string) => void;
   onRejectOffer?: (offerId: string) => void;
   onCounterOffer?: (offerId: string, requestedValueBRL: number) => void;
@@ -240,6 +245,11 @@ export function MarketView({
   const inspectedPlayer = useMemo(
     () => (inspectedPlayerId ? career.jogadores.find((p) => p.id === inspectedPlayerId) ?? null : null),
     [career.jogadores, inspectedPlayerId]
+  );
+
+  const directSaleEval = useMemo(
+    () => (confirmSellPlayer ? evaluateDirectSaleOptions(career, confirmSellPlayer) : null),
+    [career, confirmSellPlayer]
   );
 
   const openPlayerInspector = (player: Player) => {
@@ -1461,7 +1471,7 @@ export function MarketView({
                               </button>
                               <button
                                 type="button"
-                                disabled={userSquadCount <= 16}
+                                disabled={userSquadCount <= MIN_USER_SQUAD_SIZE || Boolean(player.emprestimo)}
                                 onClick={() => setConfirmSellPlayer(player)}
                                 className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-35 transition-colors cursor-pointer"
                               >
@@ -1567,7 +1577,7 @@ export function MarketView({
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={userSquadCount <= 16}
+                                    disabled={userSquadCount <= MIN_USER_SQUAD_SIZE || Boolean(player.emprestimo)}
                                     onClick={() => setConfirmSellPlayer(player)}
                                     className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-35 cursor-pointer"
                                   >
@@ -1800,37 +1810,233 @@ export function MarketView({
         </div>
       )}
 
-      {/* Confirm Sale Modal */}
-      {confirmSellPlayer && (
+      {/* Confirm Direct Sale Modal (Real Market Buyers + Alternatives) */}
+      {confirmSellPlayer && directSaleEval && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-100">Confirmar Venda de Atleta</h3>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              Deseja negociar <strong>{confirmSellPlayer.nome}</strong> imediatamente por{' '}
-              <strong className="font-mono text-emerald-400">
-                {formatCurrencyBRL(Math.round(confirmSellPlayer.valorMercado * 0.85))}
-              </strong>{' '}
-              (85% do valor de mercado)?
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-lg p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-100">
+                  Venda Direta — {confirmSellPlayer.nome}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 font-mono">
+                  {confirmSellPlayer.posicao} · OVR {confirmSellPlayer.overall} · {confirmSellPlayer.idade} anos · Valor de mercado {formatCurrencyBRL(confirmSellPlayer.valorMercado, true)}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setConfirmSellPlayer(null)}
-                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                aria-label="Fechar venda direta"
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
               >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSellPlayer(confirmSellPlayer.id);
-                  setConfirmSellPlayer(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
-              >
-                Confirmar Venda
+                <X className="w-4 h-4" />
               </button>
             </div>
+
+            {!directSaleEval.isWindowOpen ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3.5 text-xs text-amber-200 space-y-1.5">
+                  <div className="font-semibold text-amber-100">
+                    Venda direta indisponível fora da janela de transferências
+                  </div>
+                  <p className="leading-relaxed">
+                    {directSaleEval.noDomesticStandardReason}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSellPlayer(null)}
+                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                  {!confirmSellPlayer.listadoTransferencia && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleTransferList(confirmSellPlayer.id);
+                        setConfirmSellPlayer(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                      Listar para Transferência
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : !directSaleEval.canSellMinimumSquad ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-200">
+                  Seu elenco atingiu o mínimo de {MIN_USER_SQUAD_SIZE} jogadores. Contrate um substituto antes de vender.
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSellPlayer(null)}
+                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            ) : directSaleEval.eligibleBuyersAtStandard.length > 0 ? (
+              <div className="space-y-4">
+                <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Saída rápida (85% do valor)</span>
+                    <span className="font-mono text-base font-bold text-emerald-400 tabular-nums">
+                      {formatCurrencyBRL(directSaleEval.standardPriceBRL)}
+                    </span>
+                  </div>
+                  <div className="text-slate-300 leading-relaxed">
+                    <strong className="text-emerald-300">
+                      {directSaleEval.eligibleBuyersAtStandard.length} clube(s) brasileiro(s) interessado(s)
+                    </strong>{' '}
+                    com caixa, vaga no elenco e espaço na folha salarial:{' '}
+                    <span className="text-slate-400">
+                      {directSaleEval.eligibleBuyersAtStandard
+                        .slice(0, 4)
+                        .map((b) => b.club.nome)
+                        .join(', ')}
+                      {directSaleEval.eligibleBuyersAtStandard.length > 4 ? ' e outros' : ''}.
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+                    Dica: aguardar ofertas na aba <strong className="text-slate-200">Propostas</strong> pode render entre 95% e 115% do valor de mercado.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSellPlayer(null)}
+                    className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  {!confirmSellPlayer.listadoTransferencia && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleTransferList(confirmSellPlayer.id);
+                        setConfirmSellPlayer(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                      Listar p/ Propostas
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ok = onSellPlayer(confirmSellPlayer.id, { kind: 'DOMESTIC_STANDARD' });
+                      if (ok !== false) setConfirmSellPlayer(null);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-bold text-slate-950 cursor-pointer"
+                  >
+                    Vender Agora (85%)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3.5 text-xs text-amber-200 space-y-1">
+                  <div className="font-semibold text-amber-100">
+                    Sem comprador brasileiro a 85% ({formatCurrencyBRL(directSaleEval.standardPriceBRL, true)})
+                  </div>
+                  <p className="leading-relaxed opacity-90">
+                    {directSaleEval.noDomesticStandardReason} Escolha uma alternativa real abaixo:
+                  </p>
+                </div>
+
+                <div className="space-y-2.5 text-xs">
+                  {directSaleEval.reducedDomesticOption && (
+                    <div className="bg-[#0B0F17] border border-emerald-500/35 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-slate-100">
+                          1. Reduzir preço para mercado nacional (-{directSaleEval.reducedDomesticOption.discountPct}%)
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {directSaleEval.reducedDomesticOption.eligibleBuyersCount} interessado(s):{' '}
+                          {directSaleEval.reducedDomesticOption.sampleClubNames.join(', ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ok = onSellPlayer(confirmSellPlayer.id, {
+                            kind: 'DOMESTIC_REDUCED',
+                            priceBRL: directSaleEval.reducedDomesticOption!.priceBRL,
+                          });
+                          if (ok !== false) setConfirmSellPlayer(null);
+                        }}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        Vender por {formatCurrencyBRL(directSaleEval.reducedDomesticOption.priceBRL, true)}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="bg-[#0B0F17] border border-sky-500/35 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-slate-100">
+                        {directSaleEval.reducedDomesticOption ? '2.' : '1.'} Vender para o exterior (-{directSaleEval.foreignOption.discountPct}%)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Destino: {directSaleEval.foreignOption.sampleDestinationLabel}. O jogador sai do futebol brasileiro.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ok = onSellPlayer(confirmSellPlayer.id, { kind: 'FOREIGN' });
+                        if (ok !== false) setConfirmSellPlayer(null);
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      Exterior ({formatCurrencyBRL(directSaleEval.foreignOption.priceBRL, true)})
+                    </button>
+                  </div>
+
+                  <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-slate-100">
+                        {directSaleEval.reducedDomesticOption ? '3.' : '2.'} Listar e aguardar propostas
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Mantenha o atleta no elenco enquanto outros clubes reúnem caixa e enviam propostas na aba Propostas.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(confirmSellPlayer.listadoTransferencia)}
+                      onClick={() => {
+                        if (!confirmSellPlayer.listadoTransferencia) {
+                          onToggleTransferList(confirmSellPlayer.id);
+                        }
+                        setConfirmSellPlayer(null);
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 font-semibold text-xs whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      {confirmSellPlayer.listadoTransferencia ? 'Já Listado' : 'Listar Atleta'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSellPlayer(null)}
+                    className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
