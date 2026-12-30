@@ -207,7 +207,6 @@ export interface CustomClubOverride {
   capacidade?: number;
   reputacao?: number;
   customSquad?: ExternalPlayerInput[];
-  playerPhotoOverrides?: Record<string, string>; // normalizedName -> photoUrl
 }
 
 export interface CustomDatabasePack {
@@ -215,6 +214,8 @@ export interface CustomDatabasePack {
   updatedAt: string;
   clubs: Record<string, CustomClubOverride>;
   competitionTrophies?: Record<string, string>; // competition baseKey -> trophyUrl
+  competitionLogos?: Record<string, string>; // competition baseKey -> logoUrl
+  seasonPacks?: unknown; // SeasonPackRegistry persisted inside global_game_database.pack_data
 }
 
 export interface ParsedBulkClubEntry {
@@ -222,11 +223,6 @@ export interface ParsedBulkClubEntry {
   clubPatch: ParsedExternalClubPatch;
   fullSquadPlayers?: Player[];
   rawExternalPlayers?: ExternalPlayerInput[];
-  playerPhotoPatches: Array<{
-    playerName: string;
-    normalizedName: string;
-    photoUrl: string;
-  }>;
   warnings: string[];
   sourceLabel?: string;
 }
@@ -288,22 +284,12 @@ export function sanitizeCustomDatabasePack(rawPack: unknown): CustomDatabasePack
           cleanOverride.reputacao = Math.round(override.reputacao);
         }
         if (Array.isArray(override.customSquad) && override.customSquad.length >= 11) {
-          cleanOverride.customSquad = override.customSquad.map((p) => ({
-            ...p,
-            photoUrl: sanitizeImageUrl(p.photoUrl),
-          }));
-        }
-        if (override.playerPhotoOverrides && typeof override.playerPhotoOverrides === 'object') {
-          const cleanPhotos: Record<string, string> = {};
-          for (const [key, url] of Object.entries(override.playerPhotoOverrides)) {
-            const safe = sanitizeImageUrl(url);
-            if (safe && key.trim()) {
-              cleanPhotos[normalizeTextKey(key)] = safe;
-            }
-          }
-          if (Object.keys(cleanPhotos).length > 0) {
-            cleanOverride.playerPhotoOverrides = cleanPhotos;
-          }
+          cleanOverride.customSquad = override.customSquad.map((p) => {
+            const copy = { ...p } as ExternalPlayerInput & { photoUrl?: unknown; foto_url?: unknown };
+            delete copy.photoUrl;
+            delete copy.foto_url;
+            return copy;
+          });
         }
         if (hasAnyClubCustomization(cleanOverride)) {
           sanitizedClubs[clubId] = cleanOverride;
@@ -321,11 +307,23 @@ export function sanitizeCustomDatabasePack(rawPack: unknown): CustomDatabasePack
       }
     }
 
+    const sanitizedLogos: Record<string, string> = {};
+    if (parsed.competitionLogos && typeof parsed.competitionLogos === 'object') {
+      for (const [key, url] of Object.entries(parsed.competitionLogos)) {
+        const safe = sanitizeImageUrl(url);
+        if (safe && key.trim()) {
+          sanitizedLogos[getCompetitionBaseKey(key.trim())] = safe;
+        }
+      }
+    }
+
     return {
       version: 1,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
       clubs: sanitizedClubs,
       competitionTrophies: sanitizedTrophies,
+      ...(Object.keys(sanitizedLogos).length > 0 ? { competitionLogos: sanitizedLogos } : {}),
+      ...(parsed.seasonPacks ? { seasonPacks: parsed.seasonPacks } : {}),
     };
   } catch {
     return createEmptyCustomDatabase();
@@ -353,8 +351,7 @@ export function hasAnyClubCustomization(override?: CustomClubOverride): boolean 
       override.estadio ||
       override.capacidade ||
       override.reputacao ||
-      (override.customSquad && override.customSquad.length >= 11) ||
-      (override.playerPhotoOverrides && Object.keys(override.playerPhotoOverrides).length > 0)
+      (override.customSquad && override.customSquad.length >= 11)
   );
 }
 
@@ -611,7 +608,6 @@ function parseSingleBulkClubCandidate(
 
   let fullSquadPlayers: Player[] | undefined;
   let rawExternalPlayers: ExternalPlayerInput[] | undefined;
-  const playerPhotoPatches: ParsedBulkClubEntry['playerPhotoPatches'] = [];
 
   if (rawPlayersList && rawPlayersList.length > 0) {
     const hasPositions = rawPlayersList.every(
@@ -633,10 +629,12 @@ function parseSingleBulkClubCandidate(
           seasonYear
         );
         fullSquadPlayers = parsedSquad.players;
-        rawExternalPlayers = rawPlayersList.map((item) => ({
-          ...item,
-          photoUrl: sanitizeImageUrl(item.photoUrl),
-        }));
+        rawExternalPlayers = rawPlayersList.map((item) => {
+          const copy = { ...item } as ExternalPlayerInput & { photoUrl?: unknown; foto_url?: unknown };
+          delete copy.photoUrl;
+          delete copy.foto_url;
+          return copy;
+        });
         warnings.push(...parsedSquad.warnings.map((w) => `${targetClub.sigla}: ${w}`));
       } catch (err) {
         return {
@@ -645,25 +643,10 @@ function parseSingleBulkClubCandidate(
           }`,
         };
       }
-    } else {
-      // Modo parcial: aplica atualizações de foto por nome do jogador
-      for (const item of rawPlayersList) {
-        if (!item || typeof item !== 'object') continue;
-        const playerName = String(item.name ?? item.nome ?? '').trim();
-        const photoUrl = sanitizeImageUrl(item.photoUrl);
-        if (playerName && photoUrl) {
-          playerPhotoPatches.push({
-            playerName,
-            normalizedName: normalizeTextKey(playerName),
-            photoUrl,
-          });
-        }
-      }
-      if (rawPlayersList.length < 11 && playerPhotoPatches.length === 0) {
-        warnings.push(
-          `${targetClub.sigla}: lista com ${rawPlayersList.length} jogador(es) ignorada (para substituir o elenco completo são necessários pelo menos 11 atletas, ou informe photoUrl para atualizar fotos).`
-        );
-      }
+    } else if (rawPlayersList.length < 11) {
+      warnings.push(
+        `${targetClub.sigla}: lista com ${rawPlayersList.length} jogador(es) ignorada (para substituir o elenco completo são necessários pelo menos 11 atletas).`
+      );
     }
   }
 
@@ -673,7 +656,6 @@ function parseSingleBulkClubCandidate(
       clubPatch,
       fullSquadPlayers,
       rawExternalPlayers,
-      playerPhotoPatches,
       warnings,
       sourceLabel,
     },
@@ -760,7 +742,6 @@ export function parseBulkClubsJson(
           clubPatch: { ...prev.clubPatch, ...res.entry.clubPatch },
           fullSquadPlayers: res.entry.fullSquadPlayers ?? prev.fullSquadPlayers,
           rawExternalPlayers: res.entry.rawExternalPlayers ?? prev.rawExternalPlayers,
-          playerPhotoPatches: [...prev.playerPhotoPatches, ...res.entry.playerPhotoPatches],
           warnings: [...prev.warnings, ...res.entry.warnings],
         });
       } else {
@@ -808,7 +789,6 @@ export function parseMultipleBulkJsonFiles(
           clubPatch: { ...prev.clubPatch, ...entry.clubPatch },
           fullSquadPlayers: entry.fullSquadPlayers ?? prev.fullSquadPlayers,
           rawExternalPlayers: entry.rawExternalPlayers ?? prev.rawExternalPlayers,
-          playerPhotoPatches: [...prev.playerPhotoPatches, ...entry.playerPhotoPatches],
           warnings: [...prev.warnings, ...entry.warnings],
         });
       } else {
@@ -835,10 +815,7 @@ export function mergeBulkEntriesIntoPack(
   for (const entry of entries) {
     const clubId = entry.club.id;
     const existing: CustomClubOverride = nextClubs[clubId]
-      ? {
-          ...nextClubs[clubId],
-          playerPhotoOverrides: { ...(nextClubs[clubId].playerPhotoOverrides ?? {}) },
-        }
+      ? { ...nextClubs[clubId] }
       : { clubId };
 
     if (entry.clubPatch.logoUrl) existing.logoUrl = entry.clubPatch.logoUrl;
@@ -848,27 +825,12 @@ export function mergeBulkEntriesIntoPack(
     if (entry.clubPatch.reputacao) existing.reputacao = entry.clubPatch.reputacao;
 
     if (entry.rawExternalPlayers && entry.rawExternalPlayers.length >= 11) {
-      existing.customSquad = entry.rawExternalPlayers;
-      // Preserva fotos vindas no elenco oficial também no mapa de fotos
-      const photoMap = { ...(existing.playerPhotoOverrides ?? {}) };
-      for (const p of entry.rawExternalPlayers) {
-        const name = String(p.name ?? p.nome ?? '').trim();
-        const safeUrl = sanitizeImageUrl(p.photoUrl);
-        if (name && safeUrl) {
-          photoMap[normalizeTextKey(name)] = safeUrl;
-        }
-      }
-      if (Object.keys(photoMap).length > 0) {
-        existing.playerPhotoOverrides = photoMap;
-      }
-    }
-
-    if (entry.playerPhotoPatches.length > 0) {
-      const photoMap = { ...(existing.playerPhotoOverrides ?? {}) };
-      for (const patch of entry.playerPhotoPatches) {
-        photoMap[patch.normalizedName] = patch.photoUrl;
-      }
-      existing.playerPhotoOverrides = photoMap;
+      existing.customSquad = entry.rawExternalPlayers.map((p) => {
+        const copy = { ...p } as ExternalPlayerInput & { photoUrl?: unknown; foto_url?: unknown };
+        delete copy.photoUrl;
+        delete copy.foto_url;
+        return copy;
+      });
     }
 
     if (hasAnyClubCustomization(existing)) {
@@ -877,6 +839,7 @@ export function mergeBulkEntriesIntoPack(
   }
 
   return {
+    ...pack,
     version: 1,
     updatedAt: new Date().toISOString(),
     clubs: nextClubs,
@@ -910,176 +873,17 @@ export function updatePackLogos(
   }
 
   return {
+    ...pack,
     version: 1,
     updatedAt: new Date().toISOString(),
     clubs: nextClubs,
     competitionTrophies: pack.competitionTrophies ?? {},
-  };
-}
-
-export function updatePackPlayerPhotos(
-  pack: CustomDatabasePack,
-  updates: Array<{ clubId: string; playerName: string; photoUrl: string }>
-): CustomDatabasePack {
-  const nextClubs: Record<string, CustomClubOverride> = { ...pack.clubs };
-
-  for (const item of updates) {
-    const existing: CustomClubOverride = nextClubs[item.clubId]
-      ? {
-          ...nextClubs[item.clubId],
-          playerPhotoOverrides: { ...(nextClubs[item.clubId].playerPhotoOverrides ?? {}) },
-        }
-      : { clubId: item.clubId, playerPhotoOverrides: {} };
-
-    const key = normalizeTextKey(item.playerName);
-    const clean = sanitizeImageUrl(item.photoUrl);
-
-    if (clean) {
-      existing.playerPhotoOverrides = {
-        ...(existing.playerPhotoOverrides ?? {}),
-        [key]: clean,
-      };
-      // Se esse clube tiver customSquad salvo, sincroniza a foto no item também
-      if (existing.customSquad) {
-        existing.customSquad = existing.customSquad.map((rawPlayer) => {
-          const rawName = String(rawPlayer.name ?? rawPlayer.nome ?? '');
-          return normalizeTextKey(rawName) === key
-            ? { ...rawPlayer, photoUrl: clean }
-            : rawPlayer;
-        });
-      }
-    } else {
-      if (existing.playerPhotoOverrides) {
-        delete existing.playerPhotoOverrides[key];
-        if (Object.keys(existing.playerPhotoOverrides).length === 0) {
-          delete existing.playerPhotoOverrides;
-        }
-      }
-      if (existing.customSquad) {
-        existing.customSquad = existing.customSquad.map((rawPlayer) => {
-          const rawName = String(rawPlayer.name ?? rawPlayer.nome ?? '');
-          if (normalizeTextKey(rawName) === key) {
-            const copy = { ...rawPlayer };
-            delete copy.photoUrl;
-            return copy;
-          }
-          return rawPlayer;
-        });
-      }
-    }
-
-    if (hasAnyClubCustomization(existing)) {
-      nextClubs[item.clubId] = existing;
-    } else {
-      delete nextClubs[item.clubId];
-    }
-  }
-
-  return {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    clubs: nextClubs,
-    competitionTrophies: pack.competitionTrophies ?? {},
-  };
-}
-
-/**
- * Sobrepõe escudos, metadados de clube, fotos de jogadores e troféus salvos no Supabase
- * sobre uma carreira já carregada, sem apagar transferências ou evolução da temporada.
- */
-export function applyGlobalPackMetadataToCareer(
-  career: CareerSave,
-  pack: CustomDatabasePack
-): { career: CareerSave; changed: boolean } {
-  const clubOverrides = pack.clubs ?? {};
-  const trophies = pack.competitionTrophies ?? {};
-  const hasClubs = Object.keys(clubOverrides).length > 0;
-  const hasTrophies = Object.keys(trophies).length > 0;
-
-  if (!hasClubs && !hasTrophies) {
-    return { career, changed: false };
-  }
-
-  let changed = false;
-
-  // Constrói mapa de fotos por (clubId -> normalizedName -> photoUrl) e global fallback
-  const clubPhotoMaps = new Map<string, Record<string, string>>();
-  for (const [clubId, override] of Object.entries(clubOverrides)) {
-    const map: Record<string, string> = {};
-    if (override.playerPhotoOverrides) {
-      for (const [k, url] of Object.entries(override.playerPhotoOverrides)) {
-        const clean = sanitizeImageUrl(url);
-        if (clean && k.trim()) map[normalizeTextKey(k)] = clean;
-      }
-    }
-    if (Array.isArray(override.customSquad)) {
-      for (const p of override.customSquad) {
-        const name = String(p.name ?? p.nome ?? '').trim();
-        const clean = sanitizeImageUrl(p.photoUrl);
-        if (name && clean) map[normalizeTextKey(name)] = clean;
-      }
-    }
-    if (Object.keys(map).length > 0) {
-      clubPhotoMaps.set(clubId, map);
-    }
-  }
-
-  const nextClubs = career.clubes.map((club) => {
-    const override = clubOverrides[club.id];
-    if (!override) return club;
-    const cleanLogo = sanitizeImageUrl(override.logoUrl);
-    if (cleanLogo && club.logoUrl !== cleanLogo) {
-      changed = true;
-      return { ...club, logoUrl: cleanLogo };
-    }
-    return club;
-  });
-
-  const nextPlayers = career.jogadores.map((player) => {
-    const map = clubPhotoMaps.get(player.clubId);
-    if (!map) return player;
-    const matchedPhoto = map[normalizeTextKey(player.nome)];
-    if (matchedPhoto && player.photoUrl !== matchedPhoto) {
-      changed = true;
-      return { ...player, photoUrl: matchedPhoto };
-    }
-    return player;
-  });
-
-  let nextCompetitions = career.temporada.competicoes;
-  if (hasTrophies) {
-    nextCompetitions = career.temporada.competicoes.map((comp) => {
-      const baseKey = getCompetitionBaseKey(comp.id);
-      const cleanTrophy = sanitizeImageUrl(trophies[baseKey]);
-      if (cleanTrophy && comp.trophyUrl !== cleanTrophy) {
-        changed = true;
-        return { ...comp, trophyUrl: cleanTrophy };
-      }
-      return comp;
-    });
-  }
-
-  if (!changed) {
-    return { career, changed: false };
-  }
-
-  return {
-    changed: true,
-    career: {
-      ...career,
-      clubes: nextClubs,
-      jogadores: nextPlayers,
-      temporada: {
-        ...career.temporada,
-        competicoes: nextCompetitions,
-      },
-    },
   };
 }
 
 /**
  * Aplica o pacote global de personalizações sobre um conjunto de clubes e jogadores
- * (usado tanto na criação de uma nova carreira quanto na prévia do Editor pré-jogo).
+ * (usado na criação de uma nova carreira).
  */
 export function applyCustomDatabaseToData(
   clubs: Club[],
@@ -1096,7 +900,7 @@ export function applyCustomDatabaseToData(
 
     let nextClub: Club = {
       ...club,
-      ...(override.logoUrl ? { logoUrl: override.logoUrl } : {}),
+      ...(override.logoUrl ? { logoUrl: override.logoUrl, escudoUrl: override.logoUrl } : {}),
       ...(override.nome ? { nome: override.nome } : {}),
       ...(override.nomeCompleto ? { nomeCompleto: override.nomeCompleto } : {}),
       ...(override.estadio ? { estadio: override.estadio } : {}),
@@ -1121,19 +925,13 @@ export function applyCustomDatabaseToData(
           seasonYear
         );
 
-        const photoMap = override.playerPhotoOverrides ?? {};
-        const squadWithPhotos = parsed.players.map((p) => {
-          const overridePhoto = photoMap[normalizeTextKey(p.nome)];
-          return overridePhoto ? { ...p, photoUrl: overridePhoto } : p;
-        });
-
         workingPlayers = [
           ...workingPlayers.filter((p) => p.clubId !== nextClub.id),
-          ...squadWithPhotos,
+          ...parsed.players,
         ];
 
-        const bestXI = selectBestStartingXI(squadWithPhotos, nextClub.tatica.formacao);
-        const bestBench = selectBestBench(squadWithPhotos, bestXI, MAX_BENCH_SIZE);
+        const bestXI = selectBestStartingXI(parsed.players, nextClub.tatica.formacao);
+        const bestBench = selectBestBench(parsed.players, bestXI, MAX_BENCH_SIZE);
         nextClub = {
           ...nextClub,
           tatica: {
@@ -1147,13 +945,6 @@ export function applyCustomDatabaseToData(
       } catch {
         // Mantém elenco padrão se houver corrupção inesperada no override salvo
       }
-    } else if (override.playerPhotoOverrides && Object.keys(override.playerPhotoOverrides).length > 0) {
-      const photoMap = override.playerPhotoOverrides;
-      workingPlayers = workingPlayers.map((p) => {
-        if (p.clubId !== nextClub.id) return p;
-        const match = photoMap[normalizeTextKey(p.nome)];
-        return match ? { ...p, photoUrl: match } : p;
-      });
     }
 
     return nextClub;
@@ -1193,6 +984,7 @@ export function applyBulkEntriesToCareer(
         return {
           ...c,
           ...entry.clubPatch,
+          ...(entry.clubPatch.logoUrl ? { escudoUrl: entry.clubPatch.logoUrl } : {}),
           tatica: {
             ...c.tatica,
             titularesIds: bestXI,
@@ -1202,22 +994,16 @@ export function applyBulkEntriesToCareer(
         };
       });
       customIds.add(clubId);
-    } else {
-      if (Object.keys(entry.clubPatch).length > 0) {
-        workingClubs = workingClubs.map((c) =>
-          c.id === clubId ? { ...c, ...entry.clubPatch } : c
-        );
-      }
-      if (entry.playerPhotoPatches.length > 0) {
-        const photoByName = new Map(
-          entry.playerPhotoPatches.map((p) => [p.normalizedName, p.photoUrl])
-        );
-        workingPlayers = workingPlayers.map((p) => {
-          if (p.clubId !== clubId) return p;
-          const nextPhoto = photoByName.get(normalizeTextKey(p.nome));
-          return nextPhoto ? { ...p, photoUrl: nextPhoto } : p;
-        });
-      }
+    } else if (Object.keys(entry.clubPatch).length > 0) {
+      workingClubs = workingClubs.map((c) =>
+        c.id === clubId
+          ? {
+              ...c,
+              ...entry.clubPatch,
+              ...(entry.clubPatch.logoUrl ? { escudoUrl: entry.clubPatch.logoUrl } : {}),
+            }
+          : c
+      );
     }
   }
 
@@ -1318,7 +1104,6 @@ export function getSampleBulkClubsJson(): string {
               contractUntil: 2027,
               marketValueEUR: 1500000,
               overall: 82,
-              photoUrl: 'https://exemplo.com/foto-jogador.jpg',
             },
           ],
         },

@@ -5,7 +5,7 @@ import { useResilientImage } from '../engine/imageResolver';
 interface ClubBadgeProps {
   club: Pick<
     Club,
-    'id' | 'sigla' | 'corPrimaria' | 'corSecundaria' | 'corTerciaria' | 'padraoEscudo' | 'logoUrl'
+    'id' | 'sigla' | 'corPrimaria' | 'corSecundaria' | 'corTerciaria' | 'padraoEscudo' | 'logoUrl' | 'escudoUrl'
   > & { nome?: string };
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
@@ -34,7 +34,7 @@ export function ClubBadge({ club, size = 'md', className = '' }: ClubBadgeProps)
   const clipId = `shield-clip-${club.id}-${uid}`;
   const { px, fontSize } = SIZE_MAP[size];
 
-  const { src: imageSrc, stage, onImageError } = useResilientImage(club.logoUrl);
+  const { src: imageSrc, stage, onImageError } = useResilientImage(club.escudoUrl ?? club.logoUrl);
 
   if (imageSrc && (stage === 'direct' || stage === 'proxy')) {
     return (

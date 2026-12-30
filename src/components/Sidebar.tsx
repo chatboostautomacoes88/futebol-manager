@@ -56,7 +56,7 @@ const NAV_ITEMS: Array<{
   { id: 'market', label: 'Mercado', icon: ArrowLeftRight },
   { id: 'finances', label: 'Finanças', icon: Wallet },
   { id: 'board', label: 'Diretoria', icon: Landmark },
-  { id: 'editor', label: 'Editor de Base', icon: Database },
+  { id: 'editor', label: 'Editor de Dados', icon: Database },
   { id: 'save', label: 'Salvar / Carregar', icon: HardDrive },
 ];
 
@@ -136,7 +136,7 @@ export function Sidebar({
 
       {/* Primary Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1" aria-label="Menu do clube">
-        {NAV_ITEMS.filter((item) => item.id !== 'editor' || Boolean(cloudUser?.isAdmin)).map((item) => {
+        {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
           return (

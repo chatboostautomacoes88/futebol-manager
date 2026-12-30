@@ -1089,7 +1089,6 @@ export function parseExternalSquadJson(
       listadoTransferencia: false,
       lesionadoRodadas: 0,
       suspensoRodadas: 0,
-      photoUrl: sanitizeImageUrl(item.photoUrl),
       estatisticas: {
         jogos: 0,
         gols: 0,
@@ -1130,7 +1129,6 @@ export function exportClubSquadToJson(club: Club, clubPlayers: Player[]): string
       contractUntil: p.contratoAteAno,
       marketValueEUR,
       overall: p.overall,
-      ...(p.photoUrl ? { photoUrl: p.photoUrl } : {}),
     };
   });
 

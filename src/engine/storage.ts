@@ -92,11 +92,18 @@ export function parseCareerJson(rawJson: string): CareerSave {
     throw new Error('O clube do treinador especificado no save não foi encontrado na lista de clubes.');
   }
 
-  // Migração transparente de saves antigos: garante tática completa, notícias e pool de jogadores livres
+  // Migração transparente de saves antigos: garante tática completa, notícias, pool de livres e remove photoUrl legado
   const hasFreeAgents = candidate.jogadores.some((p) => p.clubId === FREE_AGENT_CLUB_ID);
-  const players = hasFreeAgents
+  const rawPlayers = hasFreeAgents
     ? candidate.jogadores
     : [...candidate.jogadores, ...generateFreeAgents(candidate.temporada.ano || 2026)];
+
+  const players = rawPlayers.map((p) => {
+    const copy = { ...p } as typeof p & { photoUrl?: unknown; foto_url?: unknown };
+    delete copy.photoUrl;
+    delete copy.foto_url;
+    return copy;
+  });
 
   const normalizedClubs: Club[] = candidate.clubes.map((club) => {
     const rawTatica = (club.tatica ?? {}) as Partial<Club['tatica']> & { mentalidade?: unknown };
@@ -114,8 +121,10 @@ export function parseCareerJson(rawJson: string): CareerSave {
             ...selectBestBench(clubPlayers, [...titularesIds, ...existingBench], MAX_BENCH_SIZE - existingBench.length),
           ];
 
+    const resolvedCrest = club.escudoUrl || club.logoUrl;
     return {
       ...club,
+      ...(resolvedCrest ? { logoUrl: resolvedCrest, escudoUrl: resolvedCrest } : {}),
       tatica: {
         formacao: rawTatica.formacao ?? '4-3-3',
         mentalidade: normalizeMentality(rawTatica.mentalidade),
@@ -162,7 +171,16 @@ export function parseCareerJson(rawJson: string): CareerSave {
       clubIdUsuario: String(candidate.clubIdUsuario),
       clubes: normalizedClubs,
       jogadores: players,
-      temporada: candidate.temporada,
+      temporada: {
+        ...candidate.temporada,
+        competicoes: candidate.temporada.competicoes.map((comp) => {
+          const trophy = comp.trofeuUrl || comp.trophyUrl;
+          return {
+            ...comp,
+            ...(trophy ? { trofeuUrl: trophy, trophyUrl: trophy } : {}),
+          };
+        }),
+      },
       financasHistorico: rawLedger,
       elencosCustomizadosIds: Array.isArray(candidate.elencosCustomizadosIds)
         ? candidate.elencosCustomizadosIds
@@ -200,6 +218,13 @@ export function parseCareerJson(rawJson: string): CareerSave {
       diretoria: candidate.diretoria,
       reputacaoTecnico:
         typeof candidate.reputacaoTecnico === 'number' ? candidate.reputacaoTecnico : undefined,
+      dataPackId: typeof candidate.dataPackId === 'string' ? candidate.dataPackId : undefined,
+      dataPackName: typeof candidate.dataPackName === 'string' ? candidate.dataPackName : undefined,
+      dataPackVersion:
+        typeof candidate.dataPackVersion === 'string' ? candidate.dataPackVersion : undefined,
+      clubesAuxiliares: Array.isArray(candidate.clubesAuxiliares)
+        ? candidate.clubesAuxiliares
+        : undefined,
           })
         )
       )

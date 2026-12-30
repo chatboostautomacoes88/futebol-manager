@@ -493,7 +493,7 @@ const CONMEBOL_KO_PHASES = [
  */
 export function advanceAllTournaments(career: CareerSave): CareerSave {
   const seasonYear = career.temporada.ano;
-  const allClubsMap = buildAllClubsMap(career.clubes);
+  const allClubsMap = buildAllClubsMap(career.clubes, career.clubesAuxiliares);
   const newFixtures: Fixture[] = [...career.temporada.partidas];
   const updatedStandings: Record<string, StandingRow[]> = {
     ...career.temporada.classificacoes,

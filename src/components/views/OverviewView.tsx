@@ -50,7 +50,6 @@ interface OverviewViewProps {
   onSimulateRound: () => void;
   onOpenSeasonSummary: () => void;
   onUpdateClubLogoUrl: (clubId: string, logoUrl: string) => void;
-  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
 }
 
 export function OverviewView({
@@ -64,22 +63,19 @@ export function OverviewView({
   onSimulateRound,
   onOpenSeasonSummary,
   onUpdateClubLogoUrl,
-  onUpdatePlayerPhotoUrl,
 }: OverviewViewProps) {
   const [logoModalOpen, setLogoModalOpen] = useState(false);
-  const [logoDraft, setLogoDraft] = useState(userClub.logoUrl ?? '');
+  const [logoDraft, setLogoDraft] = useState(userClub.escudoUrl ?? userClub.logoUrl ?? '');
   const [logoError, setLogoError] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
-  const [photoModalPlayer, setPhotoModalPlayer] = useState<Player | null>(null);
-  const [photoDraft, setPhotoDraft] = useState('');
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const [savingPhoto, setSavingPhoto] = useState(false);
   const [newsFilter, setNewsFilter] = useState<'ALL' | 'PITCH' | 'MARKET'>('ALL');
 
   const previewLogoUrl = useDebouncedImagePreview(logoDraft);
-  const previewPhotoUrl = useDebouncedImagePreview(photoDraft);
 
-  const clubMap = useMemo(() => buildAllClubsMap(career.clubes), [career.clubes]);
+  const clubMap = useMemo(
+    () => buildAllClubsMap(career.clubes, career.clubesAuxiliares),
+    [career.clubes, career.clubesAuxiliares]
+  );
   const playerMap = useMemo(
     () => new Map(career.jogadores.map((p) => [p.id, p])),
     [career.jogadores]
@@ -731,36 +727,15 @@ export function OverviewView({
                         {player.numeroCamisa}
                       </td>
                       <td className="py-2.5 px-2 font-medium text-slate-100 whitespace-nowrap">
-                        {isAdmin ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPhotoModalPlayer(player);
-                              setPhotoDraft(player.photoUrl ?? '');
-                              setPhotoError(null);
-                            }}
-                            title="Clique para editar URL da foto do atleta"
-                            className="inline-flex items-center gap-2 sm:gap-2.5 group cursor-pointer text-left"
-                          >
-                            <PlayerAvatar player={player} club={userClub} size="sm" />
-                            <span className="group-hover:text-emerald-300 transition-colors text-xs sm:text-sm">
-                              {player.nome}
-                              {userClub.tatica.capitaoId === player.id && (
-                                <span className="ml-1.5 text-[11px] text-amber-400 font-mono">(C)</span>
-                              )}
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="inline-flex items-center gap-2 sm:gap-2.5 text-left">
-                            <PlayerAvatar player={player} club={userClub} size="sm" />
-                            <span className="text-xs sm:text-sm">
-                              {player.nome}
-                              {userClub.tatica.capitaoId === player.id && (
-                                <span className="ml-1.5 text-[11px] text-amber-400 font-mono">(C)</span>
-                              )}
-                            </span>
-                          </div>
-                        )}
+                        <div className="inline-flex items-center gap-2 sm:gap-2.5 text-left">
+                          <PlayerAvatar player={player} club={userClub} size="sm" />
+                          <span className="text-xs sm:text-sm">
+                            {player.nome}
+                            {userClub.tatica.capitaoId === player.id && (
+                              <span className="ml-1.5 text-[11px] text-amber-400 font-mono">(C)</span>
+                            )}
+                          </span>
+                        </div>
                       </td>
                       <td className={`py-2.5 px-2 font-mono text-[11px] sm:text-xs font-semibold ${getPositionTextColor(player.posicao)}`}>
                         {player.posicao}
@@ -1143,90 +1118,6 @@ export function OverviewView({
                   <Check className="w-3.5 h-3.5" />
                 )}
                 {savingLogo ? 'Resolvendo...' : 'Salvar Escudo'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Quick Player Photo URL Modal */}
-      {photoModalPlayer && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-100">
-                Editar Foto — {photoModalPlayer.nome}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setPhotoModalPlayer(null)}
-                aria-label="Fechar edição de foto"
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex items-center gap-4">
-              <PlayerAvatar
-                player={{ ...photoModalPlayer, photoUrl: previewPhotoUrl || undefined }}
-                club={userClub}
-                size="lg"
-              />
-              <div className="flex-1 space-y-1.5">
-                <label className="block text-xs text-slate-400">
-                  URL da Foto (JPG, PNG, WebP ou share.google)
-                </label>
-                <input
-                  type="url"
-                  value={photoDraft}
-                  onChange={(e) => {
-                    setPhotoDraft(e.target.value);
-                    setPhotoError(null);
-                  }}
-                  placeholder="https://... ou https://share.google/..."
-                  className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-            </div>
-            {photoError && <p className="text-xs text-rose-400">{photoError}</p>}
-            <p className="text-[11px] text-slate-500">
-              Links do Google Imagens (share.google) e Google Drive são convertidos automaticamente para a imagem real.
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPhotoModalPlayer(null)}
-                disabled={savingPhoto}
-                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs text-slate-200 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={savingPhoto}
-                onClick={async () => {
-                  setSavingPhoto(true);
-                  setPhotoError(null);
-                  try {
-                    const res = await prepareImageUrlForSave(photoDraft);
-                    if (!res.ok) {
-                      setPhotoError(res.error ?? 'Link de imagem inválido.');
-                      return;
-                    }
-                    onUpdatePlayerPhotoUrl(photoModalPlayer.id, res.url);
-                    setPhotoModalPlayer(null);
-                  } finally {
-                    setSavingPhoto(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer"
-              >
-                {savingPhoto ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Check className="w-3.5 h-3.5" />
-                )}
-                {savingPhoto ? 'Resolvendo...' : 'Salvar Foto'}
               </button>
             </div>
           </div>

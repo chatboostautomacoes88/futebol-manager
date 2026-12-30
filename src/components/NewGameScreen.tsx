@@ -24,9 +24,13 @@ import { generateInitialSponsorOffers } from '../engine/sponsorshipEngine';
 import { CloudCareerSummary, CloudUser } from '../services/cloudSync';
 import { ClubBadge } from './ClubBadge';
 import { PreGameTutorialBanner } from './OnboardingTutorial';
+import { editableClubToRuntimeClub, SeasonDataPack } from '../engine/dataPackEngine';
 
 interface NewGameScreenProps {
   existingSave: CareerSave | null;
+  seasonPacks: SeasonDataPack[];
+  selectedPackId: string;
+  onSelectPackId: (packId: string) => void;
   customDbCount: number;
   customClubLogos: Record<string, string>;
   cloudUser: CloudUser | null;
@@ -42,7 +46,8 @@ interface NewGameScreenProps {
     managerName: string,
     clubId: string,
     difficulty: GameDifficulty,
-    selectedSponsor: SponsorOffer
+    selectedSponsor: SponsorOffer,
+    packId?: string
   ) => void;
   onImportCareerJson: (rawJson: string) => { ok: boolean; message: string };
   showTutorialStep1?: boolean;
@@ -52,6 +57,9 @@ interface NewGameScreenProps {
 
 export function NewGameScreen({
   existingSave,
+  seasonPacks,
+  selectedPackId,
+  onSelectPackId,
   customDbCount,
   customClubLogos,
   cloudUser,
@@ -85,11 +93,31 @@ export function NewGameScreen({
 
   const isTutorialShown = preGameTutorialVisible || showTutorialStep1;
 
+  const activePack = useMemo(
+    () => seasonPacks.find((p) => p.id === selectedPackId) ?? seasonPacks[0],
+    [seasonPacks, selectedPackId]
+  );
+
   const clubsWithCustomLogos = useMemo(() => {
+    if (activePack) {
+      const playable = activePack.clubs
+        .filter((c) => !c.ehClubeAuxiliar)
+        .map((rec) => {
+          const rt = editableClubToRuntimeClub(rec);
+          const fallbackLogo = customClubLogos[rec.id];
+          if (!rt.escudoUrl && !rt.logoUrl && fallbackLogo) {
+            return { ...rt, escudoUrl: fallbackLogo, logoUrl: fallbackLogo };
+          }
+          return rt;
+        });
+      if (playable.length > 0) return playable;
+    }
     return INITIAL_CLUBS.map((club) =>
-      customClubLogos[club.id] ? { ...club, logoUrl: customClubLogos[club.id] } : club
+      customClubLogos[club.id]
+        ? { ...club, escudoUrl: customClubLogos[club.id], logoUrl: customClubLogos[club.id] }
+        : club
     );
-  }, [customClubLogos]);
+  }, [activePack, customClubLogos]);
 
   const availableStates = useMemo(() => {
     const states = Array.from(new Set(clubsWithCustomLogos.map((c) => c.estado))).sort();
@@ -149,7 +177,7 @@ export function NewGameScreen({
     e.preventDefault();
     const cleaned = managerName.trim();
     if (!cleaned || !selectedSponsor) return;
-    onStartNewCareer(cleaned, selectedClub.id, difficulty, selectedSponsor);
+    onStartNewCareer(cleaned, selectedClub.id, difficulty, selectedSponsor, activePack?.id);
   };
 
   return (
@@ -208,23 +236,21 @@ export function NewGameScreen({
                 <span>Entrar</span>
               </button>
             )}
-            {cloudUser?.isAdmin && (
-              <button
-                type="button"
-                onClick={onOpenDatabaseEditor}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Database className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Editor<span className="hidden sm:inline"> Oficial</span>
+            <button
+              type="button"
+              onClick={onOpenDatabaseEditor}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Editor<span className="hidden sm:inline"> de Dados</span>
+              </span>
+              {customDbCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 font-mono text-[10px] font-bold leading-none">
+                  {customDbCount}
                 </span>
-                {customDbCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 font-mono text-[10px] font-bold leading-none">
-                    {customDbCount}
-                  </span>
-                )}
-              </button>
-            )}
+              )}
+            </button>
             {cloudUser?.isAdmin && (
               <>
                 <input
@@ -429,25 +455,53 @@ export function NewGameScreen({
                 Guia rápido
               </button>
             )}
-            {cloudUser?.isAdmin && (
-              <button
-                type="button"
-                onClick={onOpenDatabaseEditor}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-emerald-500/35 text-emerald-300 font-semibold transition-colors cursor-pointer"
-              >
-                <Database className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>
-                  Editar Base Oficial (Escudos, Fotos, Troféus &amp; JSON)
-                  {customDbCount > 0 ? ` · ${customDbCount} editado(s)` : ''}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onOpenDatabaseEditor}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-emerald-500/35 text-emerald-300 font-semibold transition-colors cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                Editor de Dados (Clubes, Elencos, Escudos &amp; Troféus)
+              </span>
+            </button>
             <span className="inline-flex items-center gap-1.5 text-slate-400">
               <FolderOpen className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-              Exibindo {filteredClubs.length} de 40 clubes
+              Exibindo {filteredClubs.length} de {clubsWithCustomLogos.length} clubes
             </span>
           </div>
         </div>
+
+        {/* Season Data Pack Picker */}
+        {seasonPacks.length > 0 && (
+          <div className="mb-5 bg-[#121824] border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Database className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  Pacote de Temporada para esta Carreira
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Novas carreiras usam o pacote escolhido abaixo; carreiras antigas ficam fixadas no pacote original.
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                value={activePack?.id ?? ''}
+                onChange={(e) => onSelectPackId(e.target.value)}
+                aria-label="Escolher pacote de temporada"
+                className="min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-100 cursor-pointer"
+              >
+                {seasonPacks.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} · v{p.version} ({p.clubs.length} clubes)
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
 
         {/* Main 12-col Split: Club Browser (8 cols) + Selected Club Dossier & Start Form (4 cols) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Bell,
   CalendarDays,
-  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -12,7 +11,6 @@ import {
   ChevronUp,
   FileSignature,
   Handshake,
-  Loader2,
   Repeat2,
   Search,
   Tag,
@@ -37,7 +35,6 @@ import {
   getPositionFullName,
   getPositionTextColor,
 } from '../../engine/formatters';
-import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import {
   CompletedLoanInPayload,
   CompletedRenewalPayload,
@@ -77,7 +74,6 @@ interface MarketViewProps {
   onRejectOffer?: (offerId: string) => void;
   onCounterOffer?: (offerId: string, requestedValueBRL: number) => void;
   onToggleTransferList: (playerId: string) => void;
-  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
 }
 
 const PAGE_SIZE = 25;
@@ -85,7 +81,7 @@ const PAGE_SIZE = 25;
 export function MarketView({
   career,
   userClub,
-  isAdmin = false,
+  isAdmin: _isAdmin = false,
   onCompleteTransfer,
   onCompleteLoanIn,
   onExerciseLoanBuyOption,
@@ -98,7 +94,6 @@ export function MarketView({
   onRejectOffer,
   onCounterOffer,
   onToggleTransferList,
-  onUpdatePlayerPhotoUrl,
 }: MarketViewProps) {
   const [tab, setTab] = useState<'scout' | 'free' | 'own' | 'offers' | 'loans' | 'feed'>('scout');
   const [feedFilter, setFeedFilter] = useState<'ALL' | 'AI' | 'USER' | 'LOAN'>('ALL');
@@ -115,9 +110,6 @@ export function MarketView({
   const [renewingPlayer, setRenewingPlayer] = useState<Player | null>(null);
   const [confirmSellPlayer, setConfirmSellPlayer] = useState<Player | null>(null);
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
-  const [photoDraft, setPhotoDraft] = useState<string>('');
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const [savingPhoto, setSavingPhoto] = useState(false);
 
   const clubMap = useMemo(
     () => new Map(career.clubes.map((c) => [c.id, c])),
@@ -254,27 +246,6 @@ export function MarketView({
 
   const openPlayerInspector = (player: Player) => {
     setInspectedPlayerId(player.id);
-    setPhotoDraft(player.photoUrl ?? '');
-    setPhotoError(null);
-  };
-
-  const handleSaveInspectedPhoto = async () => {
-    if (!inspectedPlayer) return;
-    setSavingPhoto(true);
-    setPhotoError(null);
-    try {
-      const res = await prepareImageUrlForSave(photoDraft);
-      if (!res.ok) {
-        setPhotoError(
-          res.error ?? 'Use uma URL válida iniciada por http:// ou https:// (sem base64).'
-        );
-        return;
-      }
-      setPhotoDraft(res.url);
-      onUpdatePlayerPhotoUrl(inspectedPlayer.id, res.url);
-    } finally {
-      setSavingPhoto(false);
-    }
   };
 
   const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null);
@@ -1724,45 +1695,6 @@ export function MarketView({
                   </div>
                 ))}
               </div>
-
-              {/* Photo URL Editor (Admin only) */}
-              {isAdmin && (
-                <div className="pt-3 border-t border-slate-800 space-y-2">
-                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                    <Camera className="w-3.5 h-3.5 text-emerald-400" />
-                    Foto do Jogador (URL direta ou share.google)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="url"
-                      value={photoDraft}
-                      onChange={(e) => {
-                        setPhotoDraft(e.target.value);
-                        setPhotoError(null);
-                      }}
-                      placeholder="https://... ou https://share.google/..."
-                      className="flex-1 bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingPhoto}
-                      onClick={handleSaveInspectedPhoto}
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
-                    >
-                      {savingPhoto ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                      {savingPhoto ? 'Resolvendo...' : 'Salvar URL'}
-                    </button>
-                  </div>
-                  {photoError && <p className="text-[11px] text-rose-400">{photoError}</p>}
-                  <p className="text-[11px] text-slate-500">
-                    Aceita links diretos (JPG, PNG, WebP) e links compartilhados do Google (share.google / Drive). Deixe vazio para restaurar o avatar padrão.
-                  </p>
-                </div>
-              )}
 
               {inspectedPlayer.clubId !== userClub.id ? (
                 <div className="flex justify-end pt-2">

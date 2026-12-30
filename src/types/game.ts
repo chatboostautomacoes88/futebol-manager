@@ -12,6 +12,13 @@ export type CrestPattern =
   | 'solid-border'
   | 'tricolor';
 
+export type JerseyPattern =
+  | 'lisa'
+  | 'listrada-vertical'
+  | 'listrada-horizontal'
+  | 'faixa-diagonal'
+  | 'faixa-horizontal';
+
 export type FormationId = '4-3-3' | '4-4-2' | '4-2-3-1' | '3-5-2' | '4-1-4-1' | '5-3-2';
 
 export type Mentality = 'Retranca' | 'Equilibrado' | 'Ofensivo';
@@ -280,6 +287,7 @@ export interface Player {
   clubId: string; // clubId ou 'FREE_AGENT' para jogador livre
   nome: string;
   idade: number;
+  dataNascimento?: string;
   nacionalidade: string;
   pePreferido: 'Direito' | 'Esquerdo' | 'Ambidestro';
   posicao: PlayerPosition;
@@ -312,7 +320,6 @@ export interface Player {
   /** Jogos de suspensão restantes discriminados por competitionId */
   suspensoPorCompeticao?: Record<string, number>;
   estatisticas: PlayerSeasonStats;
-  photoUrl?: string;
   papelElenco?: SquadRolePromise;
   pediuTransferencia?: boolean;
   motivoInsatisfacao?: string;
@@ -331,6 +338,7 @@ export interface ClubTactics {
 export interface Club {
   id: string;
   nome: string;
+  nomeCurto?: string;
   nomeCompleto: string;
   sigla: string;
   estado: string;
@@ -340,6 +348,7 @@ export interface Club {
   corSecundaria: string;
   corTerciaria?: string;
   padraoEscudo: CrestPattern;
+  padraoCamisa?: JerseyPattern;
   estadio: string;
   capacidade: number;
   reputacao: number; // 1 - 100
@@ -348,6 +357,7 @@ export interface Club {
   expectativaDiretoria: string;
   tatica: ClubTactics;
   logoUrl?: string;
+  escudoUrl?: string;
   pais?: string;
   confederacao?: 'CONMEBOL' | 'UEFA' | 'CONCACAF' | 'AFC' | 'CAF' | 'OFC';
   ehClubeAuxiliar?: boolean;
@@ -374,13 +384,16 @@ export interface Competition {
   categoria?: CompetitionCategory;
   estado?: string;
   tipo: CompetitionType;
+  formato?: string;
   divisao?: Division;
   temporada: number;
   totalRodadas: number;
   rodadaAtual: number;
   faseAtual?: string;
   campeaoClubId?: string;
+  logoUrl?: string;
   trophyUrl?: string;
+  trofeuUrl?: string;
   clubIds: string[];
   grupos?: Record<string, string[]>; // ex: { 'Grupo A': [...4 clubIds] }
   regulamento: {
@@ -762,28 +775,37 @@ export interface CareerSave {
   diretoria?: BoardState;
   /** Reputação pessoal do treinador (0..100), evolui com metas e títulos e define propostas pós-demissão */
   reputacaoTecnico?: number;
+  /** Versão do pacote de dados com a qual esta carreira foi criada (imutável por edições futuras de pacotes) */
+  dataPackId?: string;
+  dataPackName?: string;
+  dataPackVersion?: string;
+  /** Clubes auxiliares customizados (Estaduais, Copa do Brasil, CONMEBOL, Mundial) fixados nesta carreira */
+  clubesAuxiliares?: Club[];
 }
 
 /**
  * Formato aceito para importação externa de elenco via JSON.
  * Suporta o formato padrão (name, position, detailedPosition, age, nationality[], contractUntil, marketValueEUR, overall)
  * e também o formato legado em português (nome, posicao, idade, atributos, etc.).
+ * Não armazena nem solicita foto de jogador.
  */
 export interface ExternalPlayerInput {
   // Novo formato padrão
+  id?: string;
   shirtNumber?: number;
   name?: string;
   position?: PlayerPosition;
   detailedPosition?: string;
   age?: number;
+  birthDate?: string;
   nationality?: string[] | string;
   contractUntil?: number;
   marketValueEUR?: number;
   overall?: number;
-  photoUrl?: string;
   // Campos opcionais / formato legado PT-BR
   nome?: string;
   idade?: number;
+  dataNascimento?: string;
   posicao?: PlayerPosition;
   posicoesSecundarias?: PlayerPosition[];
   nacionalidade?: string | string[];

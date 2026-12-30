@@ -3,13 +3,11 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowUpDown,
-  Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Crown,
   Download,
-  Loader2,
   RefreshCw,
   Save,
   Search,
@@ -42,9 +40,9 @@ import {
   isPlayerSuspendedForCompetition,
 } from '../../engine/playerCondition';
 import { formatDateShortBR } from '../../engine/formatters';
-import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import { FreeNumericInput } from '../FreeNumericInput';
 import { PlayerAvatar } from '../PlayerAvatar';
+import { PlayerJersey } from '../PlayerJersey';
 import { ScrollableTabs } from '../ScrollableTabs';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import {
@@ -68,7 +66,6 @@ interface SquadTacticsViewProps {
   onUpdateTactics: (tactics: ClubTactics) => void;
   onSaveTactics?: (tactics: ClubTactics) => void;
   onToggleTransferList: (playerId: string) => void;
-  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
   onOpenSquadImport: () => void;
 }
 
@@ -121,7 +118,6 @@ export function SquadTacticsView({
   onUpdateTactics,
   onSaveTactics,
   onToggleTransferList,
-  onUpdatePlayerPhotoUrl,
   onOpenSquadImport,
 }: SquadTacticsViewProps) {
   const [posFilter, setPosFilter] = useState<'ALL' | PlayerPosition>('ALL');
@@ -135,10 +131,6 @@ export function SquadTacticsView({
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>(players[0]?.id ?? '');
   const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
   const [expandedSquadPlayerId, setExpandedSquadPlayerId] = useState<string | null>(null);
-  const [editingPhoto, setEditingPhoto] = useState(false);
-  const [photoDraft, setPhotoDraft] = useState('');
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const [savingPhoto, setSavingPhoto] = useState(false);
   const [tacticsJustSaved, setTacticsJustSaved] = useState(false);
 
   const titularesIds = club.tatica.titularesIds;
@@ -153,12 +145,6 @@ export function SquadTacticsView({
   const selectedPlayer = useMemo(() => {
     return players.find((p) => p.id === selectedPlayerId) ?? players[0];
   }, [players, selectedPlayerId]);
-
-  useEffect(() => {
-    setEditingPhoto(false);
-    setPhotoDraft(selectedPlayer?.photoUrl ?? '');
-    setPhotoError(null);
-  }, [selectedPlayer?.id]);
 
   const swapSourcePlayer = swapSourceId ? playerMap.get(swapSourceId) ?? null : null;
 
@@ -1072,31 +1058,40 @@ export function SquadTacticsView({
                       isSwapSource || isSelected ? 'z-20' : 'z-10 hover:z-30'
                     }`}
                   >
-                    <div className="relative">
-                      <div
-                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-mono text-[11px] sm:text-xs font-bold border-2 shadow-md transition-transform group-hover:scale-110 ${
-                          !player
-                            ? 'bg-slate-900/70 text-slate-500 border-dashed border-slate-600'
-                            : isSwapSource
-                              ? 'bg-amber-400 text-slate-950 border-white ring-2 ring-amber-300/60'
+                    <div className="relative flex items-center justify-center">
+                      {player ? (
+                        <div
+                          className={`rounded-lg p-0.5 transition-transform group-hover:scale-110 ${
+                            isSwapSource
+                              ? 'ring-2 ring-amber-300 bg-amber-400/20'
                               : isInjured || isSuspended
-                                ? 'bg-rose-950 text-rose-200 border-rose-500'
-                                : isTired
-                                  ? 'bg-amber-950 text-amber-200 border-amber-500'
-                                  : isSelected
-                                    ? 'bg-emerald-400 text-slate-950 border-white'
-                                    : 'bg-[#0B0F17]/95 text-slate-100 border-emerald-400/80'
-                        }`}
-                      >
-                        {player ? player.overall : '—'}
-                      </div>
+                                ? 'ring-2 ring-rose-500/80 bg-rose-950/50'
+                                : isSelected
+                                  ? 'ring-2 ring-emerald-400 bg-emerald-400/15'
+                                  : isTired
+                                    ? 'ring-1 ring-amber-400/70'
+                                    : ''
+                          }`}
+                        >
+                          <PlayerJersey player={player} club={club} size="sm" />
+                        </div>
+                      ) : (
+                        <div className="w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold border-2 border-dashed border-slate-600 bg-slate-900/70 text-slate-500">
+                          —
+                        </div>
+                      )}
+                      {player && (
+                        <span className="absolute -bottom-1 -right-1.5 px-1 py-px rounded bg-[#0B0F17]/95 border border-slate-700/90 text-[8.5px] font-mono font-bold tabular-nums text-emerald-300 leading-none shadow">
+                          {player.overall}
+                        </span>
+                      )}
                       {(isInjured || isSuspended) && (
                         <span className="absolute -top-1.5 -right-2 px-1 py-px rounded bg-rose-600 text-[8px] font-mono font-bold text-white leading-none shadow">
                           {isInjured ? 'LES' : 'SUS'}
                         </span>
                       )}
                     </div>
-                    <span className="mt-0.5 px-1.5 py-[2px] rounded bg-[#0B0F17]/92 border border-slate-700/60 text-[9.5px] sm:text-[10px] font-semibold text-slate-100 leading-tight whitespace-nowrap max-w-[78px] sm:max-w-[88px] truncate shadow-sm">
+                    <span className="mt-1 px-1.5 py-[2px] rounded bg-[#0B0F17]/92 border border-slate-700/60 text-[9.5px] sm:text-[10px] font-semibold text-slate-100 leading-tight whitespace-nowrap max-w-[84px] sm:max-w-[94px] truncate shadow-sm">
                       {shortName}
                     </span>
                     {player && (
@@ -1252,27 +1247,9 @@ export function SquadTacticsView({
             <section className="bg-[#121824] border border-slate-800 rounded-xl p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  {isAdmin ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPhotoDraft(selectedPlayer.photoUrl ?? '');
-                        setPhotoError(null);
-                        setEditingPhoto((prev) => !prev);
-                      }}
-                      title="Editar foto do jogador (URL)"
-                      className="relative group shrink-0 cursor-pointer"
-                    >
-                      <PlayerAvatar player={selectedPlayer} club={club} size="lg" />
-                      <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center text-slate-300 group-hover:border-emerald-400 group-hover:text-emerald-400">
-                        <Camera className="w-2.5 h-2.5" />
-                      </span>
-                    </button>
-                  ) : (
-                    <div className="shrink-0">
-                      <PlayerAvatar player={selectedPlayer} club={club} size="lg" />
-                    </div>
-                  )}
+                  <div className="shrink-0">
+                    <PlayerAvatar player={selectedPlayer} club={club} size="lg" />
+                  </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-xs">
                       <span className={`font-mono font-bold ${getPositionTextColor(selectedPlayer.posicao)}`}>
@@ -1314,63 +1291,6 @@ export function SquadTacticsView({
                   </div>
                 </div>
               </div>
-
-              {editingPhoto && (
-                <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-slate-300">
-                    <span>Foto do jogador (URL direta ou share.google)</span>
-                    <button
-                      type="button"
-                      onClick={() => setEditingPhoto(false)}
-                      disabled={savingPhoto}
-                      className="text-slate-500 hover:text-slate-200 cursor-pointer"
-                    >
-                      Fechar
-                    </button>
-                  </div>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <input
-                      type="url"
-                      value={photoDraft}
-                      onChange={(e) => {
-                        setPhotoDraft(e.target.value);
-                        setPhotoError(null);
-                      }}
-                      placeholder="https://... ou https://share.google/..."
-                      className="flex-1 min-w-0 bg-[#121824] border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingPhoto}
-                      onClick={async () => {
-                        setSavingPhoto(true);
-                        setPhotoError(null);
-                        try {
-                          const res = await prepareImageUrlForSave(photoDraft);
-                          if (!res.ok) {
-                            setPhotoError(res.error ?? 'Link de imagem inválido.');
-                            return;
-                          }
-                          setPhotoDraft(res.url);
-                          onUpdatePlayerPhotoUrl(selectedPlayer.id, res.url);
-                          setEditingPhoto(false);
-                        } finally {
-                          setSavingPhoto(false);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
-                    >
-                      {savingPhoto ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                      {savingPhoto ? 'Resolvendo...' : 'Salvar'}
-                    </button>
-                  </div>
-                  {photoError && <p className="text-[11px] text-rose-400">{photoError}</p>}
-                </div>
-              )}
 
               {(selectedPlayer.lesionadoRodadas > 0 ||
                 getActiveSuspensions(selectedPlayer, competitions).length > 0) && (

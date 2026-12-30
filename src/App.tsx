@@ -85,23 +85,23 @@ import {
 } from './engine/boardEngine';
 import {
   CustomDatabasePack,
-  ParsedBulkClubEntry,
-  applyBulkEntriesToCareer,
-  applyCustomDatabaseToData,
-  applyGlobalPackMetadataToCareer,
   applyTrophiesToCompetitions,
-  buildPreviewDatabaseData,
   countCustomizedClubs,
   countCustomizedTrophies,
   createEmptyCustomDatabase,
-  extractTrophyMapFromCompetitions,
   getCustomClubLogosMap,
-  mergeBulkEntriesIntoPack,
   sanitizeCustomDatabasePack,
   updatePackLogos,
-  updatePackPlayerPhotos,
-  updatePackTrophies,
 } from './engine/customDatabase';
+import {
+  SeasonDataPack,
+  SeasonPackRegistry,
+  applyPackVisualAndClubEditsToOpenCareer,
+  buildLegacyCustomDbFromRegistry,
+  createCareerFromSeasonPack,
+  loadSeasonPackRegistry,
+  saveSeasonPackRegistry,
+} from './engine/dataPackEngine';
 import { NewGameScreen } from './components/NewGameScreen';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -183,6 +183,9 @@ function writeCachedClubLogos(logos: Record<string, string>): void {
 
 export default function App() {
   const [customDb, setCustomDb] = useState<CustomDatabasePack>(() => createEmptyCustomDatabase());
+  const [seasonPackRegistry, setSeasonPackRegistry] = useState<SeasonPackRegistry>(() =>
+    loadSeasonPackRegistry()
+  );
   const [cachedClubLogos, setCachedClubLogos] = useState<Record<string, string>>(() =>
     readCachedClubLogos()
   );
@@ -237,18 +240,21 @@ export default function App() {
       }
       const normalized = sanitizeCustomDatabasePack(res.pack);
       setCustomDb(normalized);
+      setSeasonPackRegistry((prev) => {
+        const merged = loadSeasonPackRegistry(normalized);
+        // Preserva pacotes adicionais criados localmente pelo usuário
+        const remoteIds = new Set(merged.packs.map((p) => p.id));
+        const localOnly = prev.packs.filter((p) => !remoteIds.has(p.id));
+        return localOnly.length > 0
+          ? { ...merged, packs: [...merged.packs, ...localOnly] }
+          : merged;
+      });
       const fetchedLogos = getCustomClubLogosMap(normalized);
       if (Object.keys(fetchedLogos).length > 0) {
         writeCachedClubLogos(fetchedLogos);
         setCachedClubLogos((prev) => ({ ...prev, ...fetchedLogos }));
       }
-      setCareer((prev) => {
-        if (!prev) return prev;
-        const overlaid = applyGlobalPackMetadataToCareer(prev, normalized);
-        if (!overlaid.changed) return prev;
-        skipNextAutoSaveRef.current = true;
-        return overlaid.career;
-      });
+      // Carreiras já abertas permanecem fixadas na versão do pacote em que foram iniciadas.
     });
     return () => {
       active = false;
@@ -308,16 +314,15 @@ export default function App() {
             )
           )
         );
-        const overlaid = applyGlobalPackMetadataToCareer(migrated, customDb);
         skipNextAutoSaveRef.current = true;
-        setCareer(overlaid.career);
+        setCareer(migrated);
         setActiveSection('overview');
       } else {
         setCareerIdInUrl(null);
       }
       setRestoringCareer(false);
     });
-  }, [cloud.hydrating, cloud.user, cloud.loadCareerFromCloud, career, customDb]);
+  }, [cloud.hydrating, cloud.user, cloud.loadCareerFromCloud, career]);
 
   // Sincroniza ?career=<id> na URL para manter o usuário na carreira ao recarregar
   useEffect(() => {
@@ -325,16 +330,6 @@ export default function App() {
       setCareerIdInUrl(career?.id ?? null);
     }
   }, [career?.id, cloud.hydrating, cloud.user]);
-
-  // Se o usuário perder permissão de admin (ex.: logout), fecha telas exclusivas de edição
-  useEffect(() => {
-    if (!cloud.isAdmin) {
-      setPreGameEditorOpen(false);
-      if (activeSection === 'editor') {
-        setActiveSection('overview');
-      }
-    }
-  }, [cloud.isAdmin, activeSection]);
 
   // Auto-persistência EXCLUSIVA no banco de dados (Supabase) com debounce
   useEffect(() => {
@@ -378,59 +373,57 @@ export default function App() {
   );
 
   const customDbCount = useMemo(
-    () => countCustomizedClubs(customDb) + countCustomizedTrophies(customDb),
-    [customDb]
+    () => Math.max(seasonPackRegistry.packs.length, countCustomizedClubs(customDb) + countCustomizedTrophies(customDb)),
+    [seasonPackRegistry.packs.length, customDb]
   );
+  const activePackLogos = useMemo(() => {
+    const activePack =
+      seasonPackRegistry.packs.find((p) => p.id === seasonPackRegistry.activePackId) ??
+      seasonPackRegistry.packs[0];
+    const map: Record<string, string> = {};
+    if (activePack) {
+      for (const c of activePack.clubs) {
+        if (c.escudoUrl) map[c.id] = c.escudoUrl;
+      }
+    }
+    return map;
+  }, [seasonPackRegistry]);
   const customClubLogos = useMemo(
-    () => ({ ...DEFAULT_CLUB_LOGOS, ...cachedClubLogos, ...getCustomClubLogosMap(customDb) }),
-    [cachedClubLogos, customDb]
+    () => ({
+      ...DEFAULT_CLUB_LOGOS,
+      ...cachedClubLogos,
+      ...getCustomClubLogosMap(customDb),
+      ...activePackLogos,
+    }),
+    [cachedClubLogos, customDb, activePackLogos]
   );
-  const preGamePreviewData = useMemo(
-    () => (preGameEditorOpen && !career ? buildPreviewDatabaseData(customDb, 2026) : null),
-    [preGameEditorOpen, career, customDb]
-  );
-  const careerCompetitionTrophies = useMemo(
-    () => (career ? extractTrophyMapFromCompetitions(career.temporada.competicoes) : {}),
-    [career]
-  );
+
+  const handleChangeSeasonPackRegistry = useCallback((nextRegistry: SeasonPackRegistry) => {
+    setSeasonPackRegistry(nextRegistry);
+    saveSeasonPackRegistry(nextRegistry);
+    const derivedCustomDb = buildLegacyCustomDbFromRegistry(nextRegistry);
+    setCustomDb(derivedCustomDb);
+    const nextLogos = getCustomClubLogosMap(derivedCustomDb);
+    if (Object.keys(nextLogos).length > 0) {
+      writeCachedClubLogos(nextLogos);
+      setCachedClubLogos((prev) => ({ ...prev, ...nextLogos }));
+    }
+  }, []);
 
   const handleStartNewCareer = (
     managerName: string,
     clubId: string,
     difficulty: GameDifficulty = 'FACIL',
-    selectedSponsor?: SponsorOffer
+    selectedSponsor?: SponsorOffer,
+    packId?: string
   ) => {
-    let freshCareer = createNewCareer(managerName, clubId, 2026, difficulty, selectedSponsor);
-    const customizedClubs = countCustomizedClubs(customDb);
-    const customizedTrophies = countCustomizedTrophies(customDb);
+    const targetPack =
+      seasonPackRegistry.packs.find((p) => p.id === (packId ?? seasonPackRegistry.activePackId)) ??
+      seasonPackRegistry.packs[0];
 
-    if (customizedClubs > 0) {
-      const applied = applyCustomDatabaseToData(
-        freshCareer.clubes,
-        freshCareer.jogadores,
-        customDb,
-        freshCareer.temporada.ano
-      );
-      freshCareer = {
-        ...freshCareer,
-        clubes: applied.clubs,
-        jogadores: applied.players,
-        elencosCustomizadosIds: applied.customSquadClubIds,
-      };
-    }
-
-    if (customizedTrophies > 0) {
-      freshCareer = {
-        ...freshCareer,
-        temporada: {
-          ...freshCareer.temporada,
-          competicoes: applyTrophiesToCompetitions(
-            freshCareer.temporada.competicoes,
-            customDb.competitionTrophies
-          ),
-        },
-      };
-    }
+    let freshCareer = targetPack
+      ? createCareerFromSeasonPack(targetPack, managerName, clubId, difficulty, selectedSponsor)
+      : createNewCareer(managerName, clubId, 2026, difficulty, selectedSponsor);
 
     freshCareer = ensureCareerBoardState(ensureCareerDevelopmentState(freshCareer));
     skipNextAutoSaveRef.current = true;
@@ -444,7 +437,11 @@ export default function App() {
       .saveCareerToCloud(freshCareer, { silent: true })
       .then((res) => {
         if (res.ok) {
-          showToast('Nova carreira iniciada e salva na sua conta.');
+          showToast(
+            targetPack
+              ? `Nova carreira iniciada com "${targetPack.name} v${targetPack.version}" e salva na sua conta.`
+              : 'Nova carreira iniciada e salva na sua conta.'
+          );
         } else {
           showToast(`Carreira iniciada. Aviso ao sincronizar: ${res.error ?? 'tente salvar novamente.'}`);
         }
@@ -563,10 +560,9 @@ export default function App() {
           )
         )
       );
-      const overlaid = applyGlobalPackMetadataToCareer(migratedCareer, customDb);
       skipNextAutoSaveRef.current = true;
-      setCareer(overlaid.career);
-      setCareerIdInUrl(overlaid.career.id);
+      setCareer(migratedCareer);
+      setCareerIdInUrl(migratedCareer.id);
       setPreGameEditorOpen(false);
       setActiveSection('overview');
       showToast('Carreira carregada do banco de dados.');
@@ -1960,34 +1956,12 @@ export default function App() {
     setCareer({
       ...career,
       atualizadoEm: new Date().toISOString(),
-      clubes: career.clubes.map((c) => (c.id === clubId ? { ...c, logoUrl: cleaned } : c)),
+      clubes: career.clubes.map((c) =>
+        c.id === clubId ? { ...c, escudoUrl: cleaned, logoUrl: cleaned } : c
+      ),
     });
     persistCustomDbPack(updatePackLogos(customDb, { [clubId]: cleaned ?? '' }));
     showToast(cleaned ? 'Escudo do clube atualizado e salvo na Base Oficial.' : 'Escudo restaurado para o padrão.');
-  };
-
-  const handleUpdatePlayerPhotoUrl = (playerId: string, rawUrl: string) => {
-    if (!career || !cloud.isAdmin) return;
-    const trimmed = rawUrl.trim();
-    const cleaned = trimmed ? sanitizeImageUrl(trimmed) : undefined;
-    if (trimmed && !cleaned) {
-      showToast('URL inválida. Informe um link http:// ou https:// (sem base64).');
-      return;
-    }
-    const targetPlayer = career.jogadores.find((p) => p.id === playerId);
-    setCareer({
-      ...career,
-      atualizadoEm: new Date().toISOString(),
-      jogadores: career.jogadores.map((p) => (p.id === playerId ? { ...p, photoUrl: cleaned } : p)),
-    });
-    if (targetPlayer) {
-      persistCustomDbPack(
-        updatePackPlayerPhotos(customDb, [
-          { clubId: targetPlayer.clubId, playerName: targetPlayer.nome, photoUrl: cleaned ?? '' },
-        ])
-      );
-    }
-    showToast(cleaned ? 'Foto do jogador atualizada e salva na Base Oficial.' : 'Foto restaurada para o avatar padrão.');
   };
 
   const handleSellPlayer = (
@@ -2361,164 +2335,37 @@ export default function App() {
     [showToast, cloud]
   );
 
-  const handleApplyBulkLogos = (
-    logoUpdates: Record<string, string>,
-    alsoSaveGlobal: boolean
-  ) => {
-    if (!cloud.isAdmin) {
-      showToast('Apenas o administrador pode alterar escudos oficiais.');
-      return;
-    }
-    const count = Object.keys(logoUpdates).length;
-    if (count === 0) return;
-
-    if (career) {
-      setCareer({
-        ...career,
-        atualizadoEm: new Date().toISOString(),
-        clubes: career.clubes.map((c) => {
-          if (logoUpdates[c.id] === undefined) return c;
-          const clean = sanitizeImageUrl(logoUpdates[c.id]);
-          return { ...c, logoUrl: clean };
-        }),
-      });
-    }
-
-    if (alsoSaveGlobal || !career) {
-      persistCustomDbPack(updatePackLogos(customDb, logoUpdates));
-    }
-
-    showToast(`${count} escudo(s) atualizado(s) em lote.`);
+  const handleApplyPackToCurrentCareer = (pack: SeasonDataPack) => {
+    if (!career) return;
+    const updated = applyPackVisualAndClubEditsToOpenCareer(career, pack);
+    setCareer(updated);
+    showToast(`Dados visuais e clubes de "${pack.name}" aplicados na carreira atual.`);
   };
 
-  const handleApplyBulkPlayerPhotos = (
-    updates: Array<{ playerId: string; clubId: string; playerName: string; photoUrl: string }>,
-    alsoSaveGlobal: boolean
-  ) => {
+  const handlePublishSeasonPacksToCloud = async (
+    nextRegistry: SeasonPackRegistry
+  ): Promise<{ ok: boolean; message: string }> => {
     if (!cloud.isAdmin) {
-      showToast('Apenas o administrador pode alterar fotos oficiais.');
-      return;
+      return { ok: false, message: 'Apenas o administrador pode publicar na nuvem.' };
     }
-    if (updates.length === 0) return;
-
-    if (career) {
-      const byId = new Map(updates.map((u) => [u.playerId, sanitizeImageUrl(u.photoUrl)]));
-      setCareer({
-        ...career,
-        atualizadoEm: new Date().toISOString(),
-        jogadores: career.jogadores.map((p) =>
-          byId.has(p.id) ? { ...p, photoUrl: byId.get(p.id) } : p
-        ),
-      });
-    }
-
-    if (alsoSaveGlobal || !career) {
-      persistCustomDbPack(
-        updatePackPlayerPhotos(
-          customDb,
-          updates.map((u) => ({
-            clubId: u.clubId,
-            playerName: u.playerName,
-            photoUrl: u.photoUrl,
-          }))
-        )
-      );
-    }
-
-    showToast(`${updates.length} foto(s) de jogadores atualizada(s) em lote.`);
-  };
-
-  const handleApplyBulkTrophies = (
-    trophyUpdates: Record<string, string>,
-    alsoSaveGlobal: boolean
-  ) => {
-    if (!cloud.isAdmin) {
-      showToast('Apenas o administrador pode alterar troféus oficiais.');
-      return;
-    }
-    const count = Object.keys(trophyUpdates).length;
-    if (count === 0) return;
-
-    if (career) {
-      setCareer({
-        ...career,
-        atualizadoEm: new Date().toISOString(),
-        temporada: {
-          ...career.temporada,
-          competicoes: applyTrophiesToCompetitions(
-            career.temporada.competicoes,
-            trophyUpdates
-          ),
-        },
-      });
-    }
-
-    if (alsoSaveGlobal || !career) {
-      persistCustomDbPack(updatePackTrophies(customDb, trophyUpdates));
-    }
-
-    showToast(`${count} troféu(s) de campeonato atualizado(s).`);
-  };
-
-  const handleApplyBulkJsonEntries = (
-    entries: ParsedBulkClubEntry[],
-    trophies: Record<string, string> | undefined,
-    alsoSaveGlobal: boolean
-  ) => {
-    if (!cloud.isAdmin) {
-      showToast('Apenas o administrador pode importar dados oficiais em lote.');
-      return;
-    }
-    const trophyCount = trophies ? Object.keys(trophies).length : 0;
-    if (entries.length === 0 && trophyCount === 0) return;
-
-    if (career) {
-      let nextCareer = entries.length > 0 ? applyBulkEntriesToCareer(career, entries) : career;
-      if (trophies && trophyCount > 0) {
-        nextCareer = {
-          ...nextCareer,
-          atualizadoEm: new Date().toISOString(),
-          temporada: {
-            ...nextCareer.temporada,
-            competicoes: applyTrophiesToCompetitions(
-              nextCareer.temporada.competicoes,
-              trophies
-            ),
-          },
+    const payload = buildLegacyCustomDbFromRegistry(nextRegistry);
+    setCustomDb(payload);
+    setLoadingOverlay('Publicando pacotes oficiais na nuvem...');
+    try {
+      const res = await cloud.publishGlobalDbToCloud(payload);
+      if (res.ok) {
+        return {
+          ok: true,
+          message: `Pacotes oficiais publicados na nuvem (${res.clubsCount ?? 0} clubes, ${res.trophiesCount ?? 0} troféus).`,
         };
       }
-      setCareer(nextCareer);
+      return {
+        ok: false,
+        message: res.error ?? 'Erro ao publicar pacotes oficiais na nuvem.',
+      };
+    } finally {
+      setLoadingOverlay(null);
     }
-
-    if (alsoSaveGlobal || !career) {
-      let nextPack = entries.length > 0 ? mergeBulkEntriesIntoPack(customDb, entries) : customDb;
-      if (trophies && trophyCount > 0) {
-        nextPack = updatePackTrophies(nextPack, trophies);
-      }
-      persistCustomDbPack(nextPack);
-    }
-
-    showToast(
-      `Base atualizada em lote${entries.length > 0 ? ` (${entries.length} clube(s))` : ''}${
-        trophyCount > 0 ? ` (${trophyCount} troféu(s))` : ''
-      }.`
-    );
-  };
-
-  const handleResetCustomDatabase = () => {
-    if (!cloud.isAdmin) {
-      showToast('Apenas o administrador pode restaurar a Base Oficial do jogo.');
-      return;
-    }
-    const emptyPack = createEmptyCustomDatabase();
-    setCustomDb(emptyPack);
-    void cloud.clearGlobalDbInCloud().then((res) => {
-      showToast(
-        res.ok
-          ? 'Base Oficial restaurada no Supabase.'
-          : (res.error ?? 'Erro ao restaurar Base Oficial.')
-      );
-    });
   };
 
   // Tela de carregamento inicial enquanto restaura sessão do servidor (sem piscar tela de login)
@@ -2568,25 +2415,20 @@ export default function App() {
     );
   }
 
-  // Tela Inicial (Novo Jogo / Carreiras na Nuvem / Editor Global Pré-Jogo somente Admin)
+  // Tela Inicial (Novo Jogo / Carreiras na Nuvem / Editor de Dados Pré-Jogo)
   if (!career || !userClub) {
-    if (cloud.isAdmin && preGameEditorOpen && preGamePreviewData) {
+    if (preGameEditorOpen) {
       return (
         <>
           <DatabaseEditorView
             mode="pre-game"
-            clubs={preGamePreviewData.clubs}
-            players={preGamePreviewData.players}
-            customSquadClubIds={preGamePreviewData.customSquadClubIds}
-            competitionTrophies={customDb.competitionTrophies ?? {}}
-            customDbPack={customDb}
-            seasonYear={2026}
-            onApplyBulkLogos={handleApplyBulkLogos}
-            onApplyBulkTrophies={handleApplyBulkTrophies}
-            onApplyBulkPlayerPhotos={handleApplyBulkPlayerPhotos}
-            onApplyBulkJsonEntries={handleApplyBulkJsonEntries}
-            onResetCustomDatabase={handleResetCustomDatabase}
-            onBack={() => setPreGameEditorOpen(false)}
+            registry={seasonPackRegistry}
+            authorName={cloud.user?.displayName || 'Treinador'}
+            isAdmin={cloud.isAdmin}
+            cloudPublishBusy={cloud.busy}
+            onChangeRegistry={handleChangeSeasonPackRegistry}
+            onPublishGlobalCloud={cloud.isAdmin ? handlePublishSeasonPacksToCloud : undefined}
+            onClose={() => setPreGameEditorOpen(false)}
           />
           {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
           {toast && (
@@ -2611,6 +2453,11 @@ export default function App() {
         </a>
         <NewGameScreen
           existingSave={null}
+          seasonPacks={seasonPackRegistry.packs}
+          selectedPackId={seasonPackRegistry.activePackId}
+          onSelectPackId={(id) =>
+            handleChangeSeasonPackRegistry({ ...seasonPackRegistry, activePackId: id })
+          }
           customDbCount={customDbCount}
           customClubLogos={customClubLogos}
           cloudUser={cloud.user}
@@ -2752,7 +2599,6 @@ export default function App() {
               onSimulateRound={handleSimulateRound}
               onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
               onUpdateClubLogoUrl={handleUpdateClubLogoUrl}
-              onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
             />
           )}
 
@@ -2786,7 +2632,6 @@ export default function App() {
               onUpdateTactics={handleUpdateTactics}
               onSaveTactics={handleSaveTactics}
               onToggleTransferList={handleToggleTransferList}
-              onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
               onOpenSquadImport={() => {
                 setImportSquadClubId(userClub.id);
                 setActiveSection('save');
@@ -2817,7 +2662,6 @@ export default function App() {
               userClub={userClub}
               isAdmin={cloud.isAdmin}
               onUpdateClubLogoUrl={handleUpdateClubLogoUrl}
-              onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
               onJumpToImportClubSquad={(clubId) => {
                 setImportSquadClubId(clubId);
                 setActiveSection('save');
@@ -2842,7 +2686,6 @@ export default function App() {
               onRejectOffer={handleRejectIncomingOffer}
               onCounterOffer={handleCounterIncomingOffer}
               onToggleTransferList={handleToggleTransferList}
-              onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
             />
           )}
 
@@ -2882,20 +2725,21 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'editor' && cloud.isAdmin && (
+          {activeSection === 'editor' && (
             <DatabaseEditorView
               mode="in-career"
-              clubs={career.clubes}
-              players={career.jogadores}
-              customSquadClubIds={career.elencosCustomizadosIds}
-              competitionTrophies={careerCompetitionTrophies}
-              customDbPack={customDb}
-              seasonYear={career.temporada.ano}
-              onApplyBulkLogos={handleApplyBulkLogos}
-              onApplyBulkTrophies={handleApplyBulkTrophies}
-              onApplyBulkPlayerPhotos={handleApplyBulkPlayerPhotos}
-              onApplyBulkJsonEntries={handleApplyBulkJsonEntries}
-              onResetCustomDatabase={handleResetCustomDatabase}
+              registry={seasonPackRegistry}
+              authorName={cloud.user?.displayName || career.nomeTecnico || 'Treinador'}
+              isAdmin={cloud.isAdmin}
+              cloudPublishBusy={cloud.busy}
+              currentCareerPackInfo={{
+                packId: career.dataPackId,
+                packName: career.dataPackName,
+                packVersion: career.dataPackVersion,
+              }}
+              onChangeRegistry={handleChangeSeasonPackRegistry}
+              onApplyPackToCurrentCareer={handleApplyPackToCurrentCareer}
+              onPublishGlobalCloud={cloud.isAdmin ? handlePublishSeasonPacksToCloud : undefined}
             />
           )}
 
@@ -2919,7 +2763,6 @@ export default function App() {
               onImportClubSquadJson={handleImportClubSquadJson}
               onRegenerateClubSquad={handleRegenerateClubSquad}
               onUpdateClubLogoUrl={handleUpdateClubLogoUrl}
-              onUpdatePlayerPhotoUrl={handleUpdatePlayerPhotoUrl}
               onRequestNewGame={() => setNewGameConfirmOpen(true)}
             />
           )}

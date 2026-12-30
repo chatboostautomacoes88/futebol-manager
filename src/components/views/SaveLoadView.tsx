@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Camera,
   Check,
   CheckCircle2,
   Cloud,
@@ -26,7 +25,6 @@ import { formatCurrencyBRL, formatDateBR, formatDateTimeBR } from '../../engine/
 import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/imageResolver';
 import { CloudCareerSummary, CloudUser } from '../../services/cloudSync';
 import { ClubBadge } from '../ClubBadge';
-import { PlayerAvatar } from '../PlayerAvatar';
 
 interface SaveLoadViewProps {
   career: CareerSave;
@@ -50,7 +48,6 @@ interface SaveLoadViewProps {
   ) => { ok: boolean; message: string; warnings?: string[] };
   onRegenerateClubSquad: (clubId: string) => void;
   onUpdateClubLogoUrl: (clubId: string, logoUrl: string) => void;
-  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
   onRequestNewGame: () => void;
 }
 
@@ -73,7 +70,6 @@ export function SaveLoadView({
   onImportClubSquadJson,
   onRegenerateClubSquad,
   onUpdateClubLogoUrl,
-  onUpdatePlayerPhotoUrl,
   onRequestNewGame,
 }: SaveLoadViewProps) {
   const isAdmin = Boolean(cloudUser?.isAdmin);
@@ -118,37 +114,14 @@ export function SaveLoadView({
     [career.jogadores, targetClub.id]
   );
 
-  const [clubLogoDraft, setClubLogoDraft] = useState<string>(targetClub.logoUrl ?? '');
-  const [selectedVisualPlayerId, setSelectedVisualPlayerId] = useState<string>(
-    targetClubPlayers[0]?.id ?? ''
-  );
-  const selectedVisualPlayer = useMemo(
-    () =>
-      targetClubPlayers.find((p) => p.id === selectedVisualPlayerId) ??
-      targetClubPlayers[0] ??
-      null,
-    [targetClubPlayers, selectedVisualPlayerId]
-  );
-  const [playerPhotoDraft, setPlayerPhotoDraft] = useState<string>(
-    selectedVisualPlayer?.photoUrl ?? ''
-  );
+  const [clubLogoDraft, setClubLogoDraft] = useState<string>(targetClub.escudoUrl ?? targetClub.logoUrl ?? '');
   const [savingClubLogo, setSavingClubLogo] = useState(false);
-  const [savingPlayerPhoto, setSavingPlayerPhoto] = useState(false);
 
   const debouncedClubLogoPreview = useDebouncedImagePreview(clubLogoDraft);
-  const debouncedPlayerPhotoPreview = useDebouncedImagePreview(playerPhotoDraft);
 
   useEffect(() => {
-    setClubLogoDraft(targetClub.logoUrl ?? '');
-  }, [targetClub.id, targetClub.logoUrl]);
-
-  useEffect(() => {
-    if (selectedVisualPlayer) {
-      setPlayerPhotoDraft(selectedVisualPlayer.photoUrl ?? '');
-    } else {
-      setPlayerPhotoDraft('');
-    }
-  }, [selectedVisualPlayer?.id, selectedVisualPlayer?.photoUrl]);
+    setClubLogoDraft(targetClub.escudoUrl ?? targetClub.logoUrl ?? '');
+  }, [targetClub.id, targetClub.escudoUrl, targetClub.logoUrl]);
 
   const isTargetCustomized = career.elencosCustomizadosIds.includes(targetClub.id);
 
@@ -177,35 +150,6 @@ export function SaveLoadView({
       });
     } finally {
       setSavingClubLogo(false);
-    }
-  };
-
-  const handleSavePlayerPhoto = async () => {
-    if (!selectedVisualPlayer) return;
-    setSavingPlayerPhoto(true);
-    try {
-      const res = await prepareImageUrlForSave(playerPhotoDraft);
-      if (!res.ok) {
-        setFeedback({
-          type: 'error',
-          text:
-            res.error ??
-            'URL de foto inválida. Use um link http:// ou https:// (imagens base64 não são permitidas).',
-        });
-        return;
-      }
-      setPlayerPhotoDraft(res.url);
-      onUpdatePlayerPhotoUrl(selectedVisualPlayer.id, res.url);
-      setFeedback({
-        type: 'success',
-        text: res.url
-          ? res.wasResolved
-            ? `Link resolvido automaticamente e foto de ${selectedVisualPlayer.nome} atualizada.`
-            : `Foto de ${selectedVisualPlayer.nome} atualizada via URL.`
-          : `Foto de ${selectedVisualPlayer.nome} restaurada para o avatar estilizado.`,
-      });
-    } finally {
-      setSavingPlayerPhoto(false);
     }
   };
 
@@ -681,85 +625,13 @@ export function SaveLoadView({
             </div>
           </div>
 
-          {/* Foto do Jogador (photoUrl) */}
-          <div className="bg-[#0E131E] border border-slate-800 rounded-xl p-4 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5">
-                <Camera className="w-3.5 h-3.5 text-emerald-400" />
-                Foto de Jogador ({targetClub.sigla})
-              </span>
-              <span className="text-[11px] font-mono text-slate-500">photoUrl</span>
+          <div className="bg-[#0E131E] border border-slate-800 rounded-xl p-4 flex flex-col justify-center space-y-2">
+            <div className="text-xs font-semibold text-slate-200">
+              Identidade Visual dos Atletas
             </div>
-
-            {selectedVisualPlayer ? (
-              <>
-                <div className="flex items-center gap-4">
-                  <PlayerAvatar
-                    player={{
-                      ...selectedVisualPlayer,
-                      photoUrl: debouncedPlayerPhotoPreview || undefined,
-                    }}
-                    club={targetClub}
-                    size="lg"
-                  />
-                  <div className="flex-1 space-y-2">
-                    <select
-                      value={selectedVisualPlayer.id}
-                      onChange={(e) => setSelectedVisualPlayerId(e.target.value)}
-                      aria-label="Selecionar jogador para editar foto"
-                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                    >
-                      {targetClubPlayers.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          #{p.numeroCamisa} {p.nome} ({p.posicao} · OVR {p.overall})
-                          {p.photoUrl ? ' ✓' : ''}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="url"
-                      value={playerPhotoDraft}
-                      onChange={(e) => setPlayerPhotoDraft(e.target.value)}
-                      placeholder="https://... ou https://share.google/..."
-                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2">
-                  {selectedVisualPlayer.photoUrl && (
-                    <button
-                      type="button"
-                      disabled={savingPlayerPhoto}
-                      onClick={() => {
-                        setPlayerPhotoDraft('');
-                        onUpdatePlayerPhotoUrl(selectedVisualPlayer.id, '');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs text-slate-300 cursor-pointer"
-                    >
-                      Restaurar Avatar
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={savingPlayerPhoto}
-                    onClick={handleSavePlayerPhoto}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-xs cursor-pointer"
-                  >
-                    {savingPlayerPhoto ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" />
-                    )}
-                    {savingPlayerPhoto ? 'Resolvendo...' : 'Salvar Foto'}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="text-xs text-slate-500 py-4 text-center">
-                Nenhum jogador disponível neste clube.
-              </div>
-            )}
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Todos os atletas são exibidos automaticamente com a camiseta vetorial do clube atual (cores, padrão listrado/faixa e número da camisa), sem dependência de fotos externas.
+            </p>
           </div>
         </div>
       </section>

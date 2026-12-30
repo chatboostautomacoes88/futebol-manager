@@ -820,7 +820,7 @@ export function buildSeasonSummary(career: CareerSave): SeasonSummaryData | null
       p.emprestimo.ateTemporada <= career.temporada.ano
   ).length;
 
-  const allClubsMap = buildAllClubsMap(career.clubes);
+  const allClubsMap = buildAllClubsMap(career.clubes, career.clubesAuxiliares);
   const compCopaBr = career.temporada.competicoes.find((c) => c.categoria === 'COPA_BRASIL');
   const compSupercopa = career.temporada.competicoes.find((c) => c.categoria === 'SUPERCOPA_BRASIL');
   const compLib = career.temporada.competicoes.find((c) => c.categoria === 'LIBERTADORES');

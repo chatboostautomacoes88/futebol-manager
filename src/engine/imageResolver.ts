@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { sanitizeImageUrl } from './formatters';
+import { sanitizeImageUrl, validateImageUrl } from './formatters';
 
 interface ClientResolveResult {
   ok: boolean;
@@ -231,6 +231,8 @@ export async function prepareImageUrlForSave(rawInput: string): Promise<{
   ok: boolean;
   url: string;
   wasResolved?: boolean;
+  isMixedContent?: boolean;
+  warning?: string;
   error?: string;
 }> {
   const trimmed = rawInput.trim();
@@ -238,22 +240,36 @@ export async function prepareImageUrlForSave(rawInput: string): Promise<{
     return { ok: true, url: '' };
   }
 
+  const validation = validateImageUrl(trimmed);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      url: '',
+      error:
+        validation.error ??
+        'Use uma URL válida iniciada por https:// (ou http://). Links base64/data:/javascript: são bloqueados.',
+    };
+  }
+
   const normalized = quickNormalizeImageUrl(trimmed);
   if (!normalized) {
     return {
       ok: false,
       url: '',
-      error: 'Use uma URL válida iniciada por http:// ou https:// (imagens base64 não são permitidas).',
+      error: 'Use uma URL válida iniciada por https:// (ou http://).',
     };
   }
 
   if (needsServerImageResolution(normalized)) {
     const resolved = await resolveExternalImageUrl(normalized);
     if (resolved.ok && resolved.imageUrl) {
+      const resolvedVal = validateImageUrl(resolved.imageUrl);
       return {
         ok: true,
         url: resolved.imageUrl,
         wasResolved: true,
+        isMixedContent: resolvedVal.isMixedContent,
+        warning: resolvedVal.warning,
       };
     }
     return {
@@ -269,7 +285,246 @@ export async function prepareImageUrlForSave(rawInput: string): Promise<{
     ok: true,
     url: normalized,
     wasResolved: normalized !== trimmed,
+    isMixedContent: validation.isMixedContent,
+    warning: validation.warning,
   };
+}
+
+export type ImageLinkHealthStatus =
+  | 'ok'
+  | 'mixed_http'
+  | 'hotlink_blocked'
+  | 'broken'
+  | 'invalid';
+
+export interface ImageLinkProbeResult {
+  url: string;
+  status: ImageLinkHealthStatus;
+  httpStatus?: number | null;
+  contentType?: string | null;
+  reason: string;
+  checkedAt: string;
+}
+
+/**
+ * Testa uma URL de imagem via backend (/api/check-image-url) ou fetch direto em ambiente Node/CLI.
+ * Distingue: carregou (ok), HTTP misto (mixed_http), bloqueou hotlink (hotlink_blocked), quebrado (broken), inválido (invalid).
+ */
+export async function probeImageUrl(
+  rawUrl: string,
+  options?: { useApiEndpoint?: boolean; timeoutMs?: number }
+): Promise<ImageLinkProbeResult> {
+  const checkedAt = new Date().toISOString();
+  const validation = validateImageUrl(rawUrl);
+
+  if (validation.empty) {
+    return {
+      url: '',
+      status: 'invalid',
+      reason: 'Nenhuma URL informada.',
+      checkedAt,
+    };
+  }
+
+  if (!validation.valid) {
+    return {
+      url: rawUrl.trim(),
+      status: 'invalid',
+      reason: validation.error ?? 'URL inválida.',
+      checkedAt,
+    };
+  }
+
+  const normalized = quickNormalizeImageUrl(validation.normalizedUrl) ?? validation.normalizedUrl;
+  const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const useApi = options?.useApiEndpoint ?? isBrowser;
+  const timeoutMs = options?.timeoutMs ?? 7000;
+
+  if (useApi && isBrowser) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(`/api/check-image-url?url=${encodeURIComponent(normalized)}`, {
+        signal: controller.signal,
+      });
+      const data = (await resp.json().catch(() => null)) as {
+        status?: ImageLinkHealthStatus;
+        httpStatus?: number | null;
+        contentType?: string | null;
+        reason?: string;
+        checkedAt?: string;
+      } | null;
+      if (resp.ok && data?.status) {
+        return {
+          url: normalized,
+          status: data.status,
+          httpStatus: data.httpStatus ?? null,
+          contentType: data.contentType ?? null,
+          reason: data.reason ?? 'Verificado.',
+          checkedAt: data.checkedAt ?? checkedAt,
+        };
+      }
+    } catch {
+      // fallback abaixo
+    } finally {
+      window.clearTimeout(timer);
+    }
+
+    // Fallback leve no browser via <img> caso o endpoint não responda
+    return new Promise<ImageLinkProbeResult>((resolve) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      const timer = window.setTimeout(() => {
+        resolve({
+          url: normalized,
+          status: 'broken',
+          reason: 'Tempo esgotado ao carregar a imagem.',
+          checkedAt: new Date().toISOString(),
+        });
+      }, timeoutMs);
+      img.onload = () => {
+        window.clearTimeout(timer);
+        resolve({
+          url: normalized,
+          status: validation.isMixedContent ? 'mixed_http' : 'ok',
+          reason: validation.isMixedContent
+            ? 'Carregou via HTTP (conteúdo misto — prefira HTTPS).'
+            : 'Imagem carregada com sucesso.',
+          checkedAt: new Date().toISOString(),
+        });
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        resolve({
+          url: normalized,
+          status: 'broken',
+          reason: 'Falha ao carregar imagem (link quebrado ou bloqueio de hotlink).',
+          checkedAt: new Date().toISOString(),
+        });
+      };
+      img.src = normalized;
+    });
+  }
+
+  // Modo direto (CLI / Node.js / validação automatizada)
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(normalized, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.5',
+        Referer: 'https://brazuka-manager.app/',
+      },
+    });
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    const corp = (resp.headers.get('cross-origin-resource-policy') || '').toLowerCase();
+    try {
+      await resp.body?.cancel();
+    } catch {
+      // ignore
+    }
+    if (resp.status === 401 || resp.status === 403 || resp.status === 451) {
+      return {
+        url: normalized,
+        status: 'hotlink_blocked',
+        httpStatus: resp.status,
+        contentType: ct || null,
+        reason: `Site bloqueou exibição externa / hotlink (HTTP ${resp.status}).`,
+        checkedAt,
+      };
+    }
+    if (!resp.ok) {
+      return {
+        url: normalized,
+        status: 'broken',
+        httpStatus: resp.status,
+        contentType: ct || null,
+        reason: `Link quebrado (HTTP ${resp.status}).`,
+        checkedAt,
+      };
+    }
+    if (!ct.startsWith('image/')) {
+      return {
+        url: normalized,
+        status: 'broken',
+        httpStatus: resp.status,
+        contentType: ct || null,
+        reason: `Conteúdo não é imagem (${ct.split(';')[0] || 'desconhecido'}).`,
+        checkedAt,
+      };
+    }
+    if (corp === 'same-origin' || corp === 'same-site') {
+      return {
+        url: normalized,
+        status: 'hotlink_blocked',
+        httpStatus: resp.status,
+        contentType: ct,
+        reason: `Servidor bloqueia incorporação externa (CORP: ${corp}).`,
+        checkedAt,
+      };
+    }
+    return {
+      url: normalized,
+      status: validation.isMixedContent ? 'mixed_http' : 'ok',
+      httpStatus: resp.status,
+      contentType: ct,
+      reason: validation.isMixedContent
+        ? 'Carregou via HTTP (conteúdo misto — prefira HTTPS).'
+        : 'Imagem carregada com sucesso.',
+      checkedAt,
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      url: normalized,
+      status: 'broken',
+      httpStatus: null,
+      contentType: null,
+      reason: isTimeout
+        ? 'Tempo esgotado ao carregar a imagem.'
+        : 'Falha de rede/DNS ao acessar a URL.',
+      checkedAt,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Executa verificação em lote de links com limite rigoroso de concorrência (padrão: 5 requisições simultâneas).
+ */
+export async function runConcurrentLinkAudit<T extends { url: string }>(
+  items: T[],
+  options?: {
+    concurrency?: number;
+    probeFn?: (url: string) => Promise<ImageLinkProbeResult>;
+    onProgress?: (completed: number, total: number, current: T & { result: ImageLinkProbeResult }) => void;
+  }
+): Promise<Array<T & { result: ImageLinkProbeResult }>> {
+  const concurrency = Math.max(1, Math.min(10, options?.concurrency ?? 5));
+  const probeFn = options?.probeFn ?? ((url: string) => probeImageUrl(url));
+  const results = new Array<T & { result: ImageLinkProbeResult }>(items.length);
+  let cursor = 0;
+  let completed = 0;
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      const item = items[idx];
+      const result = await probeFn(item.url);
+      const merged = { ...item, result };
+      results[idx] = merged;
+      completed++;
+      options?.onProgress?.(completed, items.length, merged);
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
 }
 
 export type ImageLoadStage = 'idle' | 'resolving' | 'direct' | 'proxy' | 'failed';

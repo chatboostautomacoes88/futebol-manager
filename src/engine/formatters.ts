@@ -58,25 +58,117 @@ export function formatCurrencyEUR(valueEur: number, compact = false): string {
   })}`;
 }
 
+export interface ImageUrlValidationResult {
+  valid: boolean;
+  empty: boolean;
+  normalizedUrl: string;
+  protocol?: 'https' | 'http';
+  isMixedContent: boolean;
+  warning?: string;
+  error?: string;
+}
+
+const FORBIDDEN_URL_SCHEMES = [
+  'data:',
+  'javascript:',
+  'vbscript:',
+  'blob:',
+  'file:',
+  'ftp:',
+];
+
 /**
- * Valida URL externa de imagem (apenas http/https), bloqueando strings base64 gigantes
- * para proteger a cota do localStorage.
+ * Valida URL externa de imagem (apenas links de texto; sem upload e sem base64):
+ * - Aceita https:// (recomendado).
+ * - Aceita http:// apenas com aviso explícito de conteúdo misto (mixed content).
+ * - Rejeita data:, javascript:, blob:, file: e qualquer formato inválido.
  */
-export function sanitizeImageUrl(raw?: string | null): string | undefined {
-  if (!raw || typeof raw !== 'string') return undefined;
+export function validateImageUrl(raw?: string | null): ImageUrlValidationResult {
+  if (!raw || typeof raw !== 'string') {
+    return { valid: true, empty: true, normalizedUrl: '', isMixedContent: false };
+  }
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.length > 2048) return undefined;
-  if (trimmed.toLowerCase().startsWith('data:')) return undefined;
+  if (!trimmed) {
+    return { valid: true, empty: true, normalizedUrl: '', isMixedContent: false };
+  }
+  if (trimmed.length > 2048) {
+    return {
+      valid: false,
+      empty: false,
+      normalizedUrl: '',
+      isMixedContent: false,
+      error: 'URL muito longa (máximo de 2048 caracteres).',
+    };
+  }
+  const lower = trimmed.toLowerCase();
+  if (FORBIDDEN_URL_SCHEMES.some((prefix) => lower.startsWith(prefix))) {
+    return {
+      valid: false,
+      empty: false,
+      normalizedUrl: '',
+      isMixedContent: false,
+      error:
+        'Esquema proibido (data:, javascript:, blob: ou arquivo local). Informe apenas um link https:// (ou http://).',
+    };
+  }
+  if (/;base64,/i.test(trimmed)) {
+    return {
+      valid: false,
+      empty: false,
+      normalizedUrl: '',
+      isMixedContent: false,
+      error: 'Imagens em base64 não são permitidas. Informe apenas um link externo https://.',
+    };
+  }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return undefined;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return {
+        valid: false,
+        empty: false,
+        normalizedUrl: '',
+        isMixedContent: false,
+        error: 'Apenas links https:// (preferido) ou http:// são aceitos.',
+      };
     }
-    return trimmed;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      return {
+        valid: false,
+        empty: false,
+        normalizedUrl: '',
+        isMixedContent: false,
+        error: 'Domínio inválido na URL informada.',
+      };
+    }
+    const isHttp = parsed.protocol === 'http:';
+    return {
+      valid: true,
+      empty: false,
+      normalizedUrl: trimmed,
+      protocol: isHttp ? 'http' : 'https',
+      isMixedContent: isHttp,
+      warning: isHttp
+        ? 'Link HTTP inseguro (conteúdo misto): navegadores HTTPS podem bloquear esta imagem. Prefira https://.'
+        : undefined,
+    };
   } catch {
-    return undefined;
+    return {
+      valid: false,
+      empty: false,
+      normalizedUrl: '',
+      isMixedContent: false,
+      error: 'Formato de URL inválido. Exemplo: https://exemplo.com/escudo.png',
+    };
   }
+}
+
+/**
+ * Sanitiza URL externa de imagem (apenas http/https), bloqueando data:/javascript:/blob:/base64.
+ */
+export function sanitizeImageUrl(raw?: string | null): string | undefined {
+  const res = validateImageUrl(raw);
+  if (!res.valid || res.empty) return undefined;
+  return res.normalizedUrl;
 }
 
 export function formatNumberBR(value: number): string {

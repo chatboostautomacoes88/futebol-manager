@@ -46,7 +46,10 @@ export function CalendarView({ career, userClub }: CalendarViewProps) {
   const [selectedCompId, setSelectedCompId] = useState<string>(userLeagueComp.id);
   const [selectedRound, setSelectedRound] = useState<number>(1);
 
-  const clubMap = useMemo(() => buildAllClubsMap(career.clubes), [career.clubes]);
+  const clubMap = useMemo(
+    () => buildAllClubsMap(career.clubes, career.clubesAuxiliares),
+    [career.clubes, career.clubesAuxiliares]
+  );
 
   const compMap = useMemo(
     () => new Map(career.temporada.competicoes.map((c) => [c.id, c])),

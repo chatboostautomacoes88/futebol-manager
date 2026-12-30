@@ -3,10 +3,26 @@ import { useResilientImage } from '../engine/imageResolver';
 
 export type CompetitionBadgeTarget = Pick<
   Competition,
-  'id' | 'nome' | 'nomeCurto' | 'sigla' | 'corDestaque' | 'categoria' | 'divisao' | 'trophyUrl'
+  | 'id'
+  | 'nome'
+  | 'nomeCurto'
+  | 'sigla'
+  | 'corDestaque'
+  | 'categoria'
+  | 'divisao'
+  | 'trophyUrl'
+  | 'trofeuUrl'
+  | 'logoUrl'
 >;
 
 interface CompetitionTrophyIconProps {
+  competition?: CompetitionBadgeTarget | null;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  showFallbackLabel?: boolean;
+  className?: string;
+}
+
+interface CompetitionLogoProps {
   competition?: CompetitionBadgeTarget | null;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
@@ -22,8 +38,8 @@ const TROPHY_SIZE_MAP = {
   xs: { boxPx: 18, imgPad: 1, rounded: 'rounded-md' },
   sm: { boxPx: 24, imgPad: 1.5, rounded: 'rounded-md' },
   md: { boxPx: 36, imgPad: 2, rounded: 'rounded-lg' },
-  lg: { boxPx: 52, imgPad: 3, rounded: 'rounded-xl' },
-  xl: { boxPx: 68, imgPad: 4, rounded: 'rounded-xl' },
+  lg: { boxPx: 54, imgPad: 3, rounded: 'rounded-xl' },
+  xl: { boxPx: 72, imgPad: 4, rounded: 'rounded-xl' },
 };
 
 export function getCompetitionVisual(comp?: CompetitionBadgeTarget | null): {
@@ -73,17 +89,17 @@ export function getCompetitionVisual(comp?: CompetitionBadgeTarget | null): {
 }
 
 /**
- * Renderiza o troféu oficial do campeonato via URL (com resolução share.google e proxy fallback)
- * ou um ícone vetorial estilizado na cor do torneio caso não haja foto configurada.
+ * Renderiza o logo oficial da competição via URL externa ou um selo SVG vetorial com a sigla.
+ * Nunca exibe ícone quebrado.
  */
-export function CompetitionTrophyIcon({
+export function CompetitionLogo({
   competition,
   size = 'md',
   className = '',
-}: CompetitionTrophyIconProps) {
-  const { sigla, accent, bgTint, shape } = getCompetitionVisual(competition);
+}: CompetitionLogoProps) {
+  const { sigla, accent, bgTint } = getCompetitionVisual(competition);
   const { boxPx, imgPad, rounded } = TROPHY_SIZE_MAP[size];
-  const { src: imageSrc, stage, onImageError } = useResilientImage(competition?.trophyUrl);
+  const { src: imageSrc, stage, onImageError } = useResilientImage(competition?.logoUrl);
 
   if (imageSrc && (stage === 'direct' || stage === 'proxy')) {
     return (
@@ -96,7 +112,94 @@ export function CompetitionTrophyIcon({
           backgroundColor: bgTint,
           borderColor: `${accent}55`,
         }}
-        title={competition?.nome ?? sigla}
+        title={`Logo ${competition?.nome ?? sigla}`}
+      >
+        <img
+          src={imageSrc}
+          alt={`Logo ${competition?.nome ?? sigla}`}
+          onError={onImageError}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain drop-shadow-xs"
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={`inline-flex items-center justify-center shrink-0 select-none ${className}`}
+      style={{ width: boxPx, height: boxPx }}
+      title={`Selo ${competition?.nome ?? sigla}`}
+      aria-label={`Selo ${competition?.nome ?? sigla}`}
+    >
+      <svg width={boxPx} height={boxPx} viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect
+          x="3"
+          y="3"
+          width="58"
+          height="58"
+          rx="14"
+          fill="#0E1525"
+          stroke={accent}
+          strokeWidth="3"
+        />
+        <rect
+          x="8"
+          y="8"
+          width="48"
+          height="48"
+          rx="10"
+          fill={bgTint}
+          stroke={accent}
+          strokeOpacity="0.35"
+          strokeWidth="1.5"
+        />
+        <text
+          x="32"
+          y="37"
+          textAnchor="middle"
+          fill={accent}
+          fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+          fontWeight="800"
+          fontSize={sigla.length > 3 ? '14' : '17'}
+          letterSpacing="0.06em"
+        >
+          {sigla}
+        </text>
+      </svg>
+    </span>
+  );
+}
+
+/**
+ * Renderiza a foto do troféu oficial da competição via URL (trofeuUrl / trophyUrl)
+ * ou um troféu SVG desenhado pelo jogo com a taça e a identificação do campeonato.
+ */
+export function CompetitionTrophyIcon({
+  competition,
+  size = 'md',
+  showFallbackLabel = false,
+  className = '',
+}: CompetitionTrophyIconProps) {
+  const { sigla, accent, bgTint } = getCompetitionVisual(competition);
+  const { boxPx, imgPad, rounded } = TROPHY_SIZE_MAP[size];
+  const resolvedTrophyUrl = competition?.trofeuUrl ?? competition?.trophyUrl;
+  const { src: imageSrc, stage, onImageError } = useResilientImage(resolvedTrophyUrl);
+
+  if (imageSrc && (stage === 'direct' || stage === 'proxy')) {
+    return (
+      <span
+        className={`inline-flex items-center justify-center border shrink-0 overflow-hidden select-none ${rounded} ${className}`}
+        style={{
+          width: boxPx,
+          height: boxPx,
+          padding: imgPad,
+          backgroundColor: bgTint,
+          borderColor: `${accent}55`,
+        }}
+        title={`Troféu ${competition?.nome ?? sigla}`}
       >
         <img
           src={imageSrc}
@@ -111,50 +214,71 @@ export function CompetitionTrophyIcon({
     );
   }
 
+  const labelText = (competition?.sigla ?? sigla).slice(0, 4).toUpperCase();
+  const displayName = competition?.nomeCurto ?? competition?.nome ?? sigla;
+
   return (
     <span
-      className={`inline-flex items-center justify-center border shrink-0 select-none ${rounded} ${className}`}
+      className={`inline-flex flex-col items-center justify-center border shrink-0 select-none ${rounded} ${className}`}
       style={{
-        width: boxPx,
-        height: boxPx,
+        width: showFallbackLabel && (size === 'lg' || size === 'xl') ? Math.max(boxPx, 86) : boxPx,
+        minHeight: boxPx,
+        padding: showFallbackLabel ? 6 : 2,
         backgroundColor: bgTint,
         borderColor: `${accent}55`,
       }}
-      title={competition?.nome ?? sigla}
+      title={`Troféu ${competition?.nome ?? sigla}`}
+      aria-label={`Troféu ${competition?.nome ?? sigla}`}
     >
       <svg
-        width={Math.round(boxPx * 0.62)}
-        height={Math.round(boxPx * 0.62)}
-        viewBox="0 0 20 20"
+        width={Math.round(boxPx * 0.68)}
+        height={Math.round(boxPx * 0.68)}
+        viewBox="0 0 36 36"
         fill="none"
         aria-hidden="true"
       >
-        {shape === 'cup' && (
-          <path
-            d="M6 3h8v4a4 4 0 0 1-8 0V3Zm-2 1h2v3a2 2 0 0 1-2-2V4Zm10 0h2v1a2 2 0 0 1-2 2V4ZM9 11h2v3h3v2H6v-2h3v-3Z"
-            fill={accent}
-          />
-        )}
-        {shape === 'globe' && (
-          <>
-            <circle cx="10" cy="10" r="7" stroke={accent} strokeWidth="1.8" />
-            <ellipse cx="10" cy="10" rx="3.4" ry="7" stroke={accent} strokeWidth="1.4" />
-            <path d="M3.2 10h13.6" stroke={accent} strokeWidth="1.4" />
-          </>
-        )}
-        {shape === 'star' && (
-          <path
-            d="M10 2.5l2.2 4.6 5.1.7-3.7 3.5.9 5-4.5-2.4-4.5 2.4.9-5-3.7-3.5 5.1-.7L10 2.5Z"
-            fill={accent}
-          />
-        )}
-        {shape === 'shield' && (
-          <path
-            d="M10 2.5L16.5 5v4.8c0 3.7-2.6 6.4-6.5 7.7-3.9-1.3-6.5-4-6.5-7.7V5L10 2.5Z"
-            fill={accent}
-          />
-        )}
+        {/* Alças da taça */}
+        <path
+          d="M9 8H5.5C5.5 14 7.5 17 11.5 18"
+          stroke={accent}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+        <path
+          d="M27 8H30.5C30.5 14 28.5 17 24.5 18"
+          stroke={accent}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+        {/* Corpo da taça */}
+        <path
+          d="M10 6H26V14C26 18.8 22.4 22.5 18 22.5C13.6 22.5 10 18.8 10 14V6Z"
+          fill={accent}
+        />
+        {/* Brilho */}
+        <path d="M13 8.5V14C13 16.2 14.3 18.2 16 19.2" stroke="#FFFFFF" strokeOpacity="0.45" strokeWidth="1.6" strokeLinecap="round" />
+        {/* Haste e pedestal */}
+        <rect x="16" y="22" width="4" height="5" fill={accent} />
+        <path d="M11 29.5C11 27.8 12.3 26.8 14 26.8H22C23.7 26.8 25 27.8 25 29.5V31H11V29.5Z" fill={accent} />
+        {size === 'lg' || size === 'xl' ? (
+          <text
+            x="18"
+            y="16"
+            textAnchor="middle"
+            fill="#0B0F17"
+            fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+            fontWeight="800"
+            fontSize="6.5"
+          >
+            {labelText}
+          </text>
+        ) : null}
       </svg>
+      {showFallbackLabel && (size === 'lg' || size === 'xl') && (
+        <span className="mt-1 text-[9px] font-semibold text-slate-200 leading-tight text-center line-clamp-1 max-w-full">
+          {displayName}
+        </span>
+      )}
     </span>
   );
 }
@@ -166,10 +290,15 @@ export function CompetitionBadge({
 }: CompetitionBadgeProps) {
   const { sigla, accent } = getCompetitionVisual(competition);
   const fullName = competition?.nome ?? competition?.nomeCurto ?? sigla;
+  const hasLogo = Boolean(competition?.logoUrl);
 
   return (
     <span className="inline-flex items-center gap-1.5 shrink-0" title={fullName}>
-      <CompetitionTrophyIcon competition={competition} size={size} />
+      {hasLogo ? (
+        <CompetitionLogo competition={competition} size={size} />
+      ) : (
+        <CompetitionTrophyIcon competition={competition} size={size} />
+      )}
       <abbr
         title={fullName}
         aria-label={`${sigla}: ${fullName}`}

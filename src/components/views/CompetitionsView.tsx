@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { CareerSave, Club, Fixture, Player } from '../../types';
+import { CareerSave, Club, Competition, Fixture, Player } from '../../types';
 import { buildAllClubsMap, resolveClubWithSquad } from '../../engine/clubResolver';
 import {
   computeCompetitionGroupStandings,
@@ -34,7 +34,7 @@ import {
 import { prepareImageUrlForSave } from '../../engine/imageResolver';
 import { computeScopedLeaders } from '../../engine/competitionStats';
 import { ClubBadge } from '../ClubBadge';
-import { CompetitionBadge, CompetitionTrophyIcon } from '../CompetitionBadge';
+import { CompetitionBadge, CompetitionLogo, CompetitionTrophyIcon } from '../CompetitionBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { ScrollableTabs } from '../ScrollableTabs';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
@@ -44,7 +44,6 @@ interface CompetitionsViewProps {
   userClub: Club;
   isAdmin?: boolean;
   onUpdateClubLogoUrl: (clubId: string, logoUrl: string) => void;
-  onUpdatePlayerPhotoUrl: (playerId: string, photoUrl: string) => void;
   onJumpToImportClubSquad: (clubId: string) => void;
 }
 
@@ -55,7 +54,6 @@ export function CompetitionsView({
   userClub,
   isAdmin = false,
   onUpdateClubLogoUrl,
-  onUpdatePlayerPhotoUrl,
   onJumpToImportClubSquad,
 }: CompetitionsViewProps) {
   const defaultComp =
@@ -76,14 +74,13 @@ export function CompetitionsView({
   const [logoDraft, setLogoDraft] = useState('');
   const [logoError, setLogoError] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
-  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
-  const [playerPhotoDraft, setPlayerPhotoDraft] = useState('');
-  const [playerPhotoError, setPlayerPhotoError] = useState<string | null>(null);
-  const [savingPlayerPhoto, setSavingPlayerPhoto] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [dismissedRegenBanner, setDismissedRegenBanner] = useState(false);
 
-  const clubMap = useMemo(() => buildAllClubsMap(career.clubes), [career.clubes]);
+  const clubMap = useMemo(
+    () => buildAllClubsMap(career.clubes, career.clubesAuxiliares),
+    [career.clubes, career.clubesAuxiliares]
+  );
   const playableClubIds = useMemo(
     () => new Set(career.clubes.map((c) => c.id)),
     [career.clubes]
@@ -547,6 +544,12 @@ export function CompetitionsView({
               </h2>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 mt-0.5 tabular-nums">
                 <CompetitionBadge competition={activeComp} size="xs" />
+                {activeComp.formato && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeComp.formato}</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <span>{activeComp.faseAtual ?? `Rodada ${activeComp.rodadaAtual}/${activeComp.totalRodadas}`}</span>
                 {activeComp.clubIds.length > 0 && (
@@ -556,6 +559,10 @@ export function CompetitionsView({
                   </>
                 )}
               </div>
+            </div>
+            <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-800/80">
+              <CompetitionLogo competition={activeComp} size="md" />
+              <CompetitionTrophyIcon competition={activeComp} size="md" />
             </div>
           </div>
 
@@ -681,20 +688,18 @@ export function CompetitionsView({
               </button>
             )}
 
-            {historyList.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('history')}
-                className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'history'
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-                }`}
-              >
-                <History className="w-3.5 h-3.5 text-emerald-400" />
-                Histórico ({historyList.length})
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'history'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 text-emerald-400" />
+              Troféus &amp; Histórico{historyList.length > 0 ? ` (${historyList.length})` : ''}
+            </button>
           </div>
         </ScrollableTabs>
       </section>
@@ -1735,8 +1740,160 @@ export function CompetitionsView({
         </div>
       )}
 
-      {/* ==================== TAB 4: HISTÓRICO DE TEMPORADAS ==================== */}
-      {activeTab === 'history' && historyList.length > 0 && (
+      {/* ==================== TAB 4: SALA DE TROFÉUS & HISTÓRICO ==================== */}
+      {activeTab === 'history' && (
+        <div className="space-y-5">
+          {/* Sala de Troféus do Clube */}
+          {(() => {
+            const wonTrophies: Array<{
+              key: string;
+              year: number;
+              label: string;
+              comp?: Competition;
+              categoria: Competition['categoria'];
+            }> = [];
+            const findCompByCat = (cat: Competition['categoria']) =>
+              career.temporada.competicoes.find((c) => c.categoria === cat);
+
+            for (const c of career.temporada.competicoes) {
+              if (c.campeaoClubId === userClub.id) {
+                wonTrophies.push({
+                  key: `cur-${c.id}`,
+                  year: c.temporada,
+                  label: c.nomeCurto,
+                  comp: c,
+                  categoria: c.categoria,
+                });
+              }
+            }
+            for (const h of historyList) {
+              if (h.campeaoSerieAId === userClub.id) {
+                wonTrophies.push({
+                  key: `h-a-${h.ano}`,
+                  year: h.ano,
+                  label: 'Brasileirão Série A',
+                  comp: career.temporada.competicoes.find(
+                    (c) => c.categoria === 'BRASILEIRAO' && c.divisao === 'A'
+                  ),
+                  categoria: 'BRASILEIRAO',
+                });
+              }
+              if (h.campeaoSerieBId === userClub.id) {
+                wonTrophies.push({
+                  key: `h-b-${h.ano}`,
+                  year: h.ano,
+                  label: 'Brasileirão Série B',
+                  comp: career.temporada.competicoes.find(
+                    (c) => c.categoria === 'BRASILEIRAO' && c.divisao === 'B'
+                  ),
+                  categoria: 'BRASILEIRAO',
+                });
+              }
+              if (h.campeaoCopaBrasilNome === userClub.nome) {
+                wonTrophies.push({
+                  key: `h-cb-${h.ano}`,
+                  year: h.ano,
+                  label: 'Copa do Brasil',
+                  comp: findCompByCat('COPA_BRASIL'),
+                  categoria: 'COPA_BRASIL',
+                });
+              }
+              if (h.campeaoSupercopaBrasilNome === userClub.nome) {
+                wonTrophies.push({
+                  key: `h-sc-${h.ano}`,
+                  year: h.ano,
+                  label: 'Supercopa do Brasil',
+                  comp: findCompByCat('SUPERCOPA_BRASIL'),
+                  categoria: 'SUPERCOPA_BRASIL',
+                });
+              }
+              if (h.campeaoLibertadoresNome === userClub.nome) {
+                wonTrophies.push({
+                  key: `h-lib-${h.ano}`,
+                  year: h.ano,
+                  label: 'Copa Libertadores',
+                  comp: findCompByCat('LIBERTADORES'),
+                  categoria: 'LIBERTADORES',
+                });
+              }
+              if (h.campeaoSulAmericanaNome === userClub.nome) {
+                wonTrophies.push({
+                  key: `h-sula-${h.ano}`,
+                  year: h.ano,
+                  label: 'Copa Sul-Americana',
+                  comp: findCompByCat('SUL_AMERICANA'),
+                  categoria: 'SUL_AMERICANA',
+                });
+              }
+              if (h.campeaoRecopaSulAmericanaNome === userClub.nome) {
+                wonTrophies.push({
+                  key: `h-rec-${h.ano}`,
+                  year: h.ano,
+                  label: 'Recopa Sul-Americana',
+                  comp: findCompByCat('RECOPA_SULAMERICANA'),
+                  categoria: 'RECOPA_SULAMERICANA',
+                });
+              }
+              if (h.campeaoMundialNome === userClub.nome) {
+                wonTrophies.push({
+                  key: `h-mun-${h.ano}`,
+                  year: h.ano,
+                  label: 'Mundial de Clubes',
+                  comp: findCompByCat('MUNDIAL'),
+                  categoria: 'MUNDIAL',
+                });
+              }
+            }
+
+            return (
+              <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
+                    <Trophy className="w-4 h-4 text-amber-400" />
+                    Sala de Troféus — {userClub.nome}
+                  </h2>
+                  <span className="text-xs font-mono text-slate-400 tabular-nums">
+                    {wonTrophies.length} título(s) na carreira
+                  </span>
+                </div>
+                {wonTrophies.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-400">
+                    Nenhum troféu conquistado ainda nesta carreira. Vença estaduais, copas ou o Brasileirão para preencher sua galeria.
+                  </div>
+                ) : (
+                  <div className="p-5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+                    {wonTrophies.map((t) => (
+                      <div
+                        key={t.key}
+                        className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3.5 flex flex-col items-center text-center gap-2"
+                      >
+                        <CompetitionTrophyIcon
+                          competition={
+                            t.comp ?? {
+                              id: t.key,
+                              nome: t.label,
+                              nomeCurto: t.label,
+                              categoria: t.categoria,
+                            }
+                          }
+                          size="lg"
+                          showFallbackLabel
+                        />
+                        <div className="text-xs font-semibold text-slate-100 leading-tight">
+                          {t.label}
+                        </div>
+                        <div className="font-mono text-[11px] text-amber-400 tabular-nums">
+                          {t.year}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
+          {historyList.length > 0 && (
         <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
@@ -1820,6 +1977,8 @@ export function CompetitionsView({
             ))}
           </div>
         </section>
+          )}
+        </div>
       )}
 
       {/* Club Squad Inspector Modal */}
@@ -1867,7 +2026,6 @@ export function CompetitionsView({
                           const targetId = inspectedClub.id;
                           setInspectedClubId(null);
                           setEditingLogo(false);
-                          setEditingPlayerId(null);
                           onJumpToImportClubSquad(targetId);
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
@@ -1882,7 +2040,6 @@ export function CompetitionsView({
                     onClick={() => {
                       setInspectedClubId(null);
                       setEditingLogo(false);
-                      setEditingPlayerId(null);
                     }}
                     aria-label="Fechar inspeção"
                     className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
@@ -1960,8 +2117,6 @@ export function CompetitionsView({
                 </thead>
                 <tbody className="divide-y divide-slate-800/50">
                   {inspectedPlayers.map((p) => {
-                    const isEditingThis = editingPlayerId === p.id;
-                    const canEditPlayerPhoto = isAdmin && playableClubIds.has(inspectedClub.id);
                     return (
                       <tr key={p.id} className="hover:bg-slate-800/30">
                         <td className="py-2 pl-5 pr-2 font-mono text-slate-500 tabular-nums">{p.numeroCamisa}</td>
@@ -1971,69 +2126,7 @@ export function CompetitionsView({
                             <PlayerAvatar player={p} club={inspectedClub} size="xs" />
                             <span>{p.nome}</span>
                             {p.ehBaseOuCoringa && <span className="text-[10px] text-emerald-400">· Base</span>}
-                            {canEditPlayerPhoto && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isEditingThis) {
-                                    setEditingPlayerId(null);
-                                  } else {
-                                    setEditingPlayerId(p.id);
-                                    setPlayerPhotoDraft(p.photoUrl ?? '');
-                                  }
-                                }}
-                                title="Editar URL da foto"
-                                aria-label={`Editar foto de ${p.nome}`}
-                                className="p-1 text-slate-500 hover:text-emerald-400 cursor-pointer"
-                              >
-                                <Camera className="w-3 h-3" />
-                              </button>
-                            )}
                           </div>
-                          {isEditingThis && canEditPlayerPhoto && (
-                            <div className="mt-2 space-y-1">
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="url"
-                                  value={playerPhotoDraft}
-                                  onChange={(e) => {
-                                    setPlayerPhotoDraft(e.target.value);
-                                    setPlayerPhotoError(null);
-                                  }}
-                                  placeholder="https://... ou https://share.google/..."
-                                  className="flex-1 bg-[#0B0F17] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-emerald-500"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={savingPlayerPhoto}
-                                  onClick={async () => {
-                                    setSavingPlayerPhoto(true);
-                                    setPlayerPhotoError(null);
-                                    try {
-                                      const res = await prepareImageUrlForSave(playerPhotoDraft);
-                                      if (!res.ok) {
-                                        setPlayerPhotoError(res.error ?? 'Link inválido.');
-                                        return;
-                                      }
-                                      onUpdatePlayerPhotoUrl(p.id, res.url);
-                                      setEditingPlayerId(null);
-                                    } finally {
-                                      setSavingPlayerPhoto(false);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-500 disabled:opacity-60 text-slate-950 font-semibold text-[11px] cursor-pointer shrink-0"
-                                >
-                                  {savingPlayerPhoto ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : null}
-                                  {savingPlayerPhoto ? 'Resolvendo...' : 'Salvar'}
-                                </button>
-                              </div>
-                              {playerPhotoError && (
-                                <p className="text-[10px] text-rose-400">{playerPhotoError}</p>
-                              )}
-                            </div>
-                          )}
                         </td>
                         <td className="py-2 px-2 text-right font-mono text-slate-400 tabular-nums">{p.idade}</td>
                         <td className={`py-2 px-2 text-right font-mono font-bold tabular-nums ${getOverallTextColor(p.overall)}`}>

@@ -543,23 +543,13 @@ function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
           ? Math.round(override.reputacao)
           : undefined;
 
-      const cleanPhotoMap: Record<string, string> = {};
-      if (override.playerPhotoOverrides && typeof override.playerPhotoOverrides === 'object') {
-        for (const [k, v] of Object.entries(
-          override.playerPhotoOverrides as Record<string, unknown>
-        )) {
-          const safePhoto = sanitizeSafeHttpUrl(v);
-          if (safePhoto && k.trim()) {
-            cleanPhotoMap[k.trim().slice(0, 120)] = safePhoto;
-          }
-        }
-      }
-
       const cleanSquad = Array.isArray(override.customSquad)
-        ? override.customSquad.slice(0, 60).map((player: Record<string, unknown>) => ({
-            ...player,
-            photoUrl: sanitizeSafeHttpUrl(player?.photoUrl) ?? undefined,
-          }))
+        ? override.customSquad.slice(0, 60).map((player: Record<string, unknown>) => {
+            const copy = { ...player };
+            delete copy.photoUrl;
+            delete copy.foto_url;
+            return copy;
+          })
         : undefined;
 
       const entry: Record<string, unknown> = { clubId };
@@ -570,7 +560,6 @@ function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
       if (cleanCapacidade) entry.capacidade = cleanCapacidade;
       if (cleanReputacao) entry.reputacao = cleanReputacao;
       if (cleanSquad && cleanSquad.length >= 11) entry.customSquad = cleanSquad;
-      if (Object.keys(cleanPhotoMap).length > 0) entry.playerPhotoOverrides = cleanPhotoMap;
 
       sanitizedClubs[clubId] = entry;
       clubRows.push({
@@ -582,7 +571,7 @@ function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
         capacidade: cleanCapacidade ?? null,
         reputacao: cleanReputacao ?? null,
         custom_squad: cleanSquad && cleanSquad.length >= 11 ? cleanSquad : null,
-        player_photos: Object.keys(cleanPhotoMap).length > 0 ? cleanPhotoMap : null,
+        player_photos: null,
       });
     }
   }
@@ -602,11 +591,64 @@ function sanitizeCustomPackPayload(rawPack: Record<string, unknown>) {
     }
   }
 
+  const sanitizedLogos: Record<string, string> = {};
+  if (rawPack.competitionLogos && typeof rawPack.competitionLogos === 'object') {
+    for (const [key, val] of Object.entries(
+      rawPack.competitionLogos as Record<string, unknown>
+    )) {
+      const cleanKey = key.trim().toLowerCase().slice(0, 64);
+      const safeUrl = sanitizeSafeHttpUrl(val);
+      if (cleanKey && safeUrl && CAREER_ID_REGEX.test(cleanKey)) {
+        sanitizedLogos[cleanKey] = safeUrl;
+      }
+    }
+  }
+
+  // Sanitiza recursivamente o registro de seasonPacks (rejeita base64/data:/javascript:/blob: e remove foto_url/photoUrl)
+  const sanitizeSeasonPacksValue = (value: unknown, depth = 0): unknown => {
+    if (depth > 10 || value === null || value === undefined) return value;
+    if (typeof value === 'string') {
+      const lower = value.trim().toLowerCase();
+      if (
+        lower.startsWith('data:') ||
+        lower.startsWith('javascript:') ||
+        lower.startsWith('blob:')
+      ) {
+        return '';
+      }
+      return value;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeSeasonPacksValue(item, depth + 1));
+    }
+    if (typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (k === 'photoUrl' || k === 'foto_url' || k === 'playerPhotoOverrides') continue;
+        if (k === 'escudoUrl' || k === 'logoUrl' || k === 'trofeuUrl' || k === 'trophyUrl') {
+          const safe = sanitizeSafeHttpUrl(v);
+          if (safe) out[k] = safe;
+          continue;
+        }
+        out[k] = sanitizeSeasonPacksValue(v, depth + 1);
+      }
+      return out;
+    }
+    return value;
+  };
+
+  const cleanSeasonPacks =
+    rawPack.seasonPacks && typeof rawPack.seasonPacks === 'object'
+      ? sanitizeSeasonPacksValue(rawPack.seasonPacks)
+      : undefined;
+
   const cleanPack = {
     version: 1,
     updatedAt: new Date().toISOString(),
     clubs: sanitizedClubs,
     competitionTrophies: sanitizedTrophies,
+    ...(Object.keys(sanitizedLogos).length > 0 ? { competitionLogos: sanitizedLogos } : {}),
+    ...(cleanSeasonPacks ? { seasonPacks: cleanSeasonPacks } : {}),
   };
 
   return { cleanPack, clubRows, trophyRows };
@@ -1167,21 +1209,6 @@ export function createSupabaseRouter(): express.Router {
           if (Array.isArray(row.custom_squad) && row.custom_squad.length >= 11) {
             prev.customSquad = row.custom_squad;
           }
-          if (row.player_photos && typeof row.player_photos === 'object') {
-            const existingPhotos =
-              prev.playerPhotoOverrides && typeof prev.playerPhotoOverrides === 'object'
-                ? { ...(prev.playerPhotoOverrides as Record<string, string>) }
-                : {};
-            for (const [k, v] of Object.entries(row.player_photos as Record<string, unknown>)) {
-              const safePhoto = sanitizeSafeHttpUrl(v);
-              if (safePhoto && k.trim()) {
-                existingPhotos[k.trim()] = safePhoto;
-              }
-            }
-            if (Object.keys(existingPhotos).length > 0) {
-              prev.playerPhotoOverrides = existingPhotos;
-            }
-          }
 
           mergedClubs[clubId] = prev;
         }
@@ -1227,6 +1254,8 @@ export function createSupabaseRouter(): express.Router {
         updatedAt: updatedAt ?? new Date().toISOString(),
         clubs: mergedClubs,
         competitionTrophies: mergedTrophies,
+        competitionLogos: basePack.competitionLogos,
+        seasonPacks: basePack.seasonPacks,
       });
 
       sendCompressedJson(req, res, 200, {

@@ -658,11 +658,14 @@ export function createInitialStandings(clubs: Club[]): StandingRow[] {
  */
 function buildEstaduais(
   clubs: Club[],
-  seasonYear: number
+  seasonYear: number,
+  allClubsMap?: Map<string, Club>,
+  competitionOverrides?: SeasonPackBuildOptions['competitionOverrides']
 ): { competitions: Competition[]; fixtures: Fixture[]; standings: Record<string, StandingRow[]> } {
   const competitions: Competition[] = [];
   const fixtures: Fixture[] = [];
   const standings: Record<string, StandingRow[]> = {};
+  const lookupMap = allClubsMap ?? buildAllClubsMap(clubs);
 
   const supercopaSunday = getLastSundayOfJanuaryISO(seasonYear);
   // Reserva o último domingo de Janeiro exclusivamente para a Supercopa do Brasil
@@ -700,15 +703,36 @@ function buildEstaduais(
   ];
 
   for (const def of defs) {
-    const abClubs = clubs.filter((c) => def.states.includes(c.estado));
-    const fillers = EXTERNAL_STATE_CLUBS.filter((c) => def.states.includes(c.estado));
-    const needed = Math.max(0, def.targetSize - abClubs.length);
-    const chosenFillers = fillers.slice(0, needed);
-    const participants = [...abClubs, ...chosenFillers].slice(0, def.targetSize);
+    const templateKey = `estadual-${def.key}`;
+    const override = competitionOverrides?.[templateKey];
+    let participants: Club[];
+
+    if (override?.clubIds && override.clubIds.length >= 4) {
+      const seen = new Set<string>();
+      participants = [];
+      for (const id of override.clubIds) {
+        if (seen.has(id)) continue;
+        const resolved = lookupMap.get(id);
+        if (resolved) {
+          seen.add(id);
+          participants.push(resolved);
+        }
+      }
+    } else {
+      const abClubs = clubs.filter((c) => def.states.includes(c.estado));
+      const fillers = EXTERNAL_STATE_CLUBS.filter((c) => def.states.includes(c.estado)).map(
+        (c) => lookupMap.get(c.id) ?? c
+      );
+      const needed = Math.max(0, def.targetSize - abClubs.length);
+      const chosenFillers = fillers.slice(0, needed);
+      participants = [...abClubs, ...chosenFillers].slice(0, def.targetSize);
+    }
 
     // Garante número par
     if (participants.length % 2 !== 0) {
-      const extra = EXTERNAL_STATE_CLUBS.find((e) => !participants.some((p) => p.id === e.id));
+      const extra = EXTERNAL_STATE_CLUBS.map((e) => lookupMap.get(e.id) ?? e).find(
+        (e) => !participants.some((p) => p.id === e.id)
+      );
       if (extra) participants.push(extra);
     }
 
@@ -757,13 +781,17 @@ function buildEstaduais(
 
     competitions.push({
       id: compId,
-      nome: def.nome,
-      nomeCurto: def.nomeCurto,
+      nome: override?.nome ? `${override.nome} ${seasonYear}` : def.nome,
+      nomeCurto: override?.nomeCurto ?? def.nomeCurto,
       sigla: def.sigla,
       corDestaque: def.cor,
       categoria: 'ESTADUAL',
       estado: def.states[0],
       tipo: 'CUP',
+      formato: override?.formato ?? (def.twoGroups ? 'Dois grupos + Mata-mata' : 'Turno único + Mata-mata'),
+      logoUrl: override?.logoUrl,
+      trofeuUrl: override?.trofeuUrl,
+      trophyUrl: override?.trofeuUrl,
       temporada: seasonYear,
       totalRodadas: def.twoGroups ? 8 : 10,
       rodadaAtual: 1,
@@ -785,11 +813,26 @@ function buildEstaduais(
  */
 function buildCopaDoBrasil64(
   clubs: Club[],
-  seasonYear: number
+  seasonYear: number,
+  allClubsMap?: Map<string, Club>,
+  overrideClubIds?: string[]
 ): { competition: Competition; fixtures: Fixture[] } {
   const compId = `copa-brasil-${seasonYear}`;
-  const fillers24 = EXTERNAL_STATE_CLUBS.slice(0, 24);
-  const all64 = [...clubs, ...fillers24].slice(0, 64);
+  const lookupMap = allClubsMap ?? buildAllClubsMap(clubs);
+  const fillers24 = EXTERNAL_STATE_CLUBS.slice(0, 24).map((c) => lookupMap.get(c.id) ?? c);
+  let all64: Club[];
+  if (overrideClubIds && overrideClubIds.length >= 16) {
+    const resolved = Array.from(new Set(overrideClubIds))
+      .map((id) => lookupMap.get(id))
+      .filter((c): c is Club => Boolean(c));
+    all64 = resolved.slice(0, 64);
+    for (const fallback of [...clubs, ...fillers24]) {
+      if (all64.length >= 64) break;
+      if (!all64.some((c) => c.id === fallback.id)) all64.push(fallback);
+    }
+  } else {
+    all64 = [...clubs, ...fillers24].slice(0, 64);
+  }
 
   // Pote 1 (32 maiores reputações) vs Pote 2 (32 demais), com volta no estádio do melhor ranqueado
   const sorted = [...all64].sort((a, b) => b.reputacao - a.reputacao);
@@ -1115,6 +1158,20 @@ function selectBrazilianContinentalClubs(
   return { libertadoresBr, sulAmericanaBr };
 }
 
+export interface SeasonPackCompetitionOverride {
+  nome?: string;
+  nomeCurto?: string;
+  formato?: string;
+  logoUrl?: string;
+  trofeuUrl?: string;
+  clubIds?: string[];
+}
+
+export interface SeasonPackBuildOptions {
+  extraClubs?: Club[];
+  competitionOverrides?: Record<string, SeasonPackCompetitionOverride>;
+}
+
 /**
  * Gera todo o SeasonState integrado de Janeiro a Dezembro:
  * - Estaduais / Regionais (Jan-Abr)
@@ -1128,11 +1185,13 @@ function selectBrazilianContinentalClubs(
 export function buildSeasonState(
   clubs: Club[],
   seasonYear: number,
-  qualificationContext?: SeasonQualificationContext
+  qualificationContext?: SeasonQualificationContext,
+  packOptions?: SeasonPackBuildOptions
 ): SeasonState {
   const serieAClubs = clubs.filter((c) => c.divisao === 'A');
   const serieBClubs = clubs.filter((c) => c.divisao === 'B');
-  const allClubsMap = buildAllClubsMap(clubs);
+  const allClubsMap = buildAllClubsMap(clubs, packOptions?.extraClubs);
+  const compOverrides = packOptions?.competitionOverrides;
 
   // 1. Brasileirão Séries A & B (Abril a Dezembro)
   const compSerieA: Competition = {
@@ -1196,33 +1255,95 @@ export function buildSeasonState(
   );
 
   // 2. Estaduais / Regionais (Janeiro a Março)
-  const estaduais = buildEstaduais(clubs, seasonYear);
+  const estaduais = buildEstaduais(clubs, seasonYear, allClubsMap, compOverrides);
 
   // 2b. Supercopa do Brasil (último domingo de Janeiro — jogo único) & Recopa Sul-Americana (Fevereiro — ida e volta)
-  const supercopaBrasil = buildSupercopaDoBrasil(clubs, seasonYear, qualificationContext);
+  const supercopaOverrideIds = compOverrides?.['supercopa-brasil']?.clubIds;
+  const recopaOverrideIds = compOverrides?.['recopa-sulamericana']?.clubIds;
+  const effectiveQualificationContext: SeasonQualificationContext | undefined =
+    supercopaOverrideIds?.length === 2 || recopaOverrideIds?.length === 2
+      ? {
+          ...qualificationContext,
+          ...(supercopaOverrideIds?.length === 2
+            ? {
+                previousSerieAChampionId: supercopaOverrideIds[0],
+                previousCopaBrasilWinnerId: supercopaOverrideIds[1],
+              }
+            : {}),
+          ...(recopaOverrideIds?.length === 2
+            ? {
+                previousLibertadoresWinnerId: recopaOverrideIds[0],
+                previousSulAmericanaWinnerId: recopaOverrideIds[1],
+              }
+            : {}),
+        }
+      : qualificationContext;
+
+  const supercopaBrasil = buildSupercopaDoBrasil(clubs, seasonYear, effectiveQualificationContext);
   const recopaSulAmericana = buildRecopaSulAmericana(
     clubs,
     allClubsMap,
     seasonYear,
-    qualificationContext
+    effectiveQualificationContext
   );
 
   // 3. Copa do Brasil 64 clubes (Fevereiro a Novembro)
-  const copaBrasil = buildCopaDoBrasil64(clubs, seasonYear);
+  const copaBrasil = buildCopaDoBrasil64(
+    clubs,
+    seasonYear,
+    allClubsMap,
+    compOverrides?.['copa-brasil']?.clubIds
+  );
 
   // 4. Libertadores & Sul-Americana (Abril a Novembro)
   const { libertadoresBr, sulAmericanaBr } = selectBrazilianContinentalClubs(
     clubs,
-    qualificationContext
+    effectiveQualificationContext
   );
 
-  const sortedConmebol = [...CONMEBOL_CLUBS].sort((a, b) => b.reputacao - a.reputacao);
-  const libForeignNeeded = 32 - libertadoresBr.length;
-  const libForeign = sortedConmebol.slice(0, libForeignNeeded);
-  const sulForeign = sortedConmebol.slice(libForeignNeeded, libForeignNeeded + (32 - sulAmericanaBr.length));
+  const sortedConmebol = [...CONMEBOL_CLUBS]
+    .map((c) => allClubsMap.get(c.id) ?? c)
+    .sort((a, b) => b.reputacao - a.reputacao);
 
-  const libClubs = [...libertadoresBr, ...libForeign].slice(0, 32);
-  const sulClubs = [...sulAmericanaBr, ...sulForeign].slice(0, 32);
+  let libClubs: Club[];
+  const libOverrideIds = compOverrides?.libertadores?.clubIds;
+  if (libOverrideIds && libOverrideIds.length >= 16) {
+    const resolved = Array.from(new Set(libOverrideIds))
+      .map((id) => allClubsMap.get(id))
+      .filter((c): c is Club => Boolean(c));
+    libClubs = resolved.slice(0, 32);
+    for (const fallback of [...libertadoresBr, ...sortedConmebol]) {
+      if (libClubs.length >= 32) break;
+      if (!libClubs.some((c) => c.id === fallback.id)) libClubs.push(fallback);
+    }
+  } else {
+    const libForeignNeeded = 32 - libertadoresBr.length;
+    const libForeign = sortedConmebol.slice(0, libForeignNeeded);
+    libClubs = [...libertadoresBr, ...libForeign].slice(0, 32);
+  }
+
+  let sulClubs: Club[];
+  const sulOverrideIds = compOverrides?.sulamericana?.clubIds;
+  if (sulOverrideIds && sulOverrideIds.length >= 16) {
+    const resolved = Array.from(new Set(sulOverrideIds))
+      .map((id) => allClubsMap.get(id))
+      .filter((c): c is Club => Boolean(c));
+    sulClubs = resolved.slice(0, 32);
+    const libSet = new Set(libClubs.map((c) => c.id));
+    for (const fallback of [...sulAmericanaBr, ...sortedConmebol]) {
+      if (sulClubs.length >= 32) break;
+      if (!sulClubs.some((c) => c.id === fallback.id) && !libSet.has(fallback.id)) {
+        sulClubs.push(fallback);
+      }
+    }
+  } else {
+    const libForeignNeeded = 32 - libertadoresBr.length;
+    const sulForeign = sortedConmebol.slice(
+      libForeignNeeded,
+      libForeignNeeded + (32 - sulAmericanaBr.length)
+    );
+    sulClubs = [...sulAmericanaBr, ...sulForeign].slice(0, 32);
+  }
 
   const libDates = [
     `${seasonYear}-04-08`,
@@ -1335,23 +1456,40 @@ export function buildSeasonState(
     ),
   };
 
+  const rawCompetitions: Competition[] = [
+    compSerieA,
+    compSerieB,
+    copaBrasil.competition,
+    supercopaBrasil.competition,
+    compLibertadores,
+    compSulAmericana,
+    recopaSulAmericana.competition,
+    compMundial,
+    ...estaduais.competitions,
+  ];
+
+  // Aplica metadados visuais (nome, formato, logoUrl, trofeuUrl) definidos no Pacote de Temporada
+  const finalCompetitions = rawCompetitions.map((comp) => {
+    const baseKey = comp.id.replace(/-\d{4}$/, '').toLowerCase();
+    const ov = compOverrides?.[baseKey];
+    if (!ov) return comp;
+    return {
+      ...comp,
+      ...(ov.nome?.trim() ? { nome: ov.nome.trim() } : {}),
+      ...(ov.nomeCurto?.trim() ? { nomeCurto: ov.nomeCurto.trim() } : {}),
+      ...(ov.formato?.trim() ? { formato: ov.formato.trim() } : {}),
+      ...(ov.logoUrl ? { logoUrl: ov.logoUrl } : {}),
+      ...(ov.trofeuUrl ? { trofeuUrl: ov.trofeuUrl, trophyUrl: ov.trofeuUrl } : {}),
+    };
+  });
+
   return {
     ano: seasonYear,
     dataAtual: `${seasonYear}-01-12`,
     rodadaAtualSerieA: 1,
     rodadaAtualSerieB: 1,
     janelaTransferenciasAberta: true,
-    competicoes: [
-      compSerieA,
-      compSerieB,
-      copaBrasil.competition,
-      supercopaBrasil.competition,
-      compLibertadores,
-      compSulAmericana,
-      recopaSulAmericana.competition,
-      compMundial,
-      ...estaduais.competitions,
-    ],
+    competicoes: finalCompetitions,
     partidas: conflictFreeFixtures,
     classificacoes,
   };
