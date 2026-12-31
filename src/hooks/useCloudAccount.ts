@@ -131,11 +131,13 @@ export function useCloudAccount(): CloudAccountState {
         return { ok: false, error: res.error, code: res.code };
       }
       sessionRef.current = res.data.session;
-      setUser(res.data.user);
       const listRes = await apiListCloudCareers(res.data.session.accessToken);
       if (listRes.ok && listRes.data) {
         setCloudCareers(listRes.data);
+      } else {
+        setCloudCareers([]);
       }
+      setUser(res.data.user);
       return { ok: true };
     } finally {
       setBusy(false);

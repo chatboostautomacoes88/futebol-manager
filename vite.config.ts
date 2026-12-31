@@ -29,7 +29,7 @@ export default defineConfig(() => {
           background_color: '#0B0F17',
           display: 'standalone',
           orientation: 'portrait-primary',
-          start_url: '/',
+          start_url: '/app',
           scope: '/',
           lang: 'pt-BR',
           categories: ['games', 'sports'],

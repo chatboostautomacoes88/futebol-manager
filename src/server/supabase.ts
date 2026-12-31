@@ -153,7 +153,7 @@ function extractBearerToken(req: Request): string | null {
 }
 
 const REFRESH_COOKIE_NAME = 'brazuka_rt';
-const REFRESH_COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 dias
+const REFRESH_COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 90; // 90 dias
 
 function parseCookies(req: Request): Record<string, string> {
   const header = req.headers.cookie;
@@ -182,10 +182,12 @@ function isHttpsRequest(req: Request): boolean {
 
 function setRefreshCookie(req: Request, res: Response, refreshToken: string): void {
   const secure = isHttpsRequest(req);
+  const expires = new Date(Date.now() + REFRESH_COOKIE_MAX_AGE_SEC * 1000).toUTCString();
   const attrs = [
     `${REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}`,
     'Path=/api/supabase',
     `Max-Age=${REFRESH_COOKIE_MAX_AGE_SEC}`,
+    `Expires=${expires}`,
     'HttpOnly',
     secure ? 'SameSite=None' : 'SameSite=Lax',
   ];
@@ -201,6 +203,7 @@ function clearRefreshCookie(req: Request, res: Response): void {
     `${REFRESH_COOKIE_NAME}=`,
     'Path=/api/supabase',
     'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
     'HttpOnly',
     secure ? 'SameSite=None' : 'SameSite=Lax',
   ];
@@ -208,6 +211,16 @@ function clearRefreshCookie(req: Request, res: Response): void {
     attrs.push('Secure', 'Partitioned');
   }
   res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function shouldClearRefreshCookieOnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (isTimeoutError(err)) return false;
+  const status = (err as { status?: number }).status;
+  if (typeof status === 'number' && (status === 0 || status >= 500)) {
+    return false;
+  }
+  return true;
 }
 
 function isMissingTableError(err: { message?: string; code?: string } | null | undefined): boolean {
@@ -949,6 +962,7 @@ export function createSupabaseRouter(): express.Router {
   // AUTH: Refresh Session
   // --------------------------------------------------------------------------
   router.post('/auth/refresh', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const client = createAnonSupabaseClient();
     if (!client) {
       res
@@ -970,7 +984,9 @@ export function createSupabaseRouter(): express.Router {
     try {
       const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
       if (error || !data.session || !data.user) {
-        clearRefreshCookie(req, res);
+        if (shouldClearRefreshCookieOnError(error)) {
+          clearRefreshCookie(req, res);
+        }
         res.status(401).json({ ok: false, error: 'Sessão expirada. Faça login novamente.' });
         return;
       }
@@ -1004,6 +1020,7 @@ export function createSupabaseRouter(): express.Router {
   // AUTH: Restore Session from HttpOnly Cookie (sem localStorage)
   // --------------------------------------------------------------------------
   router.get('/auth/session', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const client = createAnonSupabaseClient();
     if (!client) {
       res.status(200).json({
@@ -1024,7 +1041,9 @@ export function createSupabaseRouter(): express.Router {
     try {
       const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
       if (error || !data.session || !data.user) {
-        clearRefreshCookie(req, res);
+        if (shouldClearRefreshCookieOnError(error)) {
+          clearRefreshCookie(req, res);
+        }
         res.status(200).json({ ok: false, unauthenticated: true });
         return;
       }

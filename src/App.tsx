@@ -134,6 +134,7 @@ import { soundEngine } from './engine/soundEffects';
 import { DEFAULT_CLUB_LOGOS } from './data/defaultClubLogos';
 import {
   getInitialNavSection,
+  isPwaOrDirectAuthLaunch,
   readPersistedUIState,
   syncNavigationUrl,
   writePersistedUIState,
@@ -190,10 +191,16 @@ export default function App() {
   const [preGameEditorOpen, setPreGameEditorOpen] = useState<boolean>(
     () => readPersistedUIState().preGameEditorOpen
   );
+  const [isPwaLaunch] = useState<boolean>(() => isPwaOrDirectAuthLaunch());
   const [career, setCareer] = useState<CareerSave | null>(null);
-  const [restoringCareer, setRestoringCareer] = useState<boolean>(() =>
-    Boolean(getCareerIdFromUrl() || readPersistedUIState().lastCareerId)
-  );
+  const [restoringCareer, setRestoringCareer] = useState<boolean>(() => {
+    const persisted = readPersistedUIState();
+    return Boolean(
+      getCareerIdFromUrl() ||
+        persisted.lastCareerId ||
+        (isPwaOrDirectAuthLaunch() && !persisted.preferNewGameMenu)
+    );
+  });
   const [activeSection, setActiveSection] = useState<NavSection>(() => getInitialNavSection());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newGameConfirmOpen, setNewGameConfirmOpen] = useState(false);
@@ -288,6 +295,8 @@ export default function App() {
   }, [career]);
 
   // Ao recarregar a página ou reabrir o PWA instalado, restaura a última carreira e a tela exata
+  // No PWA instalado, se não houver lastCareerId salvo localmente mas o usuário já tiver carreira no banco,
+  // abre direto a carreira mais recente sem passar pela landing page nem pedir login novamente.
   useEffect(() => {
     if (cloud.hydrating) return;
     if (!cloud.user) {
@@ -299,7 +308,12 @@ export default function App() {
       setRestoringCareer(false);
       return;
     }
-    const targetCareerId = getCareerIdFromUrl() ?? readPersistedUIState().lastCareerId;
+    const persisted = readPersistedUIState();
+    const fallbackCloudCareerId =
+      isPwaLaunch && !persisted.preferNewGameMenu && cloud.cloudCareers.length > 0
+        ? cloud.cloudCareers[0].careerId
+        : null;
+    const targetCareerId = getCareerIdFromUrl() ?? persisted.lastCareerId ?? fallbackCloudCareerId;
     if (!targetCareerId) {
       setRestoringCareer(false);
       return;
@@ -319,13 +333,14 @@ export default function App() {
         skipNextAutoSaveRef.current = true;
         setCareer(migrated);
         setPreGameEditorOpen(false);
+        writePersistedUIState({ lastCareerId: migrated.id, preferNewGameMenu: false });
       } else {
         writePersistedUIState({ lastCareerId: null });
         syncNavigationUrl(null, null);
       }
       setRestoringCareer(false);
     });
-  }, [cloud.hydrating, cloud.user, cloud.loadCareerFromCloud, career]);
+  }, [cloud.hydrating, cloud.user, cloud.cloudCareers, cloud.loadCareerFromCloud, career, isPwaLaunch]);
 
   // Persiste a tela atual, o editor pré-jogo e a URL (?career=&section=) para sobreviver ao F5 e ao PWA
   useEffect(() => {
@@ -441,6 +456,7 @@ export default function App() {
       lastCareerId: freshCareer.id,
       activeSection: 'overview',
       preGameEditorOpen: false,
+      preferNewGameMenu: false,
     });
     syncNavigationUrl(freshCareer.id, 'overview');
     setPreGameEditorOpen(false);
@@ -535,6 +551,7 @@ export default function App() {
       lastCareerId: null,
       activeSection: 'overview',
       preGameEditorOpen: false,
+      preferNewGameMenu: false,
     });
     syncNavigationUrl(null, null);
     setPreGameEditorOpen(false);
@@ -585,6 +602,7 @@ export default function App() {
         lastCareerId: migratedCareer.id,
         activeSection: 'overview',
         preGameEditorOpen: false,
+        preferNewGameMenu: false,
       });
       syncNavigationUrl(migratedCareer.id, 'overview');
       setPreGameEditorOpen(false);
@@ -2758,8 +2776,36 @@ export default function App() {
     );
   }
 
-  // Tela inicial de apresentação (30 segundos) antes do login/cadastro
+  // Sem usuário autenticado:
+  // - No PWA instalado (ou rota /app, /login): abre direto a tela cheia de Login (sem landing page)
+  // - No navegador comum em /: exibe a landing page com modal de login/cadastro
   if (!cloud.user) {
+    if (isPwaLaunch) {
+      return (
+        <>
+          <OfflineIndicator />
+          <AuthModal
+            open={true}
+            variant="gate"
+            initialMode="login"
+            busy={cloud.busy}
+            onSignIn={handleCloudSignIn}
+            onSignUp={handleCloudSignUp}
+          />
+          {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
+          {toast && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-5 right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
+            >
+              {toast}
+            </div>
+          )}
+        </>
+      );
+    }
+
     return (
       <>
         <OfflineIndicator />
@@ -3191,6 +3237,7 @@ export default function App() {
                     lastCareerId: null,
                     activeSection: 'overview',
                     preGameEditorOpen: false,
+                    preferNewGameMenu: true,
                   });
                   syncNavigationUrl(null, null);
                 }}
@@ -3240,7 +3287,11 @@ export default function App() {
           onAcceptOffer={handleAcceptJobOfferAfterDismissal}
           onReturnToMenu={() => {
             setCareer(null);
-            writePersistedUIState({ lastCareerId: null, activeSection: 'overview' });
+            writePersistedUIState({
+              lastCareerId: null,
+              activeSection: 'overview',
+              preferNewGameMenu: true,
+            });
             syncNavigationUrl(null, null);
           }}
         />

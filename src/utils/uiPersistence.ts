@@ -22,17 +22,48 @@ export interface PersistedUIState {
   lastCareerId: string | null;
   activeSection: NavSection;
   preGameEditorOpen: boolean;
+  preferNewGameMenu: boolean;
 }
 
 export function isValidNavSection(value: unknown): value is NavSection {
   return typeof value === 'string' && VALID_SECTIONS.has(value as NavSection);
 }
 
+/**
+ * Detecta se a aplicação foi aberta pelo PWA instalado (standalone/fullscreen)
+ * ou pela rota direta do app (/app, /login, ?source=pwa), pulando a landing page.
+ */
+export function isPwaOrDirectAuthLaunch(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (pathname === '/app' || pathname === '/login') {
+      return true;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('source') === 'pwa') {
+      return true;
+    }
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: fullscreen)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function readPersistedUIState(): PersistedUIState {
   try {
     const raw = window.localStorage.getItem(UI_STATE_STORAGE_KEY);
     if (!raw) {
-      return { lastCareerId: null, activeSection: 'overview', preGameEditorOpen: false };
+      return {
+        lastCareerId: null,
+        activeSection: 'overview',
+        preGameEditorOpen: false,
+        preferNewGameMenu: false,
+      };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedUIState>;
     return {
@@ -42,9 +73,15 @@ export function readPersistedUIState(): PersistedUIState {
           : null,
       activeSection: isValidNavSection(parsed.activeSection) ? parsed.activeSection : 'overview',
       preGameEditorOpen: Boolean(parsed.preGameEditorOpen),
+      preferNewGameMenu: Boolean(parsed.preferNewGameMenu),
     };
   } catch {
-    return { lastCareerId: null, activeSection: 'overview', preGameEditorOpen: false };
+    return {
+      lastCareerId: null,
+      activeSection: 'overview',
+      preGameEditorOpen: false,
+      preferNewGameMenu: false,
+    };
   }
 }
 

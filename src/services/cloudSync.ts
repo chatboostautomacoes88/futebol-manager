@@ -301,6 +301,7 @@ export async function apiRestoreSession(): Promise<
     const res = await fetch('/api/supabase/auth/session', {
       method: 'GET',
       credentials: 'include',
+      cache: 'no-store',
     });
     const body = await parseJsonSafe(res);
     if (!res.ok || !body.ok || !body.user || !body.session) {
