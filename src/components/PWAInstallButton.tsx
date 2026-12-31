@@ -3,7 +3,7 @@ import { Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'compact' | 'sidebar' | 'card';
+  variant?: 'compact' | 'sidebar' | 'card' | 'banner';
   onAfterAction?: () => void;
 }
 
@@ -33,9 +33,9 @@ export function PWAInstallButton({
   }
 
   // Em navegadores desktop/móveis que ainda não dispararam beforeinstallprompt (nem iOS),
-  // mostramos o card educativo na tela Salvar/Carregar, mas escondemos botões compactos vazios
+  // mostramos o card educativo na tela Salvar/Carregar e o banner na landing, mas escondemos botões compactos vazios
   const canShowCompact = canInstallNative || canShowIOSInstructions;
-  if (!canShowCompact && variant !== 'card') {
+  if (!canShowCompact && variant !== 'card' && variant !== 'banner') {
     return null;
   }
 
@@ -50,7 +50,75 @@ export function PWAInstallButton({
 
   return (
     <>
-      {variant === 'card' ? (
+      {variant === 'banner' ? (
+        <section
+          aria-labelledby="pwa-banner-heading"
+          className="max-w-[1200px] mx-auto px-4 sm:px-6 pt-10 sm:pt-12"
+        >
+          <div className="relative overflow-hidden rounded-2xl border border-emerald-500/25 bg-gradient-to-br from-[#0F261E] via-[#0E1624] to-[#0B101A] p-6 sm:p-8 lg:px-10 lg:py-9 shadow-xl">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-emerald-500/15 blur-3xl"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-[0.07] bg-[repeating-linear-gradient(90deg,rgba(16,185,129,0.5)_0px,rgba(16,185,129,0.5)_24px,transparent_24px,transparent_48px)]"
+            />
+
+            <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="flex items-start gap-4 sm:gap-5 min-w-0">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#080C14]/90 border border-emerald-400/25 p-2.5 flex items-center justify-center shadow-lg shrink-0">
+                  <img
+                    src="/assets/aistudio/Gemini_Generated_Image_11aa40e26efa6cf2_f3d5a001.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+
+                <div className="space-y-1.5 min-w-0">
+                  <div className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                    Aplicativo para Celular e PC
+                  </div>
+                  <h2
+                    id="pwa-banner-heading"
+                    className="font-display text-lg sm:text-2xl font-bold tracking-tight text-white leading-snug"
+                  >
+                    Leve o Brazuka Manager na tela inicial.
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl">
+                    Jogue em tela cheia, abra direto na sua carreira sem passar pelo navegador e
+                    continue cada rodada de onde parou.
+                  </p>
+                  <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-slate-400">
+                    <span className="text-slate-200 font-medium">Android</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-slate-200 font-medium">iPhone</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-slate-200 font-medium">Computador</span>
+                    <span aria-hidden="true" className="text-slate-600">·</span>
+                    <span className="text-emerald-400 font-medium">Instalação Grátis</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-stretch md:items-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleClick}
+                  className="min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 sm:px-7 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition-colors whitespace-nowrap cursor-pointer shadow-lg shadow-emerald-950/50"
+                >
+                  <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {canInstallNative ? 'Instalar Aplicativo' : 'Baixar Aplicativo'}
+                </button>
+                <span className="text-[11px] text-slate-400 text-center md:text-right">
+                  Leve, rápido e sem ocupar espaço
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : variant === 'card' ? (
         <section className="bg-[#121824] border border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm sm:text-base font-bold text-slate-100">

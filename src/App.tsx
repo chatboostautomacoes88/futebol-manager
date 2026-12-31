@@ -109,7 +109,12 @@ import {
 } from './engine/dataPackEngine';
 import { NewGameScreen } from './components/NewGameScreen';
 import { Sidebar } from './components/Sidebar';
-import { TopBar } from './components/TopBar';
+import { SECTION_TITLES, TopBar } from './components/TopBar';
+import {
+  ContextualActionConfig,
+  MobileBottomNav,
+  SaveSyncStatus,
+} from './components/MobileBottomNav';
 import { OverviewView } from './components/views/OverviewView';
 import { MatchdayView } from './components/views/MatchdayView';
 import { SquadTacticsView } from './components/views/SquadTacticsView';
@@ -130,10 +135,12 @@ import { InCareerTutorialBanner } from './components/OnboardingTutorial';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useCloudAccount } from './hooks/useCloudAccount';
 import { useOnboardingTutorial } from './hooks/useOnboardingTutorial';
+import { useSoundSettings } from './hooks/useSoundSettings';
 import { soundEngine } from './engine/soundEffects';
 import { DEFAULT_CLUB_LOGOS } from './data/defaultClubLogos';
 import {
   getInitialNavSection,
+  getSectionFromUrl,
   isPwaOrDirectAuthLaunch,
   readPersistedUIState,
   syncNavigationUrl,
@@ -202,7 +209,12 @@ export default function App() {
     );
   });
   const [activeSection, setActiveSection] = useState<NavSection>(() => getInitialNavSection());
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveSyncStatus>('saved');
+  const [seenAlertSignatures, setSeenAlertSignatures] = useState<
+    Partial<Record<'market' | 'squad' | 'board', string>>
+  >({});
+  const [boardDropAlert, setBoardDropAlert] = useState<{ from: number; to: number } | null>(null);
   const [newGameConfirmOpen, setNewGameConfirmOpen] = useState(false);
   const [seasonSummaryOpen, setSeasonSummaryOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -211,6 +223,7 @@ export default function App() {
   const [loadingOverlay, setLoadingOverlay] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const cloud = useCloudAccount();
+  const soundSettings = useSoundSettings();
   const tutorial = useOnboardingTutorial(
     cloud.user?.id ?? null,
     cloud.cloudCareers.length,
@@ -220,6 +233,9 @@ export default function App() {
   const skipNextAutoSaveRef = useRef(false);
   const autoSaveTimerRef = useRef<number | null>(null);
   const restoredCareerAttemptRef = useRef(false);
+  const scrollPositionsRef = useRef<Partial<Record<NavSection, number>>>({});
+  const activeSectionRef = useRef<NavSection>(activeSection);
+  const prevBoardConfidenceRef = useRef<{ careerId: string; value: number } | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -342,6 +358,71 @@ export default function App() {
     });
   }, [cloud.hydrating, cloud.user, cloud.cloudCareers, cloud.loadCareerFromCloud, career, isPwaLaunch]);
 
+  useEffect(() => {
+    activeSectionRef.current = activeSection;
+  }, [activeSection]);
+
+  // Reset de alertas vistos, rolagem e folha "Mais" ao trocar ou fechar carreira
+  useEffect(() => {
+    setMoreSheetOpen(false);
+    setSeenAlertSignatures({});
+    setBoardDropAlert(null);
+    setSaveStatus('saved');
+    scrollPositionsRef.current = {};
+    prevBoardConfidenceRef.current = null;
+  }, [career?.id]);
+
+  // Detecta queda na confiança da diretoria para acender selinho de aviso
+  useEffect(() => {
+    if (!career || typeof career.diretoria?.confianca !== 'number') return;
+    const nextVal = career.diretoria.confianca;
+    const prev = prevBoardConfidenceRef.current;
+    if (prev && prev.careerId === career.id) {
+      if (nextVal < prev.value) {
+        setBoardDropAlert({ from: prev.value, to: nextVal });
+      } else if (nextVal > prev.value) {
+        setBoardDropAlert(null);
+      }
+    }
+    prevBoardConfidenceRef.current = { careerId: career.id, value: nextVal };
+  }, [career?.id, career?.diretoria?.confianca]);
+
+  const navigateToSection = useCallback(
+    (nextSection: NavSection, options?: { fromPopState?: boolean }) => {
+      const current = activeSectionRef.current;
+      if (typeof window !== 'undefined') {
+        scrollPositionsRef.current[current] = window.scrollY;
+      }
+      setMoreSheetOpen(false);
+      if (nextSection !== current) {
+        setActiveSection(nextSection);
+        if (!options?.fromPopState && career?.id) {
+          syncNavigationUrl(career.id, nextSection, 'push');
+        }
+      }
+      if (typeof window !== 'undefined') {
+        const targetY = scrollPositionsRef.current[nextSection] ?? 0;
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+        });
+      }
+    },
+    [career?.id]
+  );
+
+  // Suporte ao botão Voltar/Avançar do navegador entre seções sem recarregar a carreira
+  useEffect(() => {
+    const handlePopState = () => {
+      if (!career) return;
+      const urlSection = getSectionFromUrl();
+      if (urlSection && urlSection !== activeSectionRef.current) {
+        navigateToSection(urlSection, { fromPopState: true });
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [career, navigateToSection]);
+
   // Persiste a tela atual, o editor pré-jogo e a URL (?career=&section=) para sobreviver ao F5 e ao PWA
   useEffect(() => {
     writePersistedUIState({ activeSection, preGameEditorOpen });
@@ -351,7 +432,7 @@ export default function App() {
     if (!cloud.hydrating && cloud.user && !restoringCareer) {
       const careerId = career?.id ?? null;
       writePersistedUIState({ lastCareerId: careerId });
-      syncNavigationUrl(careerId, careerId ? activeSection : null);
+      syncNavigationUrl(careerId, careerId ? activeSection : null, 'replace');
     }
   }, [career?.id, activeSection, cloud.hydrating, cloud.user, restoringCareer]);
 
@@ -360,16 +441,24 @@ export default function App() {
     if (!career || !cloud.user) return;
     if (skipNextAutoSaveRef.current) {
       skipNextAutoSaveRef.current = false;
+      setSaveStatus('saved');
       return;
     }
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
     }
+    setSaveStatus('saving');
     const snapshot = career;
+    let cancelled = false;
     autoSaveTimerRef.current = window.setTimeout(() => {
-      void cloud.saveCareerToCloud(snapshot, { silent: true });
+      void cloud.saveCareerToCloud(snapshot, { silent: true }).then((res) => {
+        if (!cancelled) {
+          setSaveStatus(res.ok ? 'saved' : 'error');
+        }
+      });
     }, 1500);
     return () => {
+      cancelled = true;
       if (autoSaveTimerRef.current) {
         window.clearTimeout(autoSaveTimerRef.current);
       }
@@ -385,6 +474,135 @@ export default function App() {
     if (!career || !userClub) return [];
     return career.jogadores.filter((p) => p.clubId === userClub.id);
   }, [career, userClub]);
+
+  const nextUserFixture = useMemo(() => {
+    if (!career || !userClub) return null;
+    return (
+      career.temporada.partidas
+        .filter(
+          (f) =>
+            f.status === 'AGENDADO' &&
+            (f.homeClubId === userClub.id || f.awayClubId === userClub.id)
+        )
+        .sort((a, b) => a.data.localeCompare(b.data))[0] ?? null
+    );
+  }, [career, userClub]);
+
+  // Selinhos de aviso (Mercado, Elenco, Diretoria) com assinatura para sumirem ao visitar a seção
+  const rawNavAlerts = useMemo(() => {
+    if (!career || !userClub) {
+      return {
+        marketCount: 0,
+        marketSig: '',
+        squadCount: 0,
+        squadSig: '',
+        boardCount: 0,
+        boardSig: '',
+      };
+    }
+
+    const userPlayerIds = new Set(userPlayers.map((p) => p.id));
+    const pendingOffers = (career.propostasRecebidas ?? []).filter(
+      (o) => o.status === 'PENDENTE'
+    );
+    const pendingRequests = (career.pedidosTransferencia ?? []).filter(
+      (r) => r.status === 'PENDENTE' && userPlayerIds.has(r.playerId)
+    );
+    const marketCount = pendingOffers.length + pendingRequests.length;
+    const marketSig =
+      marketCount > 0
+        ? [
+            ...pendingOffers.map((o) => `o:${o.id}`).sort(),
+            ...pendingRequests.map((r) => `r:${r.id}`).sort(),
+          ].join('|')
+        : '';
+
+    const flaggedSquadPlayers = userPlayers.filter(
+      (p) => p.lesionadoRodadas > 0 || p.atributos.energia < 45
+    );
+    const squadCount = flaggedSquadPlayers.length;
+    const squadSig =
+      squadCount > 0
+        ? flaggedSquadPlayers
+            .map((p) => `${p.id}:${p.lesionadoRodadas}:${p.atributos.energia < 45 ? 'E' : 'O'}`)
+            .sort()
+            .join('|')
+        : '';
+
+    const pendingBoardMeetings = (career.diretoria?.reunioes ?? []).filter(
+      (m) => m.exigeResposta && !m.respondida
+    );
+    const hasUltimatum = Boolean(career.diretoria?.ultimatoAtivo?.ativo);
+    const confidence = career.diretoria?.confianca;
+    const isLowConfidence = typeof confidence === 'number' && confidence < 50;
+    const urgentBoardCount = pendingBoardMeetings.length + (hasUltimatum ? 1 : 0);
+    const boardCount =
+      urgentBoardCount > 0 ? urgentBoardCount : isLowConfidence || boardDropAlert ? 1 : 0;
+    const boardSig =
+      boardCount > 0
+        ? [
+            ...pendingBoardMeetings.map((m) => `m:${m.id}`).sort(),
+            hasUltimatum ? 'ult' : '',
+            isLowConfidence ? `low:${confidence}` : '',
+            boardDropAlert ? `drop:${boardDropAlert.from}-${boardDropAlert.to}` : '',
+          ]
+            .filter(Boolean)
+            .join('|')
+        : '';
+
+    return {
+      marketCount,
+      marketSig,
+      squadCount,
+      squadSig,
+      boardCount,
+      boardSig,
+    };
+  }, [career, userClub, userPlayers, boardDropAlert]);
+
+  // Marca o selinho como visto assim que o usuário visita a seção correspondente
+  useEffect(() => {
+    if (!career) return;
+    if (activeSection === 'market' && rawNavAlerts.marketSig) {
+      setSeenAlertSignatures((prev) =>
+        prev.market === rawNavAlerts.marketSig
+          ? prev
+          : { ...prev, market: rawNavAlerts.marketSig }
+      );
+    } else if (activeSection === 'squad' && rawNavAlerts.squadSig) {
+      setSeenAlertSignatures((prev) =>
+        prev.squad === rawNavAlerts.squadSig ? prev : { ...prev, squad: rawNavAlerts.squadSig }
+      );
+    } else if (activeSection === 'board' && rawNavAlerts.boardSig) {
+      setSeenAlertSignatures((prev) =>
+        prev.board === rawNavAlerts.boardSig ? prev : { ...prev, board: rawNavAlerts.boardSig }
+      );
+    }
+  }, [
+    career,
+    activeSection,
+    rawNavAlerts.marketSig,
+    rawNavAlerts.squadSig,
+    rawNavAlerts.boardSig,
+  ]);
+
+  const navAlerts = useMemo(
+    () => ({
+      market:
+        rawNavAlerts.marketSig && seenAlertSignatures.market !== rawNavAlerts.marketSig
+          ? rawNavAlerts.marketCount
+          : 0,
+      squad:
+        rawNavAlerts.squadSig && seenAlertSignatures.squad !== rawNavAlerts.squadSig
+          ? rawNavAlerts.squadCount
+          : 0,
+      board:
+        rawNavAlerts.boardSig && seenAlertSignatures.board !== rawNavAlerts.boardSig
+          ? rawNavAlerts.boardCount
+          : 0,
+    }),
+    [rawNavAlerts, seenAlertSignatures]
+  );
 
   const seasonComplete = useMemo(
     () => (career ? isSeasonComplete(career) : false),
@@ -495,10 +713,12 @@ export default function App() {
     const updated: CareerSave = { ...career, atualizadoEm: new Date().toISOString() };
     skipNextAutoSaveRef.current = true;
     setCareer(updated);
+    setSaveStatus('saving');
     setLoadingOverlay('Salvando carreira no banco de dados...');
     void cloud
       .saveCareerToCloud(updated)
       .then((cloudRes) => {
+        setSaveStatus(cloudRes.ok ? 'saved' : 'error');
         showToast(
           cloudRes.ok
             ? 'Carreira salva no banco de dados com sucesso.'
@@ -1689,7 +1909,7 @@ export default function App() {
         `Data avançada para ${formatDateBR(res.career.temporada.dataAtual)} · ${res.simulatedBackgroundMatches} jogo(s) das Séries A e B simulados em segundo plano.`
       );
     } else if (res.reachedUserMatchday) {
-      setActiveSection('matchday');
+      navigateToSection('matchday');
       showToast('Dia de Jogo! Sua partida já está pronta para começar.');
     }
   };
@@ -2937,8 +3157,52 @@ export default function App() {
       ? career.temporada.rodadaAtualSerieA
       : career.temporada.rodadaAtualSerieB;
 
+  // Ação contextual flutuante no mobile (não duplica quando a própria tela já destaca a ação)
+  const mobileContextualAction: ContextualActionConfig | null = (() => {
+    if (
+      activeSection === 'overview' ||
+      activeSection === 'matchday' ||
+      career.diretoria?.demitido
+    ) {
+      return null;
+    }
+    if (seasonComplete) {
+      return {
+        kind: 'season-summary',
+        label: 'Virada de Temporada',
+        onClick: () => setSeasonSummaryOpen(true),
+      };
+    }
+    if (nextUserFixture && career.temporada.dataAtual < nextUserFixture.data) {
+      return {
+        kind: 'advance-date',
+        label: 'Avançar data',
+        onClick: handleAdvanceDate,
+      };
+    }
+    if (activeSection === 'calendar' || activeSection === 'competitions') {
+      return {
+        kind: 'sim-round',
+        label: 'Simular rodada',
+        onClick: handleSimulateRound,
+      };
+    }
+    if (nextUserFixture) {
+      return {
+        kind: 'matchday',
+        label: 'Ir para o jogo',
+        onClick: () => navigateToSection('matchday'),
+      };
+    }
+    return {
+      kind: 'sim-round',
+      label: 'Simular rodada',
+      onClick: handleSimulateRound,
+    };
+  })();
+
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex overflow-x-hidden">
+    <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex overflow-x-clip">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2.5 focus:rounded-lg focus:bg-emerald-500 focus:text-slate-950 focus:font-semibold focus:text-sm"
@@ -2946,27 +3210,23 @@ export default function App() {
         Pular para o conteúdo principal
       </a>
 
+      {/* Anúncio acessível para leitores de tela ao trocar de seção */}
+      <div className="sr-only" role="status" aria-live="polite">
+        Seção atual: {SECTION_TITLES[activeSection]}
+      </div>
+
       <Sidebar
         club={userClub}
         managerName={career.nomeTecnico}
         seasonYear={career.temporada.ano}
         activeSection={activeSection}
         cloudUser={cloud.user}
-        pendingOffersCount={
-          (career.propostasRecebidas ?? []).filter((o) => o.status === 'PENDENTE').length +
-          (career.pedidosTransferencia ?? []).filter(
-            (r) =>
-              r.status === 'PENDENTE' &&
-              career.jogadores.some((p) => p.id === r.playerId && p.clubId === userClub.id)
-          ).length
-        }
-        boardAlertCount={
-          (career.diretoria?.reunioes ?? []).filter((m) => m.exigeResposta && !m.respondida)
-            .length + (career.diretoria?.ultimatoAtivo?.ativo ? 1 : 0)
-        }
+        pendingOffersCount={navAlerts.market}
+        squadAlertCount={navAlerts.squad}
+        boardAlertCount={navAlerts.board}
         boardConfidence={career.diretoria?.confianca}
         difficulty={career.dificuldade ?? 'FACIL'}
-        onSelectSection={setActiveSection}
+        onSelectSection={navigateToSection}
         onQuickSave={handleManualSave}
         onOpenAuth={() => {
           setAuthModalMode('login');
@@ -2978,32 +3238,38 @@ export default function App() {
           tutorial.restart(true);
           showToast('Guia rápido reativado no topo da tela.');
         }}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
+      <div className="flex-1 flex flex-col min-w-0 overflow-x-clip">
         <OfflineIndicator />
         <TopBar
           club={userClub}
+          seasonYear={career.temporada.ano}
           activeSection={activeSection}
           currentDate={career.temporada.dataAtual}
           currentRound={currentRound}
           seasonComplete={seasonComplete}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          saveStatus={saveStatus}
           onQuickSave={handleManualSave}
-          onOpenMatchday={() => setActiveSection('matchday')}
+          onOpenMatchday={() => navigateToSection('matchday')}
           onAdvanceDate={handleAdvanceDate}
           onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
         />
 
-        <main id="main-content" className="flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0">
+        <main
+          id="main-content"
+          className={`flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0 ${
+            mobileContextualAction
+              ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] md:pb-6'
+              : 'pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-6'
+          }`}
+        >
           {tutorial.visible && !career.diretoria?.demitido && (
             <InCareerTutorialBanner
               step={tutorial.step}
               activeSection={activeSection}
               club={userClub}
-              onNavigate={setActiveSection}
+              onNavigate={navigateToSection}
               onSimulateFirstRound={handleSimulateRound}
               onAdvanceStep={tutorial.advanceFromStep}
               onComplete={() => {
@@ -3012,7 +3278,7 @@ export default function App() {
               }}
               onDismiss={() => {
                 tutorial.dismiss();
-                showToast('Guia dispensado. Reabra em "Guia Rápido" no menu lateral quando quiser.');
+                showToast('Guia dispensado. Reabra em "Guia Rápido" quando quiser.');
               }}
             />
           )}
@@ -3024,7 +3290,7 @@ export default function App() {
               userPlayers={userPlayers}
               seasonComplete={seasonComplete}
               isAdmin={cloud.isAdmin}
-              onNavigate={setActiveSection}
+              onNavigate={navigateToSection}
               onAdvanceDate={handleAdvanceDate}
               onSimulateRound={handleSimulateRound}
               onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
@@ -3038,7 +3304,7 @@ export default function App() {
               userClub={userClub}
               seasonComplete={seasonComplete}
               onCommitMatchResult={handleCommitMatchResult}
-              onNavigate={setActiveSection}
+              onNavigate={navigateToSection}
               onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
             />
           )}
@@ -3048,15 +3314,7 @@ export default function App() {
               club={userClub}
               players={userPlayers}
               competitions={career.temporada.competicoes}
-              nextCompetitionId={
-                career.temporada.partidas
-                  .filter(
-                    (f) =>
-                      f.status === 'AGENDADO' &&
-                      (f.homeClubId === userClub.id || f.awayClubId === userClub.id)
-                  )
-                  .sort((a, b) => a.data.localeCompare(b.data))[0]?.competitionId
-              }
+              nextCompetitionId={nextUserFixture?.competitionId}
               isCustomSquad={career.elencosCustomizadosIds.includes(userClub.id)}
               isAdmin={cloud.isAdmin}
               onUpdateTactics={handleUpdateTactics}
@@ -3064,7 +3322,7 @@ export default function App() {
               onToggleTransferList={handleToggleTransferList}
               onOpenSquadImport={() => {
                 setImportSquadClubId(userClub.id);
-                setActiveSection('save');
+                navigateToSection('save');
               }}
             />
           )}
@@ -3078,7 +3336,7 @@ export default function App() {
               onReleaseYouthProspect={handleReleaseYouthProspect}
               onLoanOutPlayer={handleLoanOutPlayer}
               onRecallLoanedPlayer={handleRecallLoanedPlayer}
-              onNavigateToSquad={() => setActiveSection('squad')}
+              onNavigateToSquad={() => navigateToSection('squad')}
             />
           )}
 
@@ -3094,7 +3352,7 @@ export default function App() {
               onUpdateClubLogoUrl={handleUpdateClubLogoUrl}
               onJumpToImportClubSquad={(clubId) => {
                 setImportSquadClubId(clubId);
-                setActiveSection('save');
+                navigateToSection('save');
               }}
             />
           )}
@@ -3118,7 +3376,7 @@ export default function App() {
               onToggleTransferList={handleToggleTransferList}
               onToggleLoanList={handleToggleLoanList}
               onLoanOutPlayer={handleLoanOutPlayer}
-              onNavigateToFinances={() => setActiveSection('finances')}
+              onNavigateToFinances={() => navigateToSection('finances')}
             />
           )}
 
@@ -3156,7 +3414,7 @@ export default function App() {
               userClub={userClub}
               seasonComplete={seasonComplete}
               onRespondMeeting={handleRespondBoardMeeting}
-              onNavigate={setActiveSection}
+              onNavigate={navigateToSection}
               onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
             />
           )}
@@ -3297,15 +3555,44 @@ export default function App() {
         />
       )}
 
+      {/* Mobile Fixed Bottom Navigation Bar + Contextual Floating Action + "Mais" Bottom Sheet */}
+      <MobileBottomNav
+        club={userClub}
+        managerName={career.nomeTecnico}
+        seasonYear={career.temporada.ano}
+        activeSection={activeSection}
+        alerts={navAlerts}
+        boardConfidence={career.diretoria?.confianca}
+        saveStatus={saveStatus}
+        cloudUser={cloud.user}
+        muted={soundSettings.muted}
+        onToggleMute={soundSettings.toggleMute}
+        contextualAction={mobileContextualAction}
+        moreOpen={moreSheetOpen}
+        onSetMoreOpen={setMoreSheetOpen}
+        onSelectSection={navigateToSection}
+        onQuickSave={handleManualSave}
+        onOpenAuth={() => {
+          setAuthModalMode('login');
+          setAuthModalOpen(true);
+        }}
+        onSignOut={handleCloudSignOut}
+        onRequestNewGame={() => setNewGameConfirmOpen(true)}
+        onRestartTutorial={() => {
+          tutorial.restart(true);
+          showToast('Guia rápido reativado no topo da tela.');
+        }}
+      />
+
       {/* Branded Logo Loading Overlay */}
       {loadingOverlay && <AppLoader variant="overlay" message={loadingOverlay} />}
 
-      {/* Subtle Toast Notification */}
+      {/* Subtle Toast Notification (lifted above mobile bottom nav) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
+          className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] md:bottom-5 left-3 right-3 md:left-auto md:right-5 z-50 bg-[#182234] border border-emerald-500/40 text-slate-100 px-4 py-2.5 rounded-lg text-xs font-medium shadow-xl max-w-md"
         >
           {toast}
         </div>

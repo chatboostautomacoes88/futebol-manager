@@ -112,7 +112,11 @@ export function getInitialNavSection(): NavSection {
   return getSectionFromUrl() ?? readPersistedUIState().activeSection;
 }
 
-export function syncNavigationUrl(careerId: string | null, section: NavSection | null): void {
+export function syncNavigationUrl(
+  careerId: string | null,
+  section: NavSection | null,
+  mode: 'push' | 'replace' = 'replace'
+): void {
   try {
     const url = new URL(window.location.href);
     if (careerId) {
@@ -126,7 +130,15 @@ export function syncNavigationUrl(careerId: string | null, section: NavSection |
       url.searchParams.delete('career');
       url.searchParams.delete('section');
     }
-    window.history.replaceState({}, '', url.toString());
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl) return;
+
+    if (mode === 'push') {
+      window.history.pushState({ careerId, section }, '', nextUrl);
+    } else {
+      window.history.replaceState({ careerId, section }, '', nextUrl);
+    }
   } catch {
     // ignore history errors
   }
