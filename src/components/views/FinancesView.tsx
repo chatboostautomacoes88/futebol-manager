@@ -656,15 +656,15 @@ export function FinancesView({
                 )}
               </div>
 
-              <div className="overflow-x-auto border border-rose-500/30 rounded-xl bg-[#0B0F17]">
-                <table className="w-full text-left border-collapse text-xs">
+              <div className="overflow-hidden border border-rose-500/30 rounded-xl bg-[#0B0F17]">
+                <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-800/80 text-slate-400">
-                      <th className="py-2.5 pl-4 pr-2 font-medium">Credor</th>
-                      <th className="py-2.5 px-2 font-medium">Origem</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Atraso</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Valor Vencido</th>
-                      <th className="py-2.5 pl-2 pr-4 font-medium text-right">Ação</th>
+                      <th className="py-2.5 pl-3 sm:pl-4 pr-1.5 font-medium">Credor</th>
+                      <th className="hidden sm:table-cell w-40 py-2.5 px-1.5 font-medium">Origem</th>
+                      <th className="w-16 sm:w-20 py-2.5 px-1.5 font-medium text-right">Atraso</th>
+                      <th className="w-20 sm:w-24 py-2.5 px-1.5 font-medium text-right">Valor</th>
+                      <th className="w-[68px] sm:w-20 py-2.5 pl-1 pr-3 sm:pr-4 font-medium text-right">Ação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
@@ -672,17 +672,18 @@ export function FinancesView({
                       const canAffordItem = userClub.orcamentoAtual >= item.valorBRL;
                       return (
                         <tr key={`${item.kind}-${item.id}`} className="hover:bg-slate-800/25">
-                          <td className="py-2.5 pl-4 pr-2 font-semibold text-slate-100">
-                            {item.credor}
+                          <td className="py-2.5 pl-3 sm:pl-4 pr-1.5 min-w-0">
+                            <div className="font-semibold text-slate-100 truncate">{item.credor}</div>
+                            <div className="sm:hidden text-[10px] text-slate-400 truncate">{item.detalhe}</div>
                           </td>
-                          <td className="py-2.5 px-2 text-slate-300">{item.detalhe}</td>
-                          <td className="py-2.5 px-2 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
-                            {item.meses} mês(es)
+                          <td className="hidden sm:table-cell py-2.5 px-1.5 text-slate-300 truncate">{item.detalhe}</td>
+                          <td className="py-2.5 px-1.5 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
+                            {item.meses}m
                           </td>
-                          <td className="py-2.5 px-2 text-right font-mono font-bold text-rose-400 tabular-nums whitespace-nowrap">
+                          <td className="py-2.5 px-1.5 text-right font-mono font-bold text-rose-400 tabular-nums whitespace-nowrap">
                             {formatCurrencyBRL(item.valorBRL, true)}
                           </td>
-                          <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                          <td className="py-2.5 pl-1 pr-3 sm:pr-4 text-right whitespace-nowrap">
                             {onSettleOverdueDebts && (
                               <button
                                 type="button"
@@ -695,7 +696,7 @@ export function FinancesView({
                                     ? 'Quitar esta pendência agora'
                                     : 'Saldo insuficiente — contrate uma linha de crédito ou venda um atleta'
                                 }
-                                className="px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/35 text-emerald-300 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/35 text-emerald-300 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
                               >
                                 Quitar
                               </button>
@@ -806,16 +807,16 @@ export function FinancesView({
                 Nenhum empréstimo bancário ativo no momento — o clube está livre de dívidas com bancos.
               </p>
             ) : (
-              <div className="overflow-x-auto border border-slate-800 rounded-xl bg-[#0B0F17]">
-                <table className="w-full text-left border-collapse text-xs">
+              <div className="overflow-hidden border border-slate-800 rounded-xl bg-[#0B0F17]">
+                <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-800/80 text-slate-400">
-                      <th className="py-2.5 pl-4 pr-2 font-medium">Linha / Banco</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Principal Rest.</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Parcela / Mês</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Parcelas</th>
-                      <th className="py-2.5 px-2 font-medium">Situação</th>
-                      <th className="py-2.5 pl-2 pr-4 font-medium text-right">Amortização</th>
+                      <th className="py-2.5 pl-3 sm:pl-4 pr-1.5 font-medium">Linha / Banco</th>
+                      <th className="w-[74px] sm:w-24 py-2.5 px-1.5 font-medium text-right">Saldo</th>
+                      <th className="hidden sm:table-cell w-24 py-2.5 px-1.5 font-medium text-right">Parcela/mês</th>
+                      <th className="hidden md:table-cell w-16 py-2.5 px-1.5 font-medium text-right">Parc.</th>
+                      <th className="hidden lg:table-cell w-28 py-2.5 px-1.5 font-medium">Situação</th>
+                      <th className="w-[72px] sm:w-36 py-2.5 pl-1 pr-3 sm:pr-4 font-medium text-right">Quitação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
@@ -824,31 +825,42 @@ export function FinancesView({
                       const canPayOff = userClub.orcamentoAtual >= preview.totalQuitarBRL;
                       return (
                         <tr key={loan.id} className="hover:bg-slate-800/25">
-                          <td className="py-2.5 pl-4 pr-2">
-                            <div className="font-semibold text-slate-100">{loan.linhaLabel}</div>
-                            <div className="text-[11px] text-slate-500">
+                          <td className="py-2.5 pl-3 sm:pl-4 pr-1.5 min-w-0">
+                            <div className="font-semibold text-slate-100 truncate">{loan.linhaLabel}</div>
+                            <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">
                               {loan.bancoNome} · {(loan.taxaJurosMensal * 100).toFixed(2).replace('.', ',')}% a.m.
                             </div>
+                            <div className="lg:hidden text-[10px] font-mono tabular-nums mt-0.5 truncate">
+                              <span className="sm:hidden text-rose-300">-{formatCurrencyBRL(loan.parcelaMensalBRL, true)}/mês · </span>
+                              <span className="md:hidden text-slate-400">{loan.parcelasPagas}/{loan.totalParcelas} · </span>
+                              {loan.valorAtrasadoBRL > 0 ? (
+                                <span className="text-rose-400 font-semibold">
+                                  Atraso ({formatCurrencyBRL(loan.valorAtrasadoBRL, true)})
+                                </span>
+                              ) : (
+                                <span className="text-emerald-400">Em dia</span>
+                              )}
+                            </div>
                           </td>
-                          <td className="py-2.5 px-2 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                          <td className="py-2.5 px-1.5 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
                             {formatCurrencyBRL(loan.saldoPrincipalBRL, true)}
                           </td>
-                          <td className="py-2.5 px-2 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
+                          <td className="hidden sm:table-cell py-2.5 px-1.5 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
                             -{formatCurrencyBRL(loan.parcelaMensalBRL, true)}
                           </td>
-                          <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                          <td className="hidden md:table-cell py-2.5 px-1.5 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
                             {loan.parcelasPagas}/{loan.totalParcelas}
                           </td>
-                          <td className="py-2.5 px-2 whitespace-nowrap">
+                          <td className="hidden lg:table-cell py-2.5 px-1.5 truncate">
                             {loan.valorAtrasadoBRL > 0 ? (
                               <span className="text-rose-400 font-semibold font-mono tabular-nums">
-                                Em atraso ({formatCurrencyBRL(loan.valorAtrasadoBRL, true)})
+                                Atraso ({formatCurrencyBRL(loan.valorAtrasadoBRL, true)})
                               </span>
                             ) : (
                               <span className="text-emerald-400 font-medium">Em dia</span>
                             )}
                           </td>
-                          <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                          <td className="py-2.5 pl-1 pr-3 sm:pr-4 text-right whitespace-nowrap">
                             {onPayOffBankLoan && (
                               <button
                                 type="button"
@@ -859,9 +871,10 @@ export function FinancesView({
                                     ? `Quitar por ${formatCurrencyBRL(preview.totalQuitarBRL, true)}`
                                     : `Saldo insuficiente (necessário ${formatCurrencyBRL(preview.totalQuitarBRL, true)})`
                                 }
-                                className="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-100 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-100 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
                               >
-                                Quitar Antecipado
+                                <span className="sm:hidden">Quitar</span>
+                                <span className="hidden sm:inline">Quitar Antecipado</span>
                               </button>
                             )}
                           </td>
@@ -885,30 +898,35 @@ export function FinancesView({
                   Falta de caixa no fechamento mensal gera calote CNRD e Transfer Ban
                 </span>
               </div>
-              <div className="overflow-x-auto border border-slate-800 rounded-xl bg-[#0B0F17]">
-                <table className="w-full text-left border-collapse text-xs">
+              <div className="overflow-hidden border border-slate-800 rounded-xl bg-[#0B0F17]">
+                <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-800/80 text-slate-400">
-                      <th className="py-2.5 pl-4 pr-2 font-medium">Atleta / Credor</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Parcela / Mês</th>
-                      <th className="py-2.5 px-2 font-medium text-right">Restantes</th>
-                      <th className="py-2.5 pl-2 pr-4 font-medium text-right">Saldo Restante</th>
+                      <th className="py-2.5 pl-3 sm:pl-4 pr-1.5 font-medium">Atleta / Credor</th>
+                      <th className="w-20 sm:w-24 py-2.5 px-1.5 font-medium text-right">Parcela</th>
+                      <th className="hidden sm:table-cell w-16 py-2.5 px-1.5 font-medium text-right">Rest.</th>
+                      <th className="w-20 sm:w-24 py-2.5 pl-1.5 pr-3 sm:pr-4 font-medium text-right">Saldo</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
                     {transferInstallments.map((ob) => (
                       <tr key={ob.id} className="hover:bg-slate-800/25">
-                        <td className="py-2.5 pl-4 pr-2">
-                          <span className="font-semibold text-slate-100">{ob.playerNome}</span>
-                          <span className="text-slate-500"> · {ob.otherClubNome}</span>
+                        <td className="py-2.5 pl-3 sm:pl-4 pr-1.5 min-w-0">
+                          <div className="truncate">
+                            <span className="font-semibold text-slate-100">{ob.playerNome}</span>
+                            <span className="text-slate-500"> · {ob.otherClubNome}</span>
+                          </div>
+                          <div className="sm:hidden text-[10px] text-slate-500 font-mono">
+                            {ob.parcelasRestantes ?? 0}x restantes
+                          </div>
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
+                        <td className="py-2.5 px-1.5 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
                           -{formatCurrencyBRL(ob.parcelaMensalBRL ?? 0, true)}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                        <td className="hidden sm:table-cell py-2.5 px-1.5 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
                           {ob.parcelasRestantes ?? 0}x
                         </td>
-                        <td className="py-2.5 pl-2 pr-4 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                        <td className="py-2.5 pl-1.5 pr-3 sm:pr-4 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
                           {formatCurrencyBRL(ob.valorRestanteBRL, true)}
                         </td>
                       </tr>
@@ -1251,32 +1269,34 @@ export function FinancesView({
             <span className="text-xs text-slate-500">Top 6 mensal</span>
           </div>
 
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full table-fixed text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-800/80 text-slate-400">
-                <th className="py-2.5 pl-5 pr-2 font-medium">Jogador</th>
-                <th className="py-2.5 px-2 font-medium">Pos</th>
-                <th className="py-2.5 px-2 font-medium text-right">Contrato</th>
-                <th className="py-2.5 pl-2 pr-5 font-medium text-right">Salário/mês</th>
+                <th className="py-2.5 pl-3.5 sm:pl-5 pr-1.5 font-medium">Jogador</th>
+                <th className="w-10 sm:w-12 py-2.5 px-1 font-medium text-center">Pos</th>
+                <th className="hidden sm:table-cell w-16 py-2.5 px-1.5 font-medium text-right">Contrato</th>
+                <th className="w-[88px] sm:w-28 py-2.5 pl-1.5 pr-3.5 sm:pr-5 font-medium text-right">Salário/mês</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {topEarners.map((p) => (
                 <tr key={p.id} className="hover:bg-slate-800/30">
-                  <td className="py-2.5 pl-5 pr-2 font-medium text-slate-100">
-                    <div>{p.nome}</div>
-                    <div className="text-[10px] font-mono text-slate-500">
-                      OVR {p.overall} · {p.idade}a · Teto {formatCurrencyBRL(getPositionSalaryCapBRL(p.posicao), true)}
+                  <td className="py-2.5 pl-3.5 sm:pl-5 pr-1.5 font-medium text-slate-100 min-w-0">
+                    <div className="truncate">{p.nome}</div>
+                    <div className="text-[10px] font-mono text-slate-500 truncate">
+                      OVR {p.overall} · {p.idade}a
+                      <span className="sm:hidden"> · {p.contratoAteAno}</span>
+                      <span className="hidden sm:inline"> · Teto {formatCurrencyBRL(getPositionSalaryCapBRL(p.posicao), true)}</span>
                     </div>
                   </td>
-                  <td className={`py-2.5 px-2 font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
+                  <td className={`py-2.5 px-1 text-center font-mono font-bold ${getPositionTextColor(p.posicao)}`}>
                     {p.posicao}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums">
+                  <td className="hidden sm:table-cell py-2.5 px-1.5 text-right font-mono text-slate-400 tabular-nums">
                     {p.contratoAteAno}
                   </td>
-                  <td className="py-2.5 pl-2 pr-5 text-right font-mono font-semibold text-slate-200 tabular-nums">
-                    {formatCurrencyBRL(p.salarioMensal)}
+                  <td className="py-2.5 pl-1.5 pr-3.5 sm:pr-5 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                    {formatCurrencyBRL(p.salarioMensal, true)}
                   </td>
                 </tr>
               ))}
@@ -1287,59 +1307,62 @@ export function FinancesView({
 
       {/* Financial Ledger */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-100">Extrato de Movimentações</h2>
           <span className="text-xs text-slate-400 tabular-nums">
             {career.financasHistorico.length} registro(s)
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr className="border-b border-slate-800/80 text-xs text-slate-300">
-                <th className="py-3 pl-5 pr-2 font-medium">Data</th>
-                <th className="py-3 px-2 font-medium">Categoria</th>
-                <th className="py-3 px-2 font-medium">Descrição</th>
-                <th className="py-3 pl-2 pr-5 font-medium text-right">Valor</th>
+        <table className="w-full table-fixed text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr className="border-b border-slate-800/80 text-xs text-slate-300">
+              <th className="w-[78px] sm:w-[96px] py-3 pl-3.5 sm:pl-5 pr-1.5 font-medium">Data</th>
+              <th className="hidden sm:table-cell w-28 md:w-36 py-3 px-1.5 font-medium">Categoria</th>
+              <th className="py-3 px-1.5 font-medium">Descrição</th>
+              <th className="w-[88px] sm:w-[116px] py-3 pl-1.5 pr-3.5 sm:pr-5 font-medium text-right">Valor</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {career.financasHistorico.length === 0 ? (
+              <tr>
+                <td colSpan={4}>
+                  <EmptyStateCard
+                    compact
+                    icon={TrendingUp}
+                    title="Nenhuma movimentação financeira ainda"
+                    description="Bilheteria de jogos em casa, parcelas de patrocínio, transferências e folha salarial mensal serão registradas automaticamente aqui."
+                  />
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {career.financasHistorico.length === 0 ? (
-                <tr>
-                  <td colSpan={4}>
-                    <EmptyStateCard
-                      compact
-                      icon={TrendingUp}
-                      title="Nenhuma movimentação financeira ainda"
-                      description="Bilheteria de jogos em casa, parcelas de patrocínio, transferências e folha salarial mensal serão registradas automaticamente aqui."
-                    />
+            ) : (
+              [...career.financasHistorico].reverse().map((tx) => (
+                <tr key={tx.id} className="hover:bg-slate-800/30">
+                  <td className="py-2.5 pl-3.5 sm:pl-5 pr-1.5 font-mono text-[11px] sm:text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                    {formatDateBR(tx.data)}
+                  </td>
+                  <td className="hidden sm:table-cell py-2.5 px-1.5 font-mono text-xs text-slate-400 truncate">
+                    {getFinancialCategoryLabel(tx.categoria)}
+                  </td>
+                  <td className="py-2.5 px-1.5 text-slate-200 min-w-0">
+                    <div className="sm:hidden text-[10px] font-mono text-slate-400 truncate">
+                      {getFinancialCategoryLabel(tx.categoria)}
+                    </div>
+                    <div className="truncate sm:whitespace-normal">{tx.descricao}</div>
+                  </td>
+                  <td
+                    className={`py-2.5 pl-1.5 pr-3.5 sm:pr-5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-xs sm:text-sm ${
+                      tx.valor >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {tx.valor >= 0 ? '+' : ''}
+                    {formatCurrencyBRL(tx.valor, true)}
                   </td>
                 </tr>
-              ) : (
-                [...career.financasHistorico].reverse().map((tx) => (
-                  <tr key={tx.id} className="hover:bg-slate-800/30">
-                    <td className="py-2.5 pl-5 pr-2 font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                      {formatDateBR(tx.data)}
-                    </td>
-                    <td className="py-2.5 px-2 font-mono text-xs text-slate-400 whitespace-nowrap">
-                      {getFinancialCategoryLabel(tx.categoria)}
-                    </td>
-                    <td className="py-2.5 px-2 text-slate-200">{tx.descricao}</td>
-                    <td
-                      className={`py-2.5 pl-2 pr-5 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
-                        tx.valor >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {tx.valor >= 0 ? '+' : ''}
-                      {formatCurrencyBRL(tx.valor)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+              ))
+            )}
+          </tbody>
+        </table>
       </section>
 
       {/* Confirm Sign / Break Sponsor Modal */}

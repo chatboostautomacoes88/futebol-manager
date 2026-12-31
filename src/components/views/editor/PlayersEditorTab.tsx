@@ -291,28 +291,28 @@ export function PlayersEditorTab({ pack, onSavePlayer, onDeletePlayer }: Players
 
       {/* Players Table */}
       <div className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 bg-[#0E131E] text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <th className="px-3.5 py-2.5">Jogador</th>
-                <th className="px-3 py-2.5">Pos</th>
-                <th className="px-3 py-2.5">Clube</th>
-                <th className="px-3 py-2.5 text-center">Nº</th>
-                <th className="px-3 py-2.5 text-center">Idade</th>
-                <th className="px-3 py-2.5 text-center">OVR / POT</th>
-                <th className="px-3 py-2.5 text-right">Salário/mês</th>
-                <th className="px-3 py-2.5 text-center">Contrato</th>
-                <th className="px-3.5 py-2.5 text-right">Ações</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70 text-xs">
-              {pagePlayers.map((player) => {
-                const club = runtimeClubMap.get(player.clubId) ?? null;
-                return (
-                  <tr key={player.id} className="hover:bg-slate-800/35">
-                    <td className="px-3.5 py-2">
-                      <div className="flex items-center gap-2.5">
+        <table className="w-full table-fixed text-left border-collapse">
+          <thead>
+            <tr className="border-b border-slate-800 bg-[#0E131E] text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <th className="pl-3 sm:pl-3.5 pr-1.5 py-2.5">Jogador</th>
+              <th className="w-11 sm:w-12 px-1.5 py-2.5">Pos</th>
+              <th className="hidden sm:table-cell w-32 lg:w-40 px-2 py-2.5">Clube</th>
+              <th className="hidden md:table-cell w-11 px-1.5 py-2.5 text-center">Nº</th>
+              <th className="hidden md:table-cell w-12 px-1.5 py-2.5 text-center">Idade</th>
+              <th className="w-16 sm:w-20 px-1.5 py-2.5 text-center">OVR/POT</th>
+              <th className="hidden lg:table-cell w-24 px-2 py-2.5 text-right">Salário/mês</th>
+              <th className="hidden lg:table-cell w-16 px-2 py-2.5 text-center">Contr.</th>
+              <th className="w-[68px] sm:w-20 pl-1 pr-2.5 sm:pr-3.5 py-2.5 text-right">Ações</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/70 text-xs">
+            {pagePlayers.map((player) => {
+              const club = runtimeClubMap.get(player.clubId) ?? null;
+              return (
+                <tr key={player.id} className="hover:bg-slate-800/35">
+                  <td className="pl-3 sm:pl-3.5 pr-1.5 py-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="shrink-0">
                         <PlayerJersey
                           club={club}
                           shirtNumber={player.numeroCamisa}
@@ -321,69 +321,72 @@ export function PlayersEditorTab({ pack, onSavePlayer, onDeletePlayer }: Players
                           isFreeAgent={player.clubId === FREE_AGENT_CLUB_ID}
                           size="xs"
                         />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-100 truncate">{player.nome}</div>
-                          <div className="text-[11px] text-slate-500">{player.nacionalidade}</div>
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-slate-100 truncate">{player.nome}</div>
+                        <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+                          <span className="sm:hidden">{club ? club.sigla : 'Livre'} · {player.idade}a · </span>
+                          {player.nacionalidade}
                         </div>
                       </div>
-                    </td>
-                    <td className={`px-3 py-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
-                      {player.posicao}
-                    </td>
-                    <td className="px-3 py-2 text-slate-300">
-                      {club ? club.nome : 'Agente Livre'}
-                    </td>
-                    <td className="px-3 py-2 text-center font-mono text-slate-300 tabular-nums">
-                      {player.numeroCamisa > 0 ? `#${player.numeroCamisa}` : '—'}
-                    </td>
-                    <td className="px-3 py-2 text-center font-mono text-slate-300 tabular-nums">
-                      {player.idade}
-                    </td>
-                    <td className="px-3 py-2 text-center font-mono tabular-nums">
-                      <span className={`font-bold ${getOverallTextColor(player.overall)}`}>
-                        {player.overall}
-                      </span>
-                      <span className="text-slate-500"> / {player.potencial}</span>
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono text-slate-200 tabular-nums">
-                      {formatCurrencyBRL(player.salarioMensal, true)}
-                    </td>
-                    <td className="px-3 py-2 text-center font-mono text-slate-400 tabular-nums">
-                      {player.contratoAteAno}
-                    </td>
-                    <td className="px-3.5 py-2 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(player)}
-                          aria-label={`Editar ${player.nome}`}
-                          className="p-1.5 rounded-md text-slate-300 hover:text-emerald-300 hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeletePlayer(player)}
-                          aria-label={`Excluir ${player.nome}`}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {pagePlayers.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
-                    Nenhum jogador encontrado com esses filtros.
+                    </div>
+                  </td>
+                  <td className={`px-1.5 py-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                    {player.posicao}
+                  </td>
+                  <td className="hidden sm:table-cell px-2 py-2 text-slate-300 truncate">
+                    {club ? club.nome : 'Agente Livre'}
+                  </td>
+                  <td className="hidden md:table-cell px-1.5 py-2 text-center font-mono text-slate-300 tabular-nums">
+                    {player.numeroCamisa > 0 ? `#${player.numeroCamisa}` : '—'}
+                  </td>
+                  <td className="hidden md:table-cell px-1.5 py-2 text-center font-mono text-slate-300 tabular-nums">
+                    {player.idade}
+                  </td>
+                  <td className="px-1.5 py-2 text-center font-mono tabular-nums whitespace-nowrap">
+                    <span className={`font-bold ${getOverallTextColor(player.overall)}`}>
+                      {player.overall}
+                    </span>
+                    <span className="text-slate-500">/{player.potencial}</span>
+                  </td>
+                  <td className="hidden lg:table-cell px-2 py-2 text-right font-mono text-slate-200 tabular-nums whitespace-nowrap">
+                    {formatCurrencyBRL(player.salarioMensal, true)}
+                  </td>
+                  <td className="hidden lg:table-cell px-2 py-2 text-center font-mono text-slate-400 tabular-nums">
+                    {player.contratoAteAno}
+                  </td>
+                  <td className="pl-1 pr-2.5 sm:pr-3.5 py-2 text-right">
+                    <div className="inline-flex items-center gap-0.5 sm:gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(player)}
+                        aria-label={`Editar ${player.nome}`}
+                        className="p-1.5 rounded-md text-slate-300 hover:text-emerald-300 hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePlayer(player)}
+                        aria-label={`Excluir ${player.nome}`}
+                        className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              );
+            })}
+            {pagePlayers.length === 0 && (
+              <tr>
+                <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
+                  Nenhum jogador encontrado com esses filtros.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
 
         {/* Pagination */}
         <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 tabular-nums">

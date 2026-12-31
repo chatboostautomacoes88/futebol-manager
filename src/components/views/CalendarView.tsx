@@ -332,138 +332,140 @@ export function CalendarView({ career, userClub }: CalendarViewProps) {
       {/* Fixture List */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
         {mode === 'club' ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-slate-800/80 text-xs text-slate-400">
-                  <th className="py-3 pl-3.5 sm:pl-5 pr-2 font-medium">Data</th>
-                  <th className="py-3 px-2 font-medium hidden sm:table-cell">Competição / Fase</th>
-                  <th className="py-3 px-2 font-medium hidden sm:table-cell">Mando</th>
-                  <th className="py-3 px-2 font-medium">Adversário</th>
-                  <th className="py-3 px-2 font-medium hidden md:table-cell">Estádio</th>
-                  <th className="py-3 pl-2 pr-3.5 sm:pr-5 font-medium text-right">Placar</th>
-                  <th className="py-3 pr-3 md:hidden w-7">
-                    <span className="sr-only">Detalhes</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {clubFixtures.map((fixture) => {
-                  const isHome = fixture.homeClubId === userClub.id;
-                  const opponent = clubMap.get(isHome ? fixture.awayClubId : fixture.homeClubId);
-                  const comp = compMap.get(fixture.competitionId);
-                  if (!opponent) return null;
-                  const isNext = fixture.id === nextScheduledId;
-                  const isExp = expandedFixtureId === fixture.id;
+          <table className="w-full table-fixed text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr className="border-b border-slate-800/80 text-xs text-slate-400">
+                <th className="w-[78px] sm:w-[106px] py-3 pl-3 sm:pl-4 pr-1.5 font-medium">Data</th>
+                <th className="hidden sm:table-cell w-[160px] lg:w-[210px] py-3 px-1.5 font-medium">Competição / Fase</th>
+                <th className="hidden md:table-cell w-14 py-3 px-1.5 font-medium">Mando</th>
+                <th className="py-3 px-1.5 font-medium">Adversário</th>
+                <th className="hidden lg:table-cell w-[160px] xl:w-[200px] py-3 px-1.5 font-medium">Estádio</th>
+                <th className="w-[70px] sm:w-[88px] py-3 pl-1.5 pr-3 sm:pr-4 font-medium text-right">Placar</th>
+                <th className="lg:hidden w-7 py-3 pr-2.5">
+                  <span className="sr-only">Detalhes</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {clubFixtures.map((fixture) => {
+                const isHome = fixture.homeClubId === userClub.id;
+                const opponent = clubMap.get(isHome ? fixture.awayClubId : fixture.homeClubId);
+                const comp = compMap.get(fixture.competitionId);
+                if (!opponent) return null;
+                const isNext = fixture.id === nextScheduledId;
+                const isExp = expandedFixtureId === fixture.id;
 
-                  const hasPenalties =
-                    fixture.penaltisHome !== null &&
-                    fixture.penaltisHome !== undefined &&
-                    fixture.penaltisAway !== null &&
-                    fixture.penaltisAway !== undefined;
+                const hasPenalties =
+                  fixture.penaltisHome !== null &&
+                  fixture.penaltisHome !== undefined &&
+                  fixture.penaltisAway !== null &&
+                  fixture.penaltisAway !== undefined;
 
-                  return (
-                    <Fragment key={fixture.id}>
-                      <tr
-                        onClick={() => {
-                          if (window.innerWidth < 768) {
-                            setExpandedFixtureId(isExp ? null : fixture.id);
-                          }
-                        }}
-                        className={`${isNext ? 'bg-emerald-500/8' : 'hover:bg-slate-800/30 transition-colors'} md:cursor-default cursor-pointer`}
-                      >
-                        <td className="py-3 pl-3.5 sm:pl-5 pr-2 font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap">
-                          <div>
-                            {formatDateShortBR(fixture.data)}{' '}
-                            <span className="text-slate-500 hidden sm:inline">{fixture.horario}</span>
-                          </div>
-                          <div className="sm:hidden text-[10px] mt-0.5">
-                            <span className={isHome ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
-                              {isHome ? 'CASA' : 'FORA'}
-                            </span>
-                            <span className="text-slate-500"> · {fixture.horario}</span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-2 whitespace-nowrap hidden sm:table-cell">
-                          <div className="flex items-center gap-2">
-                            <CompetitionBadge competition={comp} size="xs" />
-                            <span className="text-xs text-slate-400">
-                              {formatFixtureStageLabel(fixture, comp)}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-2 text-xs font-mono whitespace-nowrap hidden sm:table-cell">
-                          <span className={isHome ? 'text-emerald-400' : 'text-slate-400'}>
+                return (
+                  <Fragment key={fixture.id}>
+                    <tr
+                      onClick={() => {
+                        if (window.innerWidth < 1024) {
+                          setExpandedFixtureId(isExp ? null : fixture.id);
+                        }
+                      }}
+                      className={`${isNext ? 'bg-emerald-500/8' : 'hover:bg-slate-800/30 transition-colors'} lg:cursor-default cursor-pointer`}
+                    >
+                      <td className="py-3 pl-3 sm:pl-4 pr-1.5 font-mono text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                        <div>
+                          {formatDateShortBR(fixture.data)}{' '}
+                          <span className="text-slate-500 hidden sm:inline">{fixture.horario}</span>
+                        </div>
+                        <div className="md:hidden text-[10px] mt-0.5">
+                          <span className={isHome ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
                             {isHome ? 'CASA' : 'FORA'}
                           </span>
-                        </td>
-                        <td className="py-3 px-2 max-w-[155px] sm:max-w-none">
-                          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+                          <span className="sm:hidden text-slate-500"> · {fixture.horario}</span>
+                        </div>
+                      </td>
+                      <td className="hidden sm:table-cell py-3 px-1.5 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="shrink-0">
+                            <CompetitionBadge competition={comp} size="xs" />
+                          </span>
+                          <span className="text-xs text-slate-400 truncate">
+                            {formatFixtureStageLabel(fixture, comp)}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="hidden md:table-cell py-3 px-1.5 text-xs font-mono whitespace-nowrap">
+                        <span className={isHome ? 'text-emerald-400' : 'text-slate-400'}>
+                          {isHome ? 'CASA' : 'FORA'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-1.5 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="shrink-0">
                             <ClubBadge club={opponent} size="xs" />
-                            <div className="min-w-0">
-                              <div className="font-medium text-slate-100 truncate sm:whitespace-nowrap">
-                                {opponent.nome}
-                                <span className="text-xs text-slate-500 hidden sm:inline ml-1.5">
-                                  ({opponent.estado})
-                                </span>
-                              </div>
-                              <div className="sm:hidden text-[10px] text-slate-400 truncate mt-0.5">
-                                {formatFixtureStageLabel(fixture, comp)}
-                              </div>
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-slate-100 truncate">
+                              {opponent.nome}
+                              <span className="text-xs text-slate-500 hidden sm:inline ml-1">
+                                ({opponent.estado})
+                              </span>
+                            </div>
+                            <div className="sm:hidden text-[10px] text-slate-400 truncate mt-0.5">
+                              {formatFixtureStageLabel(fixture, comp)}
                             </div>
                           </div>
-                        </td>
-                        <td className="py-3 px-2 text-xs text-slate-400 hidden md:table-cell">
-                          {fixture.estadio}
-                        </td>
-                        <td className="py-3 pl-2 pr-3.5 sm:pr-5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                          {fixture.status === 'FINALIZADO' ? (
-                            <span className="font-bold text-slate-100">
-                              {fixture.homeGols} - {fixture.awayGols}
-                              {hasPenalties && (
-                                <span className="text-amber-400 ml-1 block sm:inline text-[10px] sm:text-xs">
-                                  ({fixture.penaltisHome}x{fixture.penaltisAway} pên.)
-                                </span>
-                              )}
+                        </div>
+                      </td>
+                      <td className="hidden lg:table-cell py-3 px-1.5 text-xs text-slate-400 truncate">
+                        {fixture.estadio}
+                      </td>
+                      <td className="py-3 pl-1.5 pr-3 sm:pr-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                        {fixture.status === 'FINALIZADO' ? (
+                          <span className="font-bold text-slate-100">
+                            {fixture.homeGols} - {fixture.awayGols}
+                            {hasPenalties && (
+                              <span className="text-amber-400 ml-1 block sm:inline text-[10px] sm:text-xs">
+                                ({fixture.penaltisHome}x{fixture.penaltisAway} pên.)
+                              </span>
+                            )}
+                          </span>
+                        ) : isNext ? (
+                          <span className="text-emerald-400 font-medium">Próximo</span>
+                        ) : (
+                          <span className="text-slate-500">Agend.</span>
+                        )}
+                      </td>
+                      <td className="lg:hidden py-3 pr-2.5 text-right text-slate-500">
+                        {isExp ? (
+                          <ChevronUp className="w-4 h-4 inline" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 inline" />
+                        )}
+                      </td>
+                    </tr>
+                    {isExp && (
+                      <tr className="lg:hidden bg-[#0E1420]">
+                        <td colSpan={7} className="px-3.5 py-2.5 text-[11px] text-slate-300 space-y-1.5">
+                          <div className="flex items-center gap-2">
+                            <CompetitionBadge competition={comp} size="xs" />
+                            <span className="text-slate-200 font-medium">
+                              {comp?.nome ?? ''} · {formatFixtureStageLabel(fixture, comp)}
                             </span>
-                          ) : isNext ? (
-                            <span className="text-emerald-400 font-medium">Próximo</span>
-                          ) : (
-                            <span className="text-slate-500">Agend.</span>
-                          )}
-                        </td>
-                        <td className="py-3 pr-3 md:hidden text-right text-slate-500">
-                          {isExp ? (
-                            <ChevronUp className="w-4 h-4 inline" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 inline" />
-                          )}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                            <span>{fixture.estadio}</span>
+                            <span className="font-mono">
+                              {formatDateBR(fixture.data)} · {fixture.horario}
+                            </span>
+                          </div>
                         </td>
                       </tr>
-                      {isExp && (
-                        <tr className="md:hidden bg-[#0E1420]">
-                          <td colSpan={4} className="px-3.5 py-2.5 text-[11px] text-slate-300 space-y-1.5">
-                            <div className="flex items-center gap-2">
-                              <CompetitionBadge competition={comp} size="xs" />
-                              <span className="text-slate-200 font-medium">
-                                {comp?.nome ?? ''} · {formatFixtureStageLabel(fixture, comp)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
-                              <span>{fixture.estadio}</span>
-                              <span className="font-mono">
-                                {formatDateBR(fixture.data)} · {fixture.horario}
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
         ) : (
           <div className="divide-y divide-slate-800/60">
             <div className="px-5 py-3 bg-[#151D2B] flex items-center justify-between text-xs text-slate-400">

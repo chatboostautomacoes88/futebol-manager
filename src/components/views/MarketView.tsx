@@ -1280,309 +1280,322 @@ export function MarketView({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-800/80 text-slate-400">
-                <th className="py-3 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-medium">
-                  <GlossaryTerm term="Pos" />
-                </th>
-                <th className="py-3 px-1.5 sm:px-2 font-medium">Jogador</th>
-                <th className="py-3 px-2 font-medium hidden md:table-cell">Clube</th>
-                <th className="py-3 px-2 font-medium text-right hidden lg:table-cell">Idade</th>
-                <th className="py-3 px-1.5 sm:px-2 font-medium text-right">
-                  <GlossaryTerm term="OVR" />
-                </th>
-                <th className="py-3 px-2 font-medium text-right hidden lg:table-cell">
-                  <GlossaryTerm term="POT" />
-                </th>
-                <th className="py-3 px-2 font-medium text-right hidden xl:table-cell">Salário/mês</th>
-                <th className="py-3 px-1.5 sm:px-2 font-medium text-right">Valor</th>
-                <th className="py-3 pl-2 pr-5 font-medium text-right hidden md:table-cell">Ação</th>
-                <th className="py-3 pl-1 pr-3 font-medium text-right md:hidden w-8">
-                  <span className="sr-only">Expandir</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {pageItems.length === 0 ? (
-                <tr>
-                  <td colSpan={10}>
-                    <EmptyStateCard
-                      compact
-                      icon={Search}
-                      title="Nenhum jogador encontrado com esses filtros"
-                      description="Reduza o Overall mínimo, aumente a idade máxima ou desmarque 'Viável no caixa' para ampliar os resultados."
-                      actions={[
-                        {
-                          label: 'Limpar Filtros',
-                          onClick: () => {
-                            setSearch('');
-                            setPosFilter('ALL');
-                            setDivFilter('ALL');
-                            setMinOvr(55);
-                            setMaxAge(40);
-                            setAffordableOnly(false);
-                            setPage(1);
-                          },
-                          variant: 'primary',
+        <table className="w-full table-fixed text-left border-collapse text-xs">
+          <thead>
+            <tr className="border-b border-slate-800/80 text-slate-400">
+              <th className="w-10 sm:w-12 py-3 pl-2.5 sm:pl-4 pr-1 font-medium">
+                <GlossaryTerm term="Pos" />
+              </th>
+              <th className="py-3 px-1.5 sm:px-2 font-medium">Jogador</th>
+              {tab !== 'own' && (
+                <th className="hidden md:table-cell w-36 lg:w-44 py-3 px-1.5 font-medium">Clube</th>
+              )}
+              <th className="hidden lg:table-cell w-11 py-3 px-1.5 font-medium text-right">Id</th>
+              <th className="w-10 sm:w-12 py-3 px-1 sm:px-1.5 font-medium text-right">
+                <GlossaryTerm term="OVR" />
+              </th>
+              <th className="hidden lg:table-cell w-11 py-3 px-1.5 font-medium text-right">
+                <GlossaryTerm term="POT" />
+              </th>
+              <th className="hidden xl:table-cell w-24 py-3 px-1.5 font-medium text-right">Salário/mês</th>
+              <th className="w-[74px] sm:w-24 py-3 px-1 sm:px-1.5 font-medium text-right">Valor</th>
+              <th
+                className={`hidden md:table-cell py-3 pl-1.5 pr-4 font-medium text-right ${
+                  tab === 'own' ? 'w-[225px] lg:w-[275px] xl:w-[365px]' : 'w-32 lg:w-36'
+                }`}
+              >
+                Ação
+              </th>
+              <th className="md:hidden w-7 py-3 pl-0.5 pr-2.5 font-medium text-right">
+                <span className="sr-only">Expandir</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {pageItems.length === 0 ? (
+              <tr>
+                <td colSpan={tab === 'own' ? 9 : 10}>
+                  <EmptyStateCard
+                    compact
+                    icon={Search}
+                    title="Nenhum jogador encontrado com esses filtros"
+                    description="Reduza o Overall mínimo, aumente a idade máxima ou desmarque 'Viável no caixa' para ampliar os resultados."
+                    actions={[
+                      {
+                        label: 'Limpar Filtros',
+                        onClick: () => {
+                          setSearch('');
+                          setPosFilter('ALL');
+                          setDivFilter('ALL');
+                          setMinOvr(55);
+                          setMaxAge(40);
+                          setAffordableOnly(false);
+                          setPage(1);
                         },
-                      ]}
-                    />
-                  </td>
-                </tr>
-              ) : (
-                pageItems.map((player) => {
-                  const isFree = isFreeAgentPlayer(player);
-                  const club = isFree ? undefined : clubMap.get(player.clubId);
-                  const valEur = getPlayerMarketValueEUR(player);
-                  const isExpanded = expandedPlayerId === player.id;
-                  return (
-                    <Fragment key={player.id}>
-                      <tr
-                        onClick={() => {
-                          if (window.innerWidth < 768) {
-                            setExpandedPlayerId(isExpanded ? null : player.id);
-                          }
-                        }}
-                        className="hover:bg-slate-800/30 transition-colors md:cursor-default cursor-pointer"
-                      >
-                        <td className={`py-2.5 pl-3 sm:pl-5 pr-1.5 sm:pr-2 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
-                          {player.posicao}
-                        </td>
-                        <td className="py-2.5 px-1.5 sm:px-2 max-w-[160px] sm:max-w-none">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openPlayerInspector(player);
-                            }}
-                            className="flex items-center gap-2 sm:gap-2.5 text-left group cursor-pointer min-w-0 max-w-full"
-                          >
-                            <PlayerAvatar player={player} club={club} size="sm" />
-                            <div className="min-w-0">
-                              <div className="font-medium text-slate-100 group-hover:text-emerald-300 transition-colors truncate">
-                                {player.nome}
-                                {player.ehBaseOuCoringa && (
-                                  <span className="ml-1 text-[10px] text-emerald-400 hidden sm:inline">· Base</span>
-                                )}
-                                {player.listadoTransferencia && (
-                                  <span className="ml-1 text-[10px] text-amber-400">· List. Venda</span>
-                                )}
-                                {player.listadoEmprestimo && (
-                                  <span className="ml-1 text-[10px] text-sky-400">· List. Emp.</span>
-                                )}
-                                {player.pediuTransferencia && (
-                                  <span className="ml-1 text-[10px] text-rose-400 font-semibold">
-                                    · Saída
+                        variant: 'primary',
+                      },
+                    ]}
+                  />
+                </td>
+              </tr>
+            ) : (
+              pageItems.map((player) => {
+                const isFree = isFreeAgentPlayer(player);
+                const club = isFree ? undefined : clubMap.get(player.clubId);
+                const valEur = getPlayerMarketValueEUR(player);
+                const isExpanded = expandedPlayerId === player.id;
+                return (
+                  <Fragment key={player.id}>
+                    <tr
+                      onClick={() => {
+                        if (window.innerWidth < 768) {
+                          setExpandedPlayerId(isExpanded ? null : player.id);
+                        }
+                      }}
+                      className="hover:bg-slate-800/30 transition-colors md:cursor-default cursor-pointer"
+                    >
+                      <td className={`py-2.5 pl-2.5 sm:pl-4 pr-1 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
+                        {player.posicao}
+                      </td>
+                      <td className="py-2.5 px-1.5 sm:px-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openPlayerInspector(player);
+                          }}
+                          className="flex items-center gap-2 text-left group cursor-pointer min-w-0 w-full"
+                        >
+                          <span className="shrink-0">
+                            <PlayerAvatar player={player} club={club} size="xs" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-slate-100 group-hover:text-emerald-300 transition-colors truncate">
+                              {player.nome}
+                              {player.ehBaseOuCoringa && (
+                                <span className="ml-1 text-[10px] text-emerald-400 hidden sm:inline">· Base</span>
+                              )}
+                              {player.listadoTransferencia && (
+                                <span className="ml-1 text-[10px] text-amber-400">· List. Venda</span>
+                              )}
+                              {player.listadoEmprestimo && (
+                                <span className="ml-1 text-[10px] text-sky-400">· List. Emp.</span>
+                              )}
+                              {player.pediuTransferencia && (
+                                <span className="ml-1 text-[10px] text-rose-400 font-semibold">
+                                  · Saída
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              <span className="md:hidden text-slate-400">
+                                {isFree ? 'Livre' : club?.sigla ?? '—'} · {player.idade}a
+                              </span>
+                              <span className="hidden md:inline">
+                                {player.posicaoDetalhada ?? getPositionFullName(player.posicao)}
+                                {!isFree && (
+                                  <span
+                                    className={
+                                      tab === 'own' && player.contratoAteAno <= career.temporada.ano
+                                        ? ' text-rose-400 font-semibold'
+                                        : tab === 'own' && player.contratoAteAno <= career.temporada.ano + 1
+                                          ? ' text-amber-400 font-medium'
+                                          : ''
+                                    }
+                                  >
+                                    {tab === 'own' && player.contratoAteAno <= career.temporada.ano && !player.emprestimo
+                                      ? ` · Expira ${player.contratoAteAno} (sai livre)`
+                                      : ` · Contrato ${player.contratoAteAno}`}
                                   </span>
                                 )}
-                              </div>
-                              <div className="text-[10px] text-slate-500 truncate">
-                                <span className="md:hidden text-slate-400">
-                                  {isFree ? 'Livre' : club?.sigla ?? '—'} · {player.idade}a
-                                </span>
-                                <span className="hidden md:inline">
-                                  {player.posicaoDetalhada ?? getPositionFullName(player.posicao)}
-                                  {!isFree && (
-                                    <span
-                                      className={
-                                        tab === 'own' && player.contratoAteAno <= career.temporada.ano
-                                          ? ' text-rose-400 font-semibold'
-                                          : tab === 'own' && player.contratoAteAno <= career.temporada.ano + 1
-                                            ? ' text-amber-400 font-medium'
-                                            : ''
-                                      }
-                                    >
-                                      {tab === 'own' && player.contratoAteAno <= career.temporada.ano && !player.emprestimo
-                                        ? ` · Expira ${player.contratoAteAno} (sai livre)`
-                                        : ` · Contrato ${player.contratoAteAno}`}
-                                    </span>
-                                  )}
-                                  {!isFree && (
-                                    <span className="text-slate-500">
-                                      {` · Multa ${formatCurrencyBRL(
-                                        getPlayerReleaseClauseBRL(player, club?.reputacao ?? 75),
-                                        true
-                                      )}`}
-                                    </span>
-                                  )}
-                                  {tab === 'own' && player.emprestimo && (
-                                    <span className="text-sky-400 font-medium"> · Emprestado</span>
-                                  )}
-                                  {tab === 'own' && (
-                                    <span
-                                      className={
-                                        player.atributos.moral <= 55 ? ' text-rose-400' : ' text-slate-500'
-                                      }
-                                    >
-                                      {` · Moral ${player.atributos.moral}%`}
-                                    </span>
-                                  )}
-                                </span>
-                              </div>
+                                {!isFree && (
+                                  <span className="text-slate-500">
+                                    {` · Multa ${formatCurrencyBRL(
+                                      getPlayerReleaseClauseBRL(player, club?.reputacao ?? 75),
+                                      true
+                                    )}`}
+                                  </span>
+                                )}
+                                {tab === 'own' && player.emprestimo && (
+                                  <span className="text-sky-400 font-medium"> · Emprestado</span>
+                                )}
+                                {tab === 'own' && (
+                                  <span
+                                    className={
+                                      player.atributos.moral <= 55 ? ' text-rose-400' : ' text-slate-500'
+                                    }
+                                  >
+                                    {` · Moral ${player.atributos.moral}%`}
+                                  </span>
+                                )}
+                              </span>
                             </div>
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-2 hidden md:table-cell">
+                          </div>
+                        </button>
+                      </td>
+                      {tab !== 'own' && (
+                        <td className="hidden md:table-cell py-2.5 px-1.5 min-w-0">
                           {isFree ? (
-                            <span className="text-emerald-400 font-medium whitespace-nowrap">
-                              Livre no Mercado
+                            <span className="text-emerald-400 font-medium truncate block">
+                              Livre
                             </span>
                           ) : (
                             club && (
-                              <div className="flex items-center gap-2 whitespace-nowrap">
-                                <ClubBadge club={club} size="xs" />
-                                <span className="text-slate-300">{club.nome}</span>
-                                <span className="text-slate-600 text-[10px]">Série {club.divisao}</span>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="shrink-0">
+                                  <ClubBadge club={club} size="xs" />
+                                </span>
+                                <span className="text-slate-300 truncate">{club.nome}</span>
+                                <span className="text-slate-600 text-[10px] shrink-0 hidden lg:inline">Série {club.divisao}</span>
                               </div>
                             )
                           )}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden lg:table-cell">
-                          {player.idade}
-                        </td>
-                        <td className={`py-2.5 px-1.5 sm:px-2 text-right font-mono font-bold text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
-                          {player.overall}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums hidden lg:table-cell">
-                          {player.potencial}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap hidden xl:table-cell">
-                          {formatCurrencyBRL(player.salarioMensal, true)}
-                        </td>
-                        <td className="py-2.5 px-1.5 sm:px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                          {isFree ? (
-                            <span className="text-emerald-400 font-semibold text-[11px] sm:text-xs">Livre</span>
-                          ) : (
-                            <div>
-                              <div className="text-slate-200 font-medium text-[11px] sm:text-xs">
-                                {formatCurrencyEUR(valEur, true)}
-                              </div>
-                              <div className="text-[10px] text-slate-500">
-                                {formatCurrencyBRL(player.valorMercado, true)}
-                              </div>
+                      )}
+                      <td className="hidden lg:table-cell py-2.5 px-1.5 text-right font-mono text-slate-400 tabular-nums">
+                        {player.idade}
+                      </td>
+                      <td className={`py-2.5 px-1 sm:px-1.5 text-right font-mono font-bold text-xs sm:text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
+                        {player.overall}
+                      </td>
+                      <td className="hidden lg:table-cell py-2.5 px-1.5 text-right font-mono text-slate-400 tabular-nums">
+                        {player.potencial}
+                      </td>
+                      <td className="hidden xl:table-cell py-2.5 px-1.5 text-right font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                        {formatCurrencyBRL(player.salarioMensal, true)}
+                      </td>
+                      <td className="py-2.5 px-1 sm:px-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {isFree ? (
+                          <span className="text-emerald-400 font-semibold text-[11px] sm:text-xs">Livre</span>
+                        ) : (
+                          <div>
+                            <div className="text-slate-200 font-medium text-[11px] sm:text-xs">
+                              {formatCurrencyEUR(valEur, true)}
                             </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pl-2 pr-5 text-right whitespace-nowrap hidden md:table-cell">
-                          {tab === 'scout' ? (
-                            <button
-                              type="button"
-                              disabled={isBanActive || !windowStatus.isMarketOpen}
-                              onClick={() => setNegotiatingPlayer(player)}
-                              title={
-                                isBanActive
-                                  ? 'Transfer Ban ativo: regularize as pendências em Finanças'
-                                  : !windowStatus.isMarketOpen
-                                    ? `Janela fechada (${windowStatus.nextWindowLabel}). Use a aba Livres ou aguarde a reabertura.`
-                                    : undefined
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer whitespace-nowrap"
-                            >
-                              <Handshake className="w-3.5 h-3.5" />
-                              {isBanActive
-                                ? 'Transfer Ban'
+                            <div className="text-[10px] text-slate-500">
+                              {formatCurrencyBRL(player.valorMercado, true)}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="hidden md:table-cell py-2.5 pl-1.5 pr-4 text-right">
+                        {tab === 'scout' ? (
+                          <button
+                            type="button"
+                            disabled={isBanActive || !windowStatus.isMarketOpen}
+                            onClick={() => setNegotiatingPlayer(player)}
+                            title={
+                              isBanActive
+                                ? 'Transfer Ban ativo: regularize as pendências em Finanças'
                                 : !windowStatus.isMarketOpen
-                                  ? 'Janela Fechada'
-                                  : 'Negociar'}
-                            </button>
-                          ) : tab === 'free' ? (
+                                  ? `Janela fechada (${windowStatus.nextWindowLabel}). Use a aba Livres ou aguarde a reabertura.`
+                                  : undefined
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-300 border border-emerald-500/35 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Handshake className="w-3.5 h-3.5 shrink-0" />
+                            {isBanActive
+                              ? 'Banido'
+                              : !windowStatus.isMarketOpen
+                                ? 'Fechada'
+                                : 'Negociar'}
+                          </button>
+                        ) : tab === 'free' ? (
+                          <button
+                            type="button"
+                            disabled={isBanActive}
+                            onClick={() => setNegotiatingPlayer(player)}
+                            title={
+                              isBanActive
+                                ? 'Transfer Ban ativo: contratação de agentes livres bloqueada'
+                                : undefined
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                            {isBanActive ? 'Banido' : 'Contratar'}
+                          </button>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-end gap-1">
                             <button
                               type="button"
-                              disabled={isBanActive}
-                              onClick={() => setNegotiatingPlayer(player)}
-                              title={
-                                isBanActive
-                                  ? 'Transfer Ban ativo: contratação de agentes livres bloqueada'
-                                  : undefined
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                              onClick={() => setRenewingPlayer(player)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 whitespace-nowrap transition-colors cursor-pointer"
                             >
-                              <UserCheck className="w-3.5 h-3.5" />
-                              {isBanActive ? 'Transfer Ban' : 'Negociar Contrato'}
+                              <FileSignature className="w-3 h-3 shrink-0" />
+                              Renovar
                             </button>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setRenewingPlayer(player)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 whitespace-nowrap transition-colors cursor-pointer"
-                              >
-                                <FileSignature className="w-3 h-3" />
-                                Renovar
-                              </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(player.emprestimo)}
+                              onClick={() => onToggleTransferList(player.id)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap disabled:opacity-35 transition-colors cursor-pointer ${
+                                player.listadoTransferencia
+                                  ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              }`}
+                            >
+                              <Tag className="w-3 h-3 shrink-0" />
+                              {player.listadoTransferencia ? 'Ret. Venda' : 'Listar'}
+                            </button>
+                            {onToggleLoanList && (
                               <button
                                 type="button"
                                 disabled={Boolean(player.emprestimo)}
-                                onClick={() => onToggleTransferList(player.id)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap disabled:opacity-35 transition-colors cursor-pointer ${
-                                  player.listadoTransferencia
-                                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                                onClick={() => onToggleLoanList(player.id)}
+                                title="Disponibilizar atleta na lista de empréstimos para receber propostas"
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap disabled:opacity-35 transition-colors cursor-pointer ${
+                                  player.listadoEmprestimo
+                                    ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
                                     : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
                                 }`}
                               >
-                                <Tag className="w-3 h-3" />
-                                {player.listadoTransferencia ? 'Ret. Venda' : 'Listar'}
+                                <Repeat2 className="w-3 h-3 shrink-0" />
+                                {player.listadoEmprestimo ? 'Ret. Emp.' : 'List. Emp.'}
                               </button>
-                              {onToggleLoanList && (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(player.emprestimo)}
-                                  onClick={() => onToggleLoanList(player.id)}
-                                  title="Disponibilizar atleta na lista de empréstimos para receber propostas"
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap disabled:opacity-35 transition-colors cursor-pointer ${
-                                    player.listadoEmprestimo
-                                      ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
-                                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-                                  }`}
-                                >
-                                  <Repeat2 className="w-3 h-3" />
-                                  {player.listadoEmprestimo ? 'Ret. Emp.' : 'List. Emp.'}
-                                </button>
-                              )}
-                              {onLoanOutPlayer && (
-                                <button
-                                  type="button"
-                                  disabled={
-                                    !windowStatus.isMarketOpen ||
-                                    userSquadCount <= MIN_USER_SQUAD_SIZE ||
-                                    Boolean(player.emprestimo)
-                                  }
-                                  title={
-                                    player.emprestimo
-                                      ? 'Jogador já possui contrato de empréstimo ativo.'
-                                      : !windowStatus.isMarketOpen
-                                        ? `Janela fechada (${windowStatus.nextWindowLabel}). Use List. Emp. para receber propostas na reabertura.`
-                                        : userSquadCount <= MIN_USER_SQUAD_SIZE
-                                          ? `Elenco mínimo de ${MIN_USER_SQUAD_SIZE} jogadores atingido.`
-                                          : 'Emprestar atleta imediatamente para um clube interessado'
-                                  }
-                                  onClick={() => setLoaningOutPlayer(player)}
-                                  className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                                >
-                                  Emprestar
-                                </button>
-                              )}
+                            )}
+                            {onLoanOutPlayer && (
                               <button
                                 type="button"
-                                disabled={userSquadCount <= MIN_USER_SQUAD_SIZE || Boolean(player.emprestimo)}
-                                onClick={() => setConfirmSellPlayer(player)}
-                                className="px-2.5 py-1.5 rounded-md text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 whitespace-nowrap disabled:opacity-35 transition-colors cursor-pointer"
+                                disabled={
+                                  !windowStatus.isMarketOpen ||
+                                  userSquadCount <= MIN_USER_SQUAD_SIZE ||
+                                  Boolean(player.emprestimo)
+                                }
+                                title={
+                                  player.emprestimo
+                                    ? 'Jogador já possui contrato de empréstimo ativo.'
+                                    : !windowStatus.isMarketOpen
+                                      ? `Janela fechada (${windowStatus.nextWindowLabel}). Use List. Emp. para receber propostas na reabertura.`
+                                      : userSquadCount <= MIN_USER_SQUAD_SIZE
+                                        ? `Elenco mínimo de ${MIN_USER_SQUAD_SIZE} jogadores atingido.`
+                                        : 'Emprestar atleta imediatamente para um clube interessado'
+                                }
+                                onClick={() => setLoaningOutPlayer(player)}
+                                className="px-2 py-1 rounded-md text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
                               >
-                                Vender
+                                Emprestar
                               </button>
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2.5 pl-1 pr-3 text-right md:hidden text-slate-500">
-                          {isExpanded ? (
-                            <ChevronUp className="w-4 h-4 inline" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 inline" />
-                          )}
-                        </td>
-                      </tr>
+                            )}
+                            <button
+                              type="button"
+                              disabled={userSquadCount <= MIN_USER_SQUAD_SIZE || Boolean(player.emprestimo)}
+                              onClick={() => setConfirmSellPlayer(player)}
+                              className="px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 whitespace-nowrap disabled:opacity-35 transition-colors cursor-pointer"
+                            >
+                              Vender
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td className="md:hidden py-2.5 pl-0.5 pr-2.5 text-right text-slate-500">
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4 inline" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 inline" />
+                        )}
+                      </td>
+                    </tr>
                       {isExpanded && (
                         <tr className="md:hidden bg-[#0E1420]">
                           <td colSpan={5} className="px-3.5 py-3 space-y-3">
@@ -1722,7 +1735,6 @@ export function MarketView({
               )}
             </tbody>
           </table>
-        </div>
         <AcronymLegend
           items={[
             { term: 'Pos', meaning: 'Posição' },

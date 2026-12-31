@@ -566,93 +566,91 @@ export function TrainingBaseView({
           </div>
 
           {/* Tabela responsiva de evolução */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-800/80 text-[11px] uppercase tracking-wider text-slate-400 bg-[#0F1520]">
-                  <th className="py-2.5 px-4 font-semibold">Jogador</th>
-                  <th className="py-2.5 px-2 font-semibold text-center">
-                    <GlossaryTerm term="Id" />
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-center">
-                    <GlossaryTerm term="OVR" />
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-center hidden sm:table-cell">
-                    Projeção (<GlossaryTerm term="POT" />)
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-right hidden md:table-cell">
-                    Minutos / Nota
-                  </th>
-                  <th className="py-2.5 px-3 font-semibold text-center">Tendência</th>
-                  <th className="py-2.5 px-2 font-semibold text-center hidden lg:table-cell">
-                    <GlossaryTerm term="ATA" />
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-center hidden lg:table-cell">
-                    <GlossaryTerm term="DEF" />
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-center hidden lg:table-cell">
-                    <GlossaryTerm term="PAS" />
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-center hidden lg:table-cell">
-                    <GlossaryTerm term="FIS" />
-                  </th>
-                  <th className="py-2.5 px-2 font-semibold text-center lg:hidden">
-                    <span className="sr-only">Detalhes</span>
-                  </th>
+          <table className="w-full table-fixed text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-800/80 text-[11px] uppercase tracking-wider text-slate-400 bg-[#0F1520]">
+                <th className="py-2.5 pl-3 sm:pl-4 pr-1.5 font-semibold">Jogador</th>
+                <th className="hidden sm:table-cell w-10 py-2.5 px-1.5 font-semibold text-center">
+                  <GlossaryTerm term="Id" />
+                </th>
+                <th className="w-14 sm:w-16 py-2.5 px-1.5 font-semibold text-center">
+                  <GlossaryTerm term="OVR" />
+                </th>
+                <th className="hidden sm:table-cell w-28 md:w-32 py-2.5 px-1.5 font-semibold text-center">
+                  Projeção (<GlossaryTerm term="POT" />)
+                </th>
+                <th className="hidden md:table-cell w-28 py-2.5 px-1.5 font-semibold text-right">
+                  Minutos / Nota
+                </th>
+                <th className="w-[78px] sm:w-24 py-2.5 px-1.5 sm:px-2 font-semibold text-center">Tendência</th>
+                <th className="hidden lg:table-cell w-11 py-2.5 px-1 font-semibold text-center">
+                  <GlossaryTerm term="ATA" />
+                </th>
+                <th className="hidden lg:table-cell w-11 py-2.5 px-1 font-semibold text-center">
+                  <GlossaryTerm term="DEF" />
+                </th>
+                <th className="hidden lg:table-cell w-11 py-2.5 px-1 font-semibold text-center">
+                  <GlossaryTerm term="PAS" />
+                </th>
+                <th className="hidden lg:table-cell w-11 py-2.5 px-1 font-semibold text-center">
+                  <GlossaryTerm term="FIS" />
+                </th>
+                <th className="lg:hidden w-8 py-2.5 px-1 font-semibold text-center">
+                  <span className="sr-only">Detalhes</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 text-xs">
+              {filteredEvolutionPlayers.length === 0 ? (
+                <tr>
+                  <td colSpan={11}>
+                    <EmptyStateCard
+                      compact
+                      icon={Users}
+                      title="Nenhum atleta corresponde a este filtro"
+                      description="Limpe o filtro para visualizar a curva de evolução de todo o elenco."
+                      actions={[
+                        {
+                          label: 'Ver Todos os Atletas',
+                          onClick: () => setEvolutionFilter('ALL'),
+                          variant: 'primary',
+                        },
+                      ]}
+                    />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 text-xs">
-                {filteredEvolutionPlayers.length === 0 ? (
-                  <tr>
-                    <td colSpan={11}>
-                      <EmptyStateCard
-                        compact
-                        icon={Users}
-                        title="Nenhum atleta corresponde a este filtro"
-                        description="Limpe o filtro para visualizar a curva de evolução de todo o elenco."
-                        actions={[
-                          {
-                            label: 'Ver Todos os Atletas',
-                            onClick: () => setEvolutionFilter('ALL'),
-                            variant: 'primary',
-                          },
-                        ]}
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  filteredEvolutionPlayers.map((player) => {
-                    const delta = player.evolucaoTemporada ?? 0;
-                    const scout = getScoutedPotentialRange(player);
-                    const minutes = getPlayerMinutesPlayed(player);
-                    const trend = getPlayerDevelopmentTrend(player);
-                    const isLoaned = player.emprestimo?.clubeOrigemId === userClub.id;
-                    const destClub = isLoaned
-                      ? clubById.get(player.emprestimo!.clubeDestinoId)
-                      : null;
-                    const isExpanded = expandedPlayerId === player.id;
+              ) : (
+                filteredEvolutionPlayers.map((player) => {
+                  const delta = player.evolucaoTemporada ?? 0;
+                  const scout = getScoutedPotentialRange(player);
+                  const minutes = getPlayerMinutesPlayed(player);
+                  const trend = getPlayerDevelopmentTrend(player);
+                  const isLoaned = player.emprestimo?.clubeOrigemId === userClub.id;
+                  const destClub = isLoaned
+                    ? clubById.get(player.emprestimo!.clubeDestinoId)
+                    : null;
+                  const isExpanded = expandedPlayerId === player.id;
 
-                    return (
-                      <PlayerEvolutionRow
-                        key={player.id}
-                        player={player}
-                        userClub={userClub}
-                        delta={delta}
-                        scout={scout}
-                        minutes={minutes}
-                        trend={trend}
-                        destClubName={destClub?.sigla ?? null}
-                        isExpanded={isExpanded}
-                        onToggleExpand={() =>
-                          setExpandedPlayerId(isExpanded ? null : player.id)
-                        }
-                      />
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  return (
+                    <PlayerEvolutionRow
+                      key={player.id}
+                      player={player}
+                      userClub={userClub}
+                      delta={delta}
+                      scout={scout}
+                      minutes={minutes}
+                      trend={trend}
+                      destClubName={destClub?.sigla ?? null}
+                      isExpanded={isExpanded}
+                      onToggleExpand={() =>
+                        setExpandedPlayerId(isExpanded ? null : player.id)
+                      }
+                    />
+                  );
+                })
+              )}
+            </tbody>
+          </table>
 
           <AcronymLegend
             items={[
@@ -1089,32 +1087,39 @@ function PlayerEvolutionRow({
   return (
     <>
       <tr className="hover:bg-slate-800/25 transition-colors">
-        <td className="py-2.5 px-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <PlayerAvatar player={player} club={userClub} size="xs" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[11px] text-slate-400">{player.posicao}</span>
+        <td className="py-2.5 pl-3 sm:pl-4 pr-1.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="shrink-0">
+              <PlayerAvatar player={player} club={userClub} size="xs" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="font-mono text-[10px] sm:text-[11px] text-slate-400 shrink-0">{player.posicao}</span>
                 <span className="font-semibold text-slate-100 truncate">{player.nome}</span>
               </div>
-              <div className="text-[11px] text-slate-400 truncate">
+              <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">
+                <span className="sm:hidden">{player.idade}a</span>
                 {player.ehBaseOuCoringa && (
-                  <span className="text-emerald-400">Base</span>
+                  <span className="text-emerald-400">
+                    <span className="sm:hidden"> · </span>Base
+                  </span>
                 )}
-                {player.ehBaseOuCoringa && destClubName && <span> · </span>}
                 {destClubName && (
-                  <span className="text-amber-300">Emprestado ({destClubName})</span>
+                  <span className="text-amber-300">
+                    <span className={player.ehBaseOuCoringa ? '' : 'sm:hidden'}> · </span>
+                    Emp. ({destClubName})
+                  </span>
                 )}
               </div>
             </div>
           </div>
         </td>
-        <td className="py-2.5 px-2 text-center text-slate-300 tabular-nums">{player.idade}</td>
-        <td className="py-2.5 px-2 text-center tabular-nums">
+        <td className="hidden sm:table-cell py-2.5 px-1.5 text-center text-slate-300 tabular-nums">{player.idade}</td>
+        <td className="py-2.5 px-1.5 text-center tabular-nums whitespace-nowrap">
           <span className="font-bold text-white">{player.overall}</span>
           {delta !== 0 && (
             <span
-              className={`ml-1 text-[11px] font-bold ${
+              className={`ml-0.5 text-[10px] sm:text-[11px] font-bold ${
                 delta > 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
@@ -1122,14 +1127,14 @@ function PlayerEvolutionRow({
             </span>
           )}
         </td>
-        <td className="py-2.5 px-2 text-center hidden sm:table-cell tabular-nums">
+        <td className="hidden sm:table-cell py-2.5 px-1.5 text-center tabular-nums truncate">
           <span className="text-slate-200 font-medium">
             {scout.min}–{scout.max}
           </span>
-          <span className="text-slate-500 text-[11px] ml-1.5">{scout.tierLabel}</span>
+          <span className="text-slate-500 text-[11px] ml-1 hidden md:inline">{scout.tierLabel}</span>
         </td>
-        <td className="py-2.5 px-2 text-right hidden md:table-cell tabular-nums text-slate-300">
-          {minutes} min
+        <td className="hidden md:table-cell py-2.5 px-1.5 text-right tabular-nums text-slate-300 whitespace-nowrap">
+          {minutes}m
           <span className="text-slate-500 mx-1">·</span>
           <span className="text-slate-200">
             {player.estatisticas.notaMedia > 0
@@ -1137,37 +1142,37 @@ function PlayerEvolutionRow({
               : '—'}
           </span>
         </td>
-        <td className="py-2.5 px-3 text-center">
+        <td className="py-2.5 px-1 sm:px-2 text-center">
           {trend === 'SUBINDO' ? (
-            <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-              <ArrowUpRight className="w-3.5 h-3.5" />
-              Subindo
+            <span className="inline-flex items-center gap-0.5 text-emerald-400 font-semibold text-[11px] sm:text-xs">
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+              <span>Subindo</span>
             </span>
           ) : trend === 'DECLINIO' ? (
-            <span className="inline-flex items-center gap-1 text-rose-400 font-semibold">
-              <ArrowDownRight className="w-3.5 h-3.5" />
-              Declínio
+            <span className="inline-flex items-center gap-0.5 text-rose-400 font-semibold text-[11px] sm:text-xs">
+              <ArrowDownRight className="w-3.5 h-3.5 shrink-0" />
+              <span>Declínio</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 text-slate-400">
-              <Minus className="w-3.5 h-3.5" />
-              Estável
+            <span className="inline-flex items-center gap-0.5 text-slate-400 text-[11px] sm:text-xs">
+              <Minus className="w-3.5 h-3.5 shrink-0" />
+              <span>Estável</span>
             </span>
           )}
         </td>
-        <td className="py-2.5 px-2 text-center hidden lg:table-cell tabular-nums text-slate-300">
+        <td className="hidden lg:table-cell py-2.5 px-1 text-center tabular-nums text-slate-300">
           {player.posicao === 'GOL' ? `G ${player.atributos.goleiro}` : player.atributos.ataque}
         </td>
-        <td className="py-2.5 px-2 text-center hidden lg:table-cell tabular-nums text-slate-300">
+        <td className="hidden lg:table-cell py-2.5 px-1 text-center tabular-nums text-slate-300">
           {player.atributos.defesa}
         </td>
-        <td className="py-2.5 px-2 text-center hidden lg:table-cell tabular-nums text-slate-300">
+        <td className="hidden lg:table-cell py-2.5 px-1 text-center tabular-nums text-slate-300">
           {player.atributos.passe}
         </td>
-        <td className="py-2.5 px-2 text-center hidden lg:table-cell tabular-nums text-slate-300">
+        <td className="hidden lg:table-cell py-2.5 px-1 text-center tabular-nums text-slate-300">
           {player.atributos.fisico}
         </td>
-        <td className="py-2.5 px-2 text-center lg:hidden">
+        <td className="lg:hidden py-2.5 px-1 text-center">
           <button
             type="button"
             onClick={onToggleExpand}

@@ -674,58 +674,63 @@ export function OverviewView({
               </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="border-b border-slate-800/80 text-[11px] sm:text-xs text-slate-400">
-                    <th className="py-2.5 pl-4 sm:pl-5 pr-1.5 font-medium">#</th>
-                    <th className="py-2.5 px-2 font-medium">Jogador</th>
-                    <th className="py-2.5 px-2 font-medium">
-                      <GlossaryTerm term="Pos" />
-                    </th>
-                    <th className="py-2.5 px-2 font-medium text-right">
-                      <GlossaryTerm term="Id" />
-                    </th>
-                    <th className="py-2.5 px-2 font-medium text-right">
-                      <GlossaryTerm term="OVR" />
-                    </th>
-                    <th className="py-2.5 pl-2 pr-4 sm:pr-5 font-medium text-right">Valor</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {topPlayers.map((player) => (
-                    <tr key={player.id} className="hover:bg-slate-800/30 transition-colors">
-                      <td className="py-2.5 pl-4 sm:pl-5 pr-1.5 font-mono text-[11px] sm:text-xs text-slate-500 tabular-nums">
-                        {player.numeroCamisa}
-                      </td>
-                      <td className="py-2.5 px-2 font-medium text-slate-100 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2 sm:gap-2.5 text-left">
-                          <PlayerAvatar player={player} club={userClub} size="sm" />
-                          <span className="text-xs sm:text-sm">
-                            {player.nome}
+            <table className="w-full table-fixed text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-slate-800/80 text-[11px] sm:text-xs text-slate-400">
+                  <th className="hidden sm:table-cell w-10 py-2.5 pl-4 pr-1 font-medium">#</th>
+                  <th className="py-2.5 pl-3 sm:pl-1.5 pr-1.5 font-medium">Jogador</th>
+                  <th className="w-10 sm:w-12 py-2.5 px-1 sm:px-1.5 font-medium text-center">
+                    <GlossaryTerm term="Pos" />
+                  </th>
+                  <th className="hidden sm:table-cell w-10 py-2.5 px-1.5 font-medium text-right">
+                    <GlossaryTerm term="Id" />
+                  </th>
+                  <th className="w-10 sm:w-12 py-2.5 px-1 sm:px-1.5 font-medium text-right">
+                    <GlossaryTerm term="OVR" />
+                  </th>
+                  <th className="w-[74px] sm:w-[92px] py-2.5 pl-1 pr-3 sm:pr-5 font-medium text-right">Valor</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {topPlayers.map((player) => (
+                  <tr key={player.id} className="hover:bg-slate-800/30 transition-colors">
+                    <td className="hidden sm:table-cell py-2.5 pl-4 pr-1 font-mono text-xs text-slate-500 tabular-nums">
+                      {player.numeroCamisa}
+                    </td>
+                    <td className="py-2.5 pl-3 sm:pl-1.5 pr-1.5 font-medium text-slate-100">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="shrink-0">
+                          <PlayerAvatar player={player} club={userClub} size="xs" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="truncate text-xs sm:text-sm">{player.nome}</span>
                             {userClub.tatica.capitaoId === player.id && (
-                              <span className="ml-1.5 text-[11px] text-amber-400 font-mono">(C)</span>
+                              <span className="text-[10px] sm:text-[11px] text-amber-400 font-mono shrink-0">(C)</span>
                             )}
-                          </span>
+                          </div>
+                          <div className="sm:hidden text-[10px] text-slate-400 font-mono tabular-nums truncate">
+                            #{player.numeroCamisa} · {player.idade}a
+                          </div>
                         </div>
-                      </td>
-                      <td className={`py-2.5 px-2 font-mono text-[11px] sm:text-xs font-semibold ${getPositionTextColor(player.posicao)}`}>
-                        {player.posicao}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-[11px] sm:text-xs text-slate-400 tabular-nums">
-                        {player.idade}
-                      </td>
-                      <td className={`py-2.5 px-2 text-right font-mono text-xs sm:text-sm font-bold tabular-nums ${getOverallTextColor(player.overall)}`}>
-                        {player.overall}
-                      </td>
-                      <td className="py-2.5 pl-2 pr-4 sm:pr-5 text-right font-mono text-[11px] sm:text-xs text-slate-300 tabular-nums whitespace-nowrap">
-                        {formatCurrencyBRL(player.valorMercado, true)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </div>
+                    </td>
+                    <td className={`py-2.5 px-1 sm:px-1.5 text-center font-mono text-[11px] sm:text-xs font-semibold ${getPositionTextColor(player.posicao)}`}>
+                      {player.posicao}
+                    </td>
+                    <td className="hidden sm:table-cell py-2.5 px-1.5 text-right font-mono text-xs text-slate-400 tabular-nums">
+                      {player.idade}
+                    </td>
+                    <td className={`py-2.5 px-1 sm:px-1.5 text-right font-mono text-xs sm:text-sm font-bold tabular-nums ${getOverallTextColor(player.overall)}`}>
+                      {player.overall}
+                    </td>
+                    <td className="py-2.5 pl-1 pr-3 sm:pr-5 text-right font-mono text-[11px] sm:text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                      {formatCurrencyBRL(player.valorMercado, true)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
             <AcronymLegend
               items={[
                 { term: 'Pos', meaning: 'Posição' },
@@ -755,63 +760,63 @@ export function OverviewView({
               </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-800/80 text-slate-400">
-                    <th className="py-2.5 pl-4 pr-2 font-medium w-8">#</th>
-                    <th className="py-2.5 px-2 font-medium">Clube</th>
-                    <th className="py-2.5 px-2 font-medium text-right">
-                      <GlossaryTerm term="J" />
-                    </th>
-                    <th className="py-2.5 px-2 font-medium text-right">
-                      <GlossaryTerm term="SG" />
-                    </th>
-                    <th className="py-2.5 pl-2 pr-4 font-medium text-right">
-                      <GlossaryTerm term="PTS" />
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/50">
-                  {miniTable.map((row) => {
-                    const club = clubMap.get(row.clubId);
-                    if (!club) return null;
-                    const isUser = club.id === userClub.id;
-                    return (
-                      <tr
-                        key={row.clubId}
-                        className={isUser ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'}
-                      >
-                        <td className="py-2 pl-4 pr-2 font-mono text-slate-400 tabular-nums">
-                          {row.posicao}
-                        </td>
-                        <td className="py-2 px-2">
-                          <div className="flex items-center gap-2 min-w-0">
+            <table className="w-full table-fixed text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-800/80 text-slate-400">
+                  <th className="w-9 py-2.5 pl-3 sm:pl-4 pr-1 font-medium">#</th>
+                  <th className="py-2.5 px-1.5 font-medium">Clube</th>
+                  <th className="w-8 py-2.5 px-1 font-medium text-right">
+                    <GlossaryTerm term="J" />
+                  </th>
+                  <th className="w-10 py-2.5 px-1 font-medium text-right">
+                    <GlossaryTerm term="SG" />
+                  </th>
+                  <th className="w-11 py-2.5 pl-1 pr-3 sm:pr-4 font-medium text-right">
+                    <GlossaryTerm term="PTS" />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/50">
+                {miniTable.map((row) => {
+                  const club = clubMap.get(row.clubId);
+                  if (!club) return null;
+                  const isUser = club.id === userClub.id;
+                  return (
+                    <tr
+                      key={row.clubId}
+                      className={isUser ? 'bg-emerald-500/10' : 'hover:bg-slate-800/30'}
+                    >
+                      <td className="py-2 pl-3 sm:pl-4 pr-1 font-mono text-slate-400 tabular-nums">
+                        {row.posicao}
+                      </td>
+                      <td className="py-2 px-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="shrink-0">
                             <ClubBadge club={club} size="xs" />
-                            <span
-                              className={`truncate ${
-                                isUser ? 'font-semibold text-emerald-300' : 'text-slate-200'
-                              }`}
-                            >
-                              {club.nome}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-2 px-2 text-right font-mono text-slate-400 tabular-nums">
-                          {row.jogos}
-                        </td>
-                        <td className="py-2 px-2 text-right font-mono text-slate-400 tabular-nums">
-                          {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
-                        </td>
-                        <td className="py-2 pl-2 pr-4 text-right font-mono font-bold text-slate-100 tabular-nums">
-                          {row.pontos}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          </span>
+                          <span
+                            className={`truncate ${
+                              isUser ? 'font-semibold text-emerald-300' : 'text-slate-200'
+                            }`}
+                          >
+                            {club.nome}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-1 text-right font-mono text-slate-400 tabular-nums">
+                        {row.jogos}
+                      </td>
+                      <td className="py-2 px-1 text-right font-mono text-slate-400 tabular-nums">
+                        {row.saldoGols > 0 ? `+${row.saldoGols}` : row.saldoGols}
+                      </td>
+                      <td className="py-2 pl-1 pr-3 sm:pr-4 text-right font-mono font-bold text-slate-100 tabular-nums">
+                        {row.pontos}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
             <AcronymLegend
               items={[
                 { term: 'J', meaning: 'Jogos' },

@@ -354,15 +354,15 @@ export function LinksMaintenanceTab({
           </div>
         </div>
 
-        <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
-          <table className="w-full text-left border-collapse text-xs">
+        <div className="max-h-[460px] overflow-y-auto">
+          <table className="w-full table-fixed text-left border-collapse text-xs">
             <thead className="sticky top-0 bg-[#0E131E] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
-                <th className="px-3.5 py-2.5">Entidade</th>
-                <th className="px-3 py-2.5">Campo</th>
-                <th className="px-3 py-2.5">URL</th>
-                <th className="px-3 py-2.5">Status</th>
-                <th className="px-3.5 py-2.5 text-right">Último Teste</th>
+                <th className="w-28 sm:w-36 md:w-44 pl-3 sm:pl-3.5 pr-1.5 py-2.5">Entidade</th>
+                <th className="hidden sm:table-cell w-24 px-2 py-2.5">Campo</th>
+                <th className="px-1.5 sm:px-2 py-2.5">URL</th>
+                <th className="w-24 sm:w-28 px-1.5 sm:px-2 py-2.5">Status</th>
+                <th className="hidden md:table-cell w-32 pl-2 pr-3.5 py-2.5 text-right">Último Teste</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -370,13 +370,14 @@ export function LinksMaintenanceTab({
                 const st = row.check?.status;
                 return (
                   <tr key={row.key} className="hover:bg-slate-800/30">
-                    <td className="px-3.5 py-2.5 font-medium text-slate-100 whitespace-nowrap">
-                      {row.entityName}
+                    <td className="pl-3 sm:pl-3.5 pr-1.5 py-2.5 font-medium text-slate-100 min-w-0">
+                      <div className="truncate">{row.entityName}</div>
+                      <div className="sm:hidden font-mono text-[10px] text-slate-500 truncate">{row.field}</div>
                     </td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    <td className="hidden sm:table-cell px-2 py-2.5 font-mono text-[11px] text-slate-400 truncate">
                       {row.field}
                     </td>
-                    <td className="px-3 py-2.5 max-w-[320px]">
+                    <td className="px-1.5 sm:px-2 py-2.5 min-w-0">
                       <div className="font-mono text-[11px] text-slate-300 truncate" title={row.url}>
                         {row.url}
                       </div>
@@ -384,35 +385,35 @@ export function LinksMaintenanceTab({
                         <div className="text-[10px] text-slate-500 truncate">{row.check.reason}</div>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
+                    <td className="px-1.5 sm:px-2 py-2.5 whitespace-nowrap">
                       {!st ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                          <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-                          Não testado
+                          <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Pendente</span>
                         </span>
                       ) : st === 'ok' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           OK
                         </span>
                       ) : st === 'mixed_http' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-amber-300 font-medium">
-                          <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                          HTTP Misto
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          HTTP
                         </span>
                       ) : st === 'hotlink_blocked' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-orange-300 font-medium">
-                          <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                          <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           Hotlink
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[11px] text-rose-400 font-medium">
-                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <XCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           Quebrado
                         </span>
                       )}
                     </td>
-                    <td className="px-3.5 py-2.5 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
+                    <td className="hidden md:table-cell pl-2 pr-3.5 py-2.5 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
                       {row.check?.checkedAt ? formatDateTimeBR(row.check.checkedAt) : '—'}
                     </td>
                   </tr>
