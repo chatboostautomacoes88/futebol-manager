@@ -8,7 +8,7 @@ export const TUTORIAL_STEPS: Array<{
   shortLabel: string;
 }> = [
   { id: 'choose_club', index: 1, shortLabel: 'Escolher clube' },
-  { id: 'setup_xi', index: 2, shortLabel: 'Montar XI' },
+  { id: 'setup_xi', index: 2, shortLabel: 'Titulares' },
   { id: 'play_round', index: 3, shortLabel: '1ª rodada' },
   { id: 'explore_market', index: 4, shortLabel: 'Mercado' },
 ];

@@ -330,6 +330,18 @@ export interface Player {
   motivoInsatisfacao?: string;
 }
 
+export interface SavedTacticSlot {
+  id: string;
+  nome: string;
+  formacao: FormationId;
+  mentalidade: Mentality;
+  estiloPasse: PassingStyle;
+  marcacao: PressingStyle;
+  titularesIds: string[];
+  reservasIds: string[];
+  salvoEm: string;
+}
+
 export interface ClubTactics {
   formacao: FormationId;
   mentalidade: Mentality;
@@ -338,6 +350,7 @@ export interface ClubTactics {
   titularesIds: string[]; // até 11 player IDs ordenados pela formação
   reservasIds: string[]; // até 12 reservas relacionados para o banco
   capitaoId?: string;
+  taticasSalvas?: SavedTacticSlot[];
 }
 
 export interface Club {

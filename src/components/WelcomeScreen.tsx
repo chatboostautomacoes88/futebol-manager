@@ -17,7 +17,7 @@ interface WelcomeScreenProps {
 
 const STEPS = [
   { num: '01', title: 'Escolha o clube', sub: 'Série A ou B e patrocínio' },
-  { num: '02', title: 'Monte o XI', sub: 'Formação, pressão e energia' },
+  { num: '02', title: 'Monte o time', sub: 'Formação, pressão e energia' },
   { num: '03', title: 'Jogue a rodada', sub: 'Ao vivo ou simulação rápida' },
   { num: '04', title: 'Negocie e vença', sub: 'Mercado, base e diretoria' },
 ] as const;
@@ -184,7 +184,7 @@ export function WelcomeScreen({
                 </h1>
 
                 <p className="text-[15px] sm:text-lg text-slate-200/90 leading-relaxed max-w-lg">
-                  Escale seu XI, dispute 4 competições oficiais, negocie no mercado e responda à
+                  Escale seus titulares, dispute 4 competições oficiais, negocie no mercado e responda à
                   diretoria.
                 </p>
 
@@ -281,7 +281,7 @@ export function WelcomeScreen({
                     <div className="relative z-10 flex items-center justify-between gap-2 text-[11px] font-mono font-semibold text-emerald-200/90 pb-2.5 leading-tight">
                       <span className="truncate">4-3-3 · Pressão Alta</span>
                       <span className="text-emerald-300/80 shrink-0 whitespace-nowrap">
-                        XI Titular
+                        Titulares
                       </span>
                     </div>
                     <div className="relative z-10 w-full max-w-[300px] mx-auto aspect-[16/10]">
@@ -445,7 +445,7 @@ export function WelcomeScreen({
             <article className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 bg-gradient-to-br from-[#0F241D] via-[#0E1622] to-[#0B101A] flex flex-col justify-between gap-6 p-5 sm:p-7">
               <div className="space-y-3.5">
                 {[
-                  { label: 'Energia do XI', val: '86%', bar: 'w-[86%] bg-emerald-400' },
+                  { label: 'Energia dos titulares', val: '86%', bar: 'w-[86%] bg-emerald-400' },
                   { label: 'Moral do Elenco', val: '79%', bar: 'w-[79%] bg-sky-400' },
                   { label: 'Base Sub-20', val: 'OVR 74 → 85', bar: 'w-[74%] bg-amber-400' },
                 ].map((row) => (
@@ -550,7 +550,7 @@ export function WelcomeScreen({
           <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-12 sm:py-16 flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2">
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-white leading-snug">
-                Seu banco de reservas espera.
+                Sua área técnica espera por você.
               </h2>
               <p className="text-sm text-slate-300 leading-relaxed">
                 Crie sua conta grátis e comece sua temporada agora.

@@ -65,6 +65,7 @@ interface MobileBottomNavProps {
   onSignOut: () => void;
   onRequestNewGame: () => void;
   onRestartTutorial?: () => void;
+  onVisibilityChange?: (visible: boolean) => void;
 }
 
 const MORE_SECTIONS: {
@@ -104,6 +105,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onSignOut,
   onRequestNewGame,
   onRestartTutorial,
+  onVisibilityChange,
 }) => {
   const isMoreSectionActive = MORE_SECTION_IDS.has(activeSection);
   const moreHasAlert = alerts.board > 0;
@@ -259,6 +261,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         : 'translate-y-0 opacity-100';
 
   const isDockShown = barVisible || moreOpen;
+
+  useEffect(() => {
+    onVisibilityChange?.(isDockShown);
+  }, [isDockShown, onVisibilityChange]);
 
   return (
     <>

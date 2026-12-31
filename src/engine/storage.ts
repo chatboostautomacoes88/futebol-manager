@@ -133,6 +133,9 @@ export function parseCareerJson(rawJson: string): CareerSave {
         titularesIds,
         reservasIds,
         capitaoId: rawTatica.capitaoId,
+        ...(Array.isArray(rawTatica.taticasSalvas)
+          ? { taticasSalvas: rawTatica.taticasSalvas }
+          : {}),
       },
     };
   });

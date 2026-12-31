@@ -64,7 +64,7 @@ export function TopBar({
 
   return (
     <header className="bg-[#0E131E]/95 border-b border-slate-800/80 sticky top-0 z-20 backdrop-blur-sm">
-      {/* Compact Mobile Top Bar (< md) */}
+      {/* Compact Mobile Top Bar (< md): strictly crest + club + season | date + Salvo ✓ */}
       <div className="md:hidden min-h-[52px] px-3 py-2 flex items-center justify-between gap-2.5">
         {/* Left: Crest + Club Name · Season */}
         <div className="flex items-center gap-2 min-w-0 flex-1">

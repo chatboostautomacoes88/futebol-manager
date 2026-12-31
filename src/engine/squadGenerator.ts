@@ -969,7 +969,7 @@ export function parseExternalSquadJson(
   const warnings: string[] = [];
   if (inputList.length < 11 + MAX_BENCH_SIZE) {
     warnings.push(
-      `Elenco enxuto com ${inputList.length} jogadores (recomendado ter pelo menos ${11 + MAX_BENCH_SIZE} para completar o banco de ${MAX_BENCH_SIZE} reservas).`
+      `Elenco enxuto com ${inputList.length} jogadores (recomendado ter pelo menos ${11 + MAX_BENCH_SIZE} para completar os ${MAX_BENCH_SIZE} reservas).`
     );
   }
 

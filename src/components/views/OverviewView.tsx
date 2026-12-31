@@ -307,7 +307,7 @@ export function OverviewView({
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
           <div className="text-xs font-medium text-slate-300 truncate">
-            Força do XI Titular
+            Força dos titulares
           </div>
           <div
             className={`font-mono text-xl sm:text-2xl font-bold mt-1.5 tabular-nums whitespace-nowrap ${getOverallTextColor(

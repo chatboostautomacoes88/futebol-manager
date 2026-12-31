@@ -1991,7 +1991,7 @@ export function CompetitionsView({
                       {inspectedClub.nomeCompleto}
                     </h3>
                     <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                      {inspectedClub.estadio} ({formatNumberBR(inspectedClub.capacidade)}) · XI Titular{' '}
+                      {inspectedClub.estadio} ({formatNumberBR(inspectedClub.capacidade)}) · Força dos titulares{' '}
                       {inspectedSummary.mediaTitulares.toFixed(1)} · Elenco{' '}
                       {inspectedSummary.mediaOverall.toFixed(1)}
                     </div>

@@ -130,11 +130,11 @@ export function InCareerTutorialBanner({
       <CompactGuideBar
         stepNumber={2}
         totalSteps={TUTORIAL_STEPS.length}
-        title={`Monte o XI titular do ${club.nome}`}
+        title={`Monte os titulares do ${club.nome}`}
         caption={
           onSquad
-            ? 'Toque em dois jogadores para trocar posições e salve a tática.'
-            : 'Ajuste formação, pressão e energia antes da estreia.'
+            ? 'Toque em qualquer jogador para trocar e use a prancheta no topo para ajustar a tática.'
+            : 'Ajuste titulares, formação e energia antes da estreia.'
         }
         action={
           onSquad

@@ -663,7 +663,7 @@ export function MatchdayView({
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-300 font-mono tabular-nums">
-                    XI Titular (base):{' '}
+                    Força dos titulares:{' '}
                     <strong className={getOverallTextColor(side.strength.forcaBaseXI)}>
                       {side.strength.forcaBaseXI.toFixed(1)}
                     </strong>
@@ -820,7 +820,7 @@ export function MatchdayView({
                   </h3>
                 </div>
                 <span className="text-xs text-slate-400 whitespace-nowrap shrink-0 font-mono tabular-nums">
-                  XI {side.strength.forcaBaseXI.toFixed(1)} · {side.club.tatica.estiloPasse ?? 'Misto'} ·{' '}
+                  Força {side.strength.forcaBaseXI.toFixed(1)} · {side.club.tatica.estiloPasse ?? 'Misto'} ·{' '}
                   {side.club.tatica.marcacao ?? 'Normal'}
                 </span>
               </div>
@@ -1565,7 +1565,7 @@ export function MatchdayView({
                       </span>
                     ) : selectedOutPlayer ? (
                       <span className="text-amber-300">
-                        Escolha no banco quem entra por {selectedOutPlayer.nome.split(' ')[0]}
+                        Escolha nos reservas quem entra por {selectedOutPlayer.nome.split(' ')[0]}
                       </span>
                     ) : (
                       <span>
@@ -1650,7 +1650,7 @@ export function MatchdayView({
 
                 {/* Bench (up to 12) */}
                 <div className="px-4 py-2 bg-[#0E131E] border-y border-slate-800/80 flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-400">
-                  <span>Banco de Reservas ({userBenchPlayers.length} disponíveis)</span>
+                  <span>Reservas ({userBenchPlayers.length} disponíveis)</span>
                   {selectedOutPlayer && (
                     <span className="text-emerald-400 font-normal">
                       Ordenado p/ {selectedOutPlayer.posicao}
@@ -1948,7 +1948,7 @@ export function MatchdayView({
                             <div className="font-medium text-slate-100 truncate flex flex-wrap items-center gap-x-1.5">
                               <span className="truncate">{item.player.nome}</span>
                               {item.cameOffBench && (
-                                <span className="text-[10px] text-sky-400 font-semibold">Banco</span>
+                                <span className="text-[10px] text-sky-400 font-semibold">Reserva</span>
                               )}
                               {item.gols > 0 && (
                                 <span className="text-[10px] text-emerald-400 font-mono font-bold">

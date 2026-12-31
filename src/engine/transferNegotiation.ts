@@ -310,7 +310,7 @@ export function getClubValuation(
     importance = 'ROTACAO';
     importanceLabel = 'Reserva Utilizado';
     multiplier *= 0.98;
-    fatores.push('Opção de rotação no banco (-2%)');
+    fatores.push('Opção de rotação nos reservas (-2%)');
   } else {
     importance = 'RESERVA';
     importanceLabel = 'Fora dos Planos';

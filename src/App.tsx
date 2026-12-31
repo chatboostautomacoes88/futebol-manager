@@ -210,6 +210,7 @@ export default function App() {
   });
   const [activeSection, setActiveSection] = useState<NavSection>(() => getInitialNavSection());
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [mobileDockVisible, setMobileDockVisible] = useState(true);
   const [saveStatus, setSaveStatus] = useState<SaveSyncStatus>('saved');
   const [seenAlertSignatures, setSeenAlertSignatures] = useState<
     Partial<Record<'market' | 'squad' | 'board', string>>
@@ -935,32 +936,7 @@ export default function App() {
       atualizadoEm: new Date().toISOString(),
       clubes: career.clubes.map((c) => (c.id === userClub.id ? { ...c, tatica: tactics } : c)),
     });
-  };
-
-  const handleSaveTactics = (tactics: ClubTactics) => {
-    if (!career || !userClub) return;
-    if (autoSaveTimerRef.current) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-    const updated: CareerSave = {
-      ...career,
-      atualizadoEm: new Date().toISOString(),
-      clubes: career.clubes.map((c) => (c.id === userClub.id ? { ...c, tatica: tactics } : c)),
-    };
-    skipNextAutoSaveRef.current = true;
-    setCareer(updated);
     tutorial.advanceFromStep('setup_xi');
-    void cloud.saveCareerToCloud(updated, { silent: true }).then((res) => {
-      if (res.ok) {
-        soundEngine.playSaveConfirm();
-      }
-      showToast(
-        res.ok
-          ? 'Tática e escalação salvas no banco de dados!'
-          : `Erro ao salvar tática: ${res.error ?? 'tente novamente.'}`
-      );
-    });
   };
 
   const handleToggleTransferList = (playerId: string) => {
@@ -3157,11 +3133,12 @@ export default function App() {
       ? career.temporada.rodadaAtualSerieA
       : career.temporada.rodadaAtualSerieB;
 
-  // Ação contextual flutuante no mobile (não duplica quando a própria tela já destaca a ação)
+  // Ação contextual flutuante no mobile (não duplica quando a própria tela já destaca a ação nem cobre o DM no Elenco)
   const mobileContextualAction: ContextualActionConfig | null = (() => {
     if (
       activeSection === 'overview' ||
       activeSection === 'matchday' ||
+      activeSection === 'squad' ||
       career.diretoria?.demitido
     ) {
       return null;
@@ -3259,9 +3236,11 @@ export default function App() {
         <main
           id="main-content"
           className={`flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0 ${
-            mobileContextualAction
-              ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] md:pb-6'
-              : 'pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-6'
+            activeSection === 'squad'
+              ? 'pb-[calc(6.75rem+env(safe-area-inset-bottom))] md:pb-8'
+              : mobileContextualAction
+                ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] md:pb-6'
+                : 'pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-6'
           }`}
         >
           {tutorial.visible && !career.diretoria?.demitido && (
@@ -3315,10 +3294,10 @@ export default function App() {
               players={userPlayers}
               competitions={career.temporada.competicoes}
               nextCompetitionId={nextUserFixture?.competitionId}
+              mobileDockVisible={mobileDockVisible}
               isCustomSquad={career.elencosCustomizadosIds.includes(userClub.id)}
               isAdmin={cloud.isAdmin}
               onUpdateTactics={handleUpdateTactics}
-              onSaveTactics={handleSaveTactics}
               onToggleTransferList={handleToggleTransferList}
               onOpenSquadImport={() => {
                 setImportSquadClubId(userClub.id);
@@ -3582,6 +3561,7 @@ export default function App() {
           tutorial.restart(true);
           showToast('Guia rápido reativado no topo da tela.');
         }}
+        onVisibilityChange={setMobileDockVisible}
       />
 
       {/* Branded Logo Loading Overlay */}

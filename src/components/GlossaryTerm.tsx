@@ -32,7 +32,7 @@ export const ACRONYM_GLOSSARY: Record<string, string> = {
   CA: 'Cartão Amarelo recebido na partida',
   CV: 'Cartão Vermelho (expulsão)',
   XI: 'Titular entre os 11 iniciais',
-  RES: 'Relacionado no banco de reservas',
+  RES: 'Relacionado entre os reservas',
   xG: 'Gols Esperados (Expected Goals) — qualidade acumulada das chances criadas',
   BSA: 'Brasileirão Série A',
   BSB: 'Brasileirão Série B',

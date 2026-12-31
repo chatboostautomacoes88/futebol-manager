@@ -1,15 +1,11 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
-  ArrowUpDown,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Crown,
-  Save,
-  Search,
-  Sparkles,
+  ChevronRight,
+  HeartPulse,
+  SlidersHorizontal,
+  Undo2,
   X,
   Zap,
 } from 'lucide-react';
@@ -17,40 +13,37 @@ import {
   Club,
   ClubTactics,
   Competition,
-  FormationId,
-  Mentality,
-  PassingStyle,
   Player,
-  PlayerPosition,
-  PressingStyle,
+  SavedTacticSlot,
 } from '../../types';
 import {
   FORMATION_SLOTS,
   MAX_BENCH_SIZE,
-  autoReplaceUnavailableStarters,
   exportClubSquadToJson,
   selectBestBench,
   selectBestStartingXI,
 } from '../../engine/squadGenerator';
 import {
   getActiveSuspensions,
+  getSuspensionRoundsForCompetition,
   isPlayerSuspendedForCompetition,
 } from '../../engine/playerCondition';
-import { formatDateShortBR } from '../../engine/formatters';
-import { FreeNumericInput } from '../FreeNumericInput';
-import { PlayerAvatar } from '../PlayerAvatar';
 import { PlayerJersey } from '../PlayerJersey';
-import { ScrollableTabs } from '../ScrollableTabs';
-import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
+import {
+  MedicalOnlySheet,
+  PlayerDetailsSheet,
+  PlayerSwapSheet,
+  StarterIssueItem,
+  SuspensionCardIcon,
+  SuspensionsOnlySheet,
+  TacticsDrawerSheet,
+} from './SquadSheetsAndMenus';
+import { findBestReplacementForStarter } from './tacticsImpact';
 import {
   computeClubSquadSummary,
   downloadJsonFileSafe,
-  formatCurrencyBRL,
-  getAttributeTextColor,
   getOverallTextColor,
-  getPositionFullName,
   getPositionTextColor,
-  POSITION_ORDER,
 } from './squadViewHelpers';
 
 interface SquadTacticsViewProps {
@@ -58,35 +51,13 @@ interface SquadTacticsViewProps {
   players: Player[];
   competitions?: Competition[];
   nextCompetitionId?: string;
+  mobileDockVisible?: boolean;
   isCustomSquad: boolean;
   isAdmin?: boolean;
   onUpdateTactics: (tactics: ClubTactics) => void;
-  onSaveTactics?: (tactics: ClubTactics) => void;
   onToggleTransferList: (playerId: string) => void;
   onOpenSquadImport: () => void;
 }
-
-type SortKey =
-  | 'role'
-  | 'posicao'
-  | 'overall'
-  | 'idade'
-  | 'ataque'
-  | 'defesa'
-  | 'passe'
-  | 'fisico'
-  | 'goleiro'
-  | 'moral'
-  | 'energia'
-  | 'valorMercado';
-
-type EnergyFilter = 'ALL' | 'FRESH' | 'TIRED' | 'UNAVAILABLE';
-type MoraleFilter = 'ALL' | 'HIGH' | 'LOW';
-
-const FORMATIONS: FormationId[] = ['4-4-2', '4-3-3', '3-5-2', '4-2-3-1', '5-3-2'];
-const MENTALITIES: Mentality[] = ['Retranca', 'Equilibrado', 'Ofensivo'];
-const PASSING_STYLES: PassingStyle[] = ['Curto', 'Misto', 'Longo'];
-const PRESSING_STYLES: PressingStyle[] = ['Leve', 'Normal', 'Pressão Alta'];
 
 const NAME_PARTICLES = new Set(['de', 'da', 'do', 'dos', 'das', 'e', 'del', 'la']);
 
@@ -105,30 +76,66 @@ function formatPitchPlayerName(fullName: string): string {
   return last;
 }
 
+function isVolante(player: Player): boolean {
+  if (player.posicao !== 'MEI') return false;
+  const det = (player.posicaoDetalhada ?? '').toLowerCase();
+  return det.includes('vol') || det.includes('cdm');
+}
+
+function getFixedPositionRank(player: Player): number {
+  switch (player.posicao) {
+    case 'GOL':
+      return 0;
+    case 'ZAG':
+      return 1;
+    case 'LAT':
+      return 2;
+    case 'MEI':
+      return isVolante(player) ? 3 : 4;
+    case 'ATA':
+      return 5;
+  }
+}
+
+function getDisplayPositionTag(player: Player): string {
+  return isVolante(player) ? 'VOL' : player.posicao;
+}
+
+function compareSquadPlayersFixed(a: Player, b: Player): number {
+  const posDiff = getFixedPositionRank(a) - getFixedPositionRank(b);
+  if (posDiff !== 0) return posDiff;
+  if (b.overall !== a.overall) return b.overall - a.overall;
+  return a.nome.localeCompare(b.nome, 'pt-BR');
+}
+
 export function SquadTacticsView({
   club,
   players,
   competitions,
   nextCompetitionId,
+  mobileDockVisible = true,
   isCustomSquad,
   isAdmin = false,
   onUpdateTactics,
-  onSaveTactics,
   onToggleTransferList,
   onOpenSquadImport,
 }: SquadTacticsViewProps) {
-  const [posFilter, setPosFilter] = useState<'ALL' | PlayerPosition>('ALL');
-  const [minOverall, setMinOverall] = useState<number>(0);
-  const [maxAge, setMaxAge] = useState<number>(45);
-  const [energyFilter, setEnergyFilter] = useState<EnergyFilter>('ALL');
-  const [moraleFilter, setMoraleFilter] = useState<MoraleFilter>('ALL');
-  const [search, setSearch] = useState('');
-  const [sortKey, setSortKey] = useState<SortKey>('role');
-  const [sortAsc, setSortAsc] = useState<boolean>(true);
-  const [selectedPlayerId, setSelectedPlayerId] = useState<string>(players[0]?.id ?? '');
-  const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
-  const [expandedSquadPlayerId, setExpandedSquadPlayerId] = useState<string | null>(null);
-  const [tacticsJustSaved, setTacticsJustSaved] = useState(false);
+  const [tacticsOpen, setTacticsOpen] = useState(false);
+  const [medicalOpen, setMedicalOpen] = useState(false);
+  const [suspensionsOpen, setSuspensionsOpen] = useState(false);
+  const [swapTargetPlayerId, setSwapTargetPlayerId] = useState<string | null>(null);
+  const [detailsPlayerId, setDetailsPlayerId] = useState<string | null>(null);
+
+  const [undoSnapshot, setUndoSnapshot] = useState<{ label: string; tactics: ClubTactics } | null>(
+    null
+  );
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
 
   const titularesIds = club.tatica.titularesIds;
   const reservasIds = club.tatica.reservasIds ?? [];
@@ -139,28 +146,15 @@ export function SquadTacticsView({
   const playerMap = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
   const summary = useMemo(() => computeClubSquadSummary(club, players), [club, players]);
 
-  const selectedPlayer = useMemo(() => {
-    return players.find((p) => p.id === selectedPlayerId) ?? players[0];
-  }, [players, selectedPlayerId]);
+  const swapTargetPlayer = swapTargetPlayerId ? playerMap.get(swapTargetPlayerId) ?? null : null;
+  const detailsPlayer = detailsPlayerId ? playerMap.get(detailsPlayerId) ?? null : null;
 
-  const swapSourcePlayer = swapSourceId ? playerMap.get(swapSourceId) ?? null : null;
+  const nextCompShortName = useMemo(() => {
+    if (!nextCompetitionId || !competitions) return undefined;
+    return competitions.find((c) => c.id === nextCompetitionId)?.nomeCurto;
+  }, [nextCompetitionId, competitions]);
 
-  // Alertas de titulares lesionados, suspensos (na próxima competição) ou cansados
-  const starterAlerts = useMemo(() => {
-    const injured: Player[] = [];
-    const suspended: Player[] = [];
-    const tired: Player[] = [];
-    for (const id of titularesIds) {
-      const p = playerMap.get(id);
-      if (!p) continue;
-      if (p.lesionadoRodadas > 0) injured.push(p);
-      else if (isPlayerSuspendedForCompetition(p, nextCompetitionId)) suspended.push(p);
-      else if (p.atributos.energia < 65) tired.push(p);
-    }
-    return { injured, suspended, tired };
-  }, [titularesIds, playerMap, nextCompetitionId]);
-
-  // Painel completo de Departamento Médico e Suspensões de todo o elenco
+  // Lesionados e suspensos separados (cada botão acima do campinho abre sua própria folha)
   const squadMedicalAndSuspensions = useMemo(() => {
     const injured = players
       .filter((p) => p.lesionadoRodadas > 0)
@@ -171,155 +165,200 @@ export function SquadTacticsView({
     return { injured, suspended };
   }, [players, competitions]);
 
-  const nextCompShortName = useMemo(() => {
-    if (!nextCompetitionId || !competitions) return undefined;
-    return competitions.find((c) => c.id === nextCompetitionId)?.nomeCurto;
-  }, [nextCompetitionId, competitions]);
-
-  const getPlayerRoleRank = (id: string): number => {
-    if (starterSet.has(id)) return 0;
-    if (benchSet.has(id)) return 1;
-    return 2;
-  };
-
-  const handleSort = (key: SortKey) => {
-    if (sortKey === key) {
-      setSortAsc(!sortAsc);
-    } else {
-      setSortKey(key);
-      setSortAsc(key === 'role' || key === 'posicao' || key === 'idade');
+  // Titulares com problema real no PRÓXIMO jogo (lesionado ou suspenso na próxima competição)
+  const urgentStarterIssues = useMemo<StarterIssueItem[]>(() => {
+    const issues: StarterIssueItem[] = [];
+    for (const id of titularesIds) {
+      const p = playerMap.get(id);
+      if (!p) continue;
+      if (p.lesionadoRodadas > 0) {
+        const replacement = findBestReplacementForStarter(
+          p,
+          players,
+          titularesIds,
+          reservasIds,
+          nextCompetitionId
+        );
+        const jogosTxt = p.lesionadoRodadas === 1 ? '1 jogo' : `${p.lesionadoRodadas} jogos`;
+        issues.push({
+          player: p,
+          kind: 'injured',
+          reason: `${p.nome} está lesionado — retorno em ${jogosTxt}`,
+          replacement,
+        });
+      } else if (isPlayerSuspendedForCompetition(p, nextCompetitionId)) {
+        const replacement = findBestReplacementForStarter(
+          p,
+          players,
+          titularesIds,
+          reservasIds,
+          nextCompetitionId
+        );
+        const suspRounds = getSuspensionRoundsForCompetition(p, nextCompetitionId);
+        const compTxt = nextCompShortName ? ` na ${nextCompShortName}` : '';
+        issues.push({
+          player: p,
+          kind: 'suspended',
+          reason: `${p.nome} está suspenso${compTxt} (${suspRounds}j)`,
+          replacement,
+        });
+      }
     }
+    return issues;
+  }, [titularesIds, reservasIds, playerMap, players, nextCompetitionId, nextCompShortName]);
+
+  const injuredStarterIssues = useMemo(
+    () => urgentStarterIssues.filter((i) => i.kind === 'injured'),
+    [urgentStarterIssues]
+  );
+
+  const suspendedStarterIssues = useMemo(
+    () => urgentStarterIssues.filter((i) => i.kind === 'suspended'),
+    [urgentStarterIssues]
+  );
+
+  // Aviso curto condicional SOMENTE quando falta completar titulares ou reservas
+  const missingSlotsText = useMemo(() => {
+    const missingStarters = Math.max(0, Math.min(11, players.length) - titularesIds.length);
+    const maxPossibleReserves = Math.min(
+      MAX_BENCH_SIZE,
+      Math.max(0, players.length - titularesIds.length)
+    );
+    const missingReserves = Math.max(0, maxPossibleReserves - reservasIds.length);
+    const parts: string[] = [];
+    if (missingStarters > 0) {
+      parts.push(
+        missingStarters === 1 ? 'Falta 1 titular' : `Faltam ${missingStarters} titulares`
+      );
+    }
+    if (missingReserves > 0) {
+      parts.push(
+        missingReserves === 1 ? 'Falta 1 reserva' : `Faltam ${missingReserves} reservas`
+      );
+    }
+    return parts.join(' · ');
+  }, [players.length, titularesIds.length, reservasIds.length]);
+
+  const pushUndo = (label: string, previousTactics: ClubTactics) => {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoSnapshot({ label, tactics: previousTactics });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoSnapshot(null);
+    }, 9000);
   };
 
-  const filteredPlayers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return players
-      .filter((p) => {
-        if (posFilter !== 'ALL' && p.posicao !== posFilter) return false;
-        if (minOverall > 0 && p.overall < minOverall) return false;
-        if (maxAge < 45 && p.idade > maxAge) return false;
-        if (energyFilter === 'FRESH' && p.atributos.energia < 80) return false;
-        if (energyFilter === 'TIRED' && p.atributos.energia >= 65) return false;
-        if (
-          energyFilter === 'UNAVAILABLE' &&
-          p.lesionadoRodadas === 0 &&
-          getActiveSuspensions(p, competitions).length === 0
-        )
-          return false;
-        if (moraleFilter === 'HIGH' && p.atributos.moral < 75) return false;
-        if (moraleFilter === 'LOW' && p.atributos.moral >= 55) return false;
-        if (q && !p.nome.toLowerCase().includes(q)) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        let diff = 0;
-        switch (sortKey) {
-          case 'role':
-            diff =
-              getPlayerRoleRank(a.id) - getPlayerRoleRank(b.id) ||
-              POSITION_ORDER[a.posicao] - POSITION_ORDER[b.posicao] ||
-              b.overall - a.overall;
-            break;
-          case 'posicao':
-            diff = POSITION_ORDER[a.posicao] - POSITION_ORDER[b.posicao] || b.overall - a.overall;
-            break;
-          case 'overall':
-            diff = a.overall - b.overall;
-            break;
-          case 'idade':
-            diff = a.idade - b.idade;
-            break;
-          case 'ataque':
-            diff = a.atributos.ataque - b.atributos.ataque;
-            break;
-          case 'defesa':
-            diff = a.atributos.defesa - b.atributos.defesa;
-            break;
-          case 'passe':
-            diff = a.atributos.passe - b.atributos.passe;
-            break;
-          case 'fisico':
-            diff = a.atributos.fisico - b.atributos.fisico;
-            break;
-          case 'goleiro':
-            diff = a.atributos.goleiro - b.atributos.goleiro;
-            break;
-          case 'moral':
-            diff = a.atributos.moral - b.atributos.moral;
-            break;
-          case 'energia':
-            diff = a.atributos.energia - b.atributos.energia;
-            break;
-          case 'valorMercado':
-            diff = a.valorMercado - b.valorMercado;
-            break;
-        }
-        return sortAsc ? diff : -diff;
-      });
-  }, [
-    players,
-    posFilter,
-    minOverall,
-    maxAge,
-    energyFilter,
-    moraleFilter,
-    search,
-    sortKey,
-    sortAsc,
-    starterSet,
-    benchSet,
-  ]);
-
-  const handleFormationChange = (formacao: FormationId) => {
-    const bestXI = selectBestStartingXI(players, formacao);
-    const bestBench = selectBestBench(players, bestXI, MAX_BENCH_SIZE);
-    onUpdateTactics({
-      ...club.tatica,
-      formacao,
-      titularesIds: bestXI,
-      reservasIds: bestBench,
-    });
-    setSwapSourceId(null);
+  const handleUndo = () => {
+    if (!undoSnapshot) return;
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    onUpdateTactics(undoSnapshot.tactics);
+    setUndoSnapshot(null);
   };
+
+  const cloneCurrentTactics = (): ClubTactics => ({
+    ...club.tatica,
+    titularesIds: [...club.tatica.titularesIds],
+    reservasIds: [...(club.tatica.reservasIds ?? [])],
+  });
 
   const handleAutoPick = () => {
-    const bestXI = selectBestStartingXI(players, club.tatica.formacao);
-    const bestBench = selectBestBench(players, bestXI, MAX_BENCH_SIZE);
+    const prev = cloneCurrentTactics();
+    const bestStarters = selectBestStartingXI(players, club.tatica.formacao);
+    const bestReserves = selectBestBench(players, bestStarters, MAX_BENCH_SIZE);
+    pushUndo(`Auto-Escalar aplicado (${club.tatica.formacao})`, prev);
     onUpdateTactics({
       ...club.tatica,
-      titularesIds: bestXI,
-      reservasIds: bestBench,
+      titularesIds: bestStarters,
+      reservasIds: bestReserves,
     });
-    setSwapSourceId(null);
   };
 
-  const handleAutoReplaceUnavailable = () => {
-    const { tactics, replacements } = autoReplaceUnavailableStarters(
-      club,
-      players,
-      nextCompetitionId
+  const handleReplaceSingleStarter = (starter: Player, replacement: Player) => {
+    const prev = cloneCurrentTactics();
+    const nextTitulares = titularesIds.map((id) => (id === starter.id ? replacement.id : id));
+    const nextReservas = reservasIds.filter((id) => id !== replacement.id);
+    if (
+      starter.lesionadoRodadas === 0 &&
+      !isPlayerSuspendedForCompetition(starter, nextCompetitionId) &&
+      nextReservas.length < MAX_BENCH_SIZE &&
+      !nextReservas.includes(starter.id)
+    ) {
+      nextReservas.push(starter.id);
+    }
+    const finalReserves =
+      nextReservas.length < MAX_BENCH_SIZE
+        ? [
+            ...nextReservas,
+            ...selectBestBench(
+              players,
+              [...nextTitulares, ...nextReservas],
+              MAX_BENCH_SIZE - nextReservas.length
+            ),
+          ].slice(0, MAX_BENCH_SIZE)
+        : nextReservas;
+
+    pushUndo(`${starter.nome.split(' ')[0]} → ${replacement.nome.split(' ')[0]}`, prev);
+    onUpdateTactics({
+      ...club.tatica,
+      titularesIds: nextTitulares,
+      reservasIds: finalReserves,
+    });
+  };
+
+  const handleReplaceStarterIssuesByKind = (kind: 'injured' | 'suspended') => {
+    const prev = cloneCurrentTactics();
+    const nextTitulares = [...titularesIds];
+    let nextReservas = [...reservasIds];
+    let changed = 0;
+
+    for (let i = 0; i < nextTitulares.length; i++) {
+      const p = playerMap.get(nextTitulares[i]);
+      if (!p) continue;
+      const matches =
+        kind === 'injured'
+          ? p.lesionadoRodadas > 0
+          : isPlayerSuspendedForCompetition(p, nextCompetitionId);
+      if (!matches) continue;
+
+      const rep = findBestReplacementForStarter(
+        p,
+        players,
+        nextTitulares,
+        nextReservas,
+        nextCompetitionId
+      );
+      if (!rep) continue;
+
+      nextTitulares[i] = rep.id;
+      nextReservas = nextReservas.filter((id) => id !== rep.id);
+      changed++;
+    }
+
+    if (changed === 0) return;
+
+    if (nextReservas.length < MAX_BENCH_SIZE) {
+      const fill = selectBestBench(
+        players,
+        [...nextTitulares, ...nextReservas],
+        MAX_BENCH_SIZE - nextReservas.length
+      );
+      nextReservas = [...nextReservas, ...fill].slice(0, MAX_BENCH_SIZE);
+    }
+
+    pushUndo(
+      kind === 'injured'
+        ? 'Titulares lesionados substituídos'
+        : 'Titulares suspensos substituídos',
+      prev
     );
-    if (replacements.length > 0) {
-      onUpdateTactics(tactics);
-      setSwapSourceId(null);
-    }
+    onUpdateTactics({
+      ...club.tatica,
+      titularesIds: nextTitulares,
+      reservasIds: nextReservas,
+    });
   };
 
-  const handleSaveTacticsClick = () => {
-    if (onSaveTactics) {
-      onSaveTactics(club.tatica);
-    } else {
-      onUpdateTactics(club.tatica);
-    }
-    setTacticsJustSaved(true);
-    window.setTimeout(() => setTacticsJustSaved(false), 2000);
-  };
-
-  /**
-   * Poupa em 1 clique apenas titulares lesionados, suspensos ou cansados (<70% energia),
-   * mantendo intactos os demais titulares descansados.
-   */
   const handleRestTiredStarters = () => {
+    const prev = cloneCurrentTactics();
     const nextTitulares = [...titularesIds];
     let nextReservas = [...reservasIds];
     const usedStarters = new Set(nextTitulares);
@@ -353,8 +392,8 @@ export function SquadTacticsView({
               : current.posicao === 'GOL' || p.posicao === 'GOL'
                 ? -100
                 : 0;
-        const benchBonus = nextReservas.includes(p.id) ? 6 : 0;
-        return posBonus + benchBonus + p.overall * 0.75 + p.atributos.energia * 0.35;
+        const reserveBonus = nextReservas.includes(p.id) ? 6 : 0;
+        return posBonus + reserveBonus + p.overall * 0.75 + p.atributos.energia * 0.35;
       };
 
       const best = [...candidates].sort((a, b) => scoreCandidate(b) - scoreCandidate(a))[0];
@@ -364,12 +403,12 @@ export function SquadTacticsView({
       usedStarters.add(best.id);
       nextTitulares[i] = best.id;
 
-      const benchIdx = nextReservas.indexOf(best.id);
-      if (benchIdx !== -1) {
+      const reserveIdx = nextReservas.indexOf(best.id);
+      if (reserveIdx !== -1) {
         if (current.lesionadoRodadas === 0 && !isCurrentSuspended) {
-          nextReservas[benchIdx] = currentId;
+          nextReservas[reserveIdx] = currentId;
         } else {
-          nextReservas.splice(benchIdx, 1);
+          nextReservas.splice(reserveIdx, 1);
         }
       } else if (
         current.lesionadoRodadas === 0 &&
@@ -380,7 +419,6 @@ export function SquadTacticsView({
       }
     }
 
-    // Completa banco até MAX_BENCH_SIZE se algum lesionado saiu
     if (nextReservas.length < MAX_BENCH_SIZE) {
       const autoExtra = selectBestBench(
         players,
@@ -390,22 +428,24 @@ export function SquadTacticsView({
       nextReservas = [...nextReservas, ...autoExtra].slice(0, MAX_BENCH_SIZE);
     }
 
+    pushUndo('Titulares cansados poupados', prev);
     onUpdateTactics({
       ...club.tatica,
       titularesIds: nextTitulares,
       reservasIds: nextReservas,
     });
-    setSwapSourceId(null);
   };
 
   /**
-   * Troca rápida por clique entre quaisquer dois jogadores (Titular <-> Reserva <-> Não relacionado)
+   * Executa a troca entre quaisquer dois jogadores (Titular <-> Reserva, Titular <-> Fora, Reserva <-> Fora)
+   * com Undo automático e salvamento automático imediato.
    */
-  const executeQuickSwap = (idA: string, idB: string) => {
-    if (idA === idB) {
-      setSwapSourceId(null);
-      return;
-    }
+  const handleConfirmSwap = (idA: string, idB: string) => {
+    if (idA === idB) return;
+
+    const prev = cloneCurrentTactics();
+    const playerA = playerMap.get(idA);
+    const playerB = playerMap.get(idB);
 
     const nextTitulares = [...titularesIds];
     const nextReservas = [...reservasIds];
@@ -416,22 +456,17 @@ export function SquadTacticsView({
     const idxResB = nextReservas.indexOf(idB);
 
     if (idxTitA !== -1 && idxTitB !== -1) {
-      // Troca ordem entre dois titulares
       nextTitulares[idxTitA] = idB;
       nextTitulares[idxTitB] = idA;
     } else if (idxTitA !== -1 && idxResB !== -1) {
-      // Titular <-> Banco
       nextTitulares[idxTitA] = idB;
       nextReservas[idxResB] = idA;
     } else if (idxTitB !== -1 && idxResA !== -1) {
-      // Banco <-> Titular
       nextTitulares[idxTitB] = idA;
       nextReservas[idxResA] = idB;
     } else if (idxTitA !== -1) {
-      // Titular <-> Fora do banco
       nextTitulares[idxTitA] = idB;
     } else if (idxTitB !== -1) {
-      // Fora do banco <-> Titular
       nextTitulares[idxTitB] = idA;
     } else if (idxResA !== -1 && idxResB !== -1) {
       nextReservas[idxResA] = idB;
@@ -440,70 +475,90 @@ export function SquadTacticsView({
       nextReservas[idxResA] = idB;
     } else if (idxResB !== -1) {
       nextReservas[idxResB] = idA;
-    } else {
-      // Nenhum dos dois estava relacionado: promove o primeiro para o banco se houver vaga
-      if (nextReservas.length < MAX_BENCH_SIZE) nextReservas.push(idA);
+    } else if (nextReservas.length < MAX_BENCH_SIZE) {
+      nextReservas.push(idA);
     }
+
+    const labelA = playerA ? playerA.nome.split(' ')[0] : 'Jogador';
+    const labelB = playerB ? playerB.nome.split(' ')[0] : 'Jogador';
+    pushUndo(`Troca: ${labelA} ↔ ${labelB}`, prev);
 
     onUpdateTactics({
       ...club.tatica,
       titularesIds: nextTitulares,
       reservasIds: nextReservas,
     });
-    setSwapSourceId(null);
   };
 
-  const handleQuickSwapClick = (playerId: string) => {
-    if (!swapSourceId) {
-      setSwapSourceId(playerId);
-      setSelectedPlayerId(playerId);
-      return;
-    }
-    if (swapSourceId === playerId) {
-      setSwapSourceId(null);
-      return;
-    }
-    executeQuickSwap(swapSourceId, playerId);
+  // Saved Tactic Slots handlers
+  const handleSaveToSlot = (slotId: string, name: string) => {
+    const existing = club.tatica.taticasSalvas ?? [];
+    const newEntry: SavedTacticSlot = {
+      id: slotId,
+      nome: name.trim() || 'Tática',
+      formacao: club.tatica.formacao,
+      mentalidade: club.tatica.mentalidade,
+      estiloPasse: club.tatica.estiloPasse ?? 'Misto',
+      marcacao: club.tatica.marcacao ?? 'Normal',
+      titularesIds: [...titularesIds],
+      reservasIds: [...reservasIds],
+      salvoEm: new Date().toISOString(),
+    };
+    onUpdateTactics({
+      ...club.tatica,
+      taticasSalvas: [...existing.filter((s) => s.id !== slotId), newEntry],
+    });
   };
 
-  /**
-   * Alterna diretamente a vaga do jogador (XI -> Banco -> Fora -> XI)
-   */
-  const handleCycleRole = (playerId: string) => {
-    const nextTit = [...titularesIds];
-    const nextRes = [...reservasIds];
-
-    if (nextTit.includes(playerId)) {
-      const filteredTit = nextTit.filter((id) => id !== playerId);
-      if (nextRes.length < MAX_BENCH_SIZE && !nextRes.includes(playerId)) {
-        nextRes.push(playerId);
-      }
-      onUpdateTactics({ ...club.tatica, titularesIds: filteredTit, reservasIds: nextRes });
-      return;
-    }
-
-    if (nextRes.includes(playerId)) {
-      const filteredRes = nextRes.filter((id) => id !== playerId);
-      if (nextTit.length < 11) {
-        nextTit.push(playerId);
-        onUpdateTactics({ ...club.tatica, titularesIds: nextTit, reservasIds: filteredRes });
-      } else {
-        // Sai do banco para fora
-        onUpdateTactics({ ...club.tatica, titularesIds: nextTit, reservasIds: filteredRes });
-      }
-      return;
-    }
-
-    // Estava fora: entra no XI se tiver vaga, senão entra no banco (até MAX_BENCH_SIZE)
-    if (nextTit.length < 11) {
-      nextTit.push(playerId);
-    } else if (nextRes.length < MAX_BENCH_SIZE) {
-      nextRes.push(playerId);
+  const handleRenameSlot = (slotId: string, newName: string) => {
+    const existing = club.tatica.taticasSalvas ?? [];
+    const found = existing.find((s) => s.id === slotId);
+    if (found) {
+      onUpdateTactics({
+        ...club.tatica,
+        taticasSalvas: existing.map((s) => (s.id === slotId ? { ...s, nome: newName } : s)),
+      });
     } else {
-      // Substitui o último do banco
-      nextRes[nextRes.length - 1] = playerId;
+      handleSaveToSlot(slotId, newName);
     }
-    onUpdateTactics({ ...club.tatica, titularesIds: nextTit, reservasIds: nextRes });
+  };
+
+  const handleApplySlot = (slot: SavedTacticSlot) => {
+    const prev = cloneCurrentTactics();
+    const clubPlayerIds = new Set(players.map((p) => p.id));
+    let nextStarters = slot.titularesIds.filter((id) => clubPlayerIds.has(id));
+    if (nextStarters.length < 11) {
+      const autoStarters = selectBestStartingXI(players, slot.formacao);
+      for (const id of autoStarters) {
+        if (nextStarters.length >= 11) break;
+        if (!nextStarters.includes(id)) nextStarters.push(id);
+      }
+    }
+    nextStarters = nextStarters.slice(0, 11);
+    const starterSetLocal = new Set(nextStarters);
+    let nextReserves = slot.reservasIds.filter(
+      (id) => clubPlayerIds.has(id) && !starterSetLocal.has(id)
+    );
+    if (nextReserves.length < MAX_BENCH_SIZE) {
+      const fill = selectBestBench(
+        players,
+        [...nextStarters, ...nextReserves],
+        MAX_BENCH_SIZE - nextReserves.length
+      );
+      nextReserves = [...nextReserves, ...fill];
+    }
+    nextReserves = nextReserves.slice(0, MAX_BENCH_SIZE);
+
+    pushUndo(`Tática "${slot.nome}" aplicada`, prev);
+    onUpdateTactics({
+      ...club.tatica,
+      formacao: slot.formacao,
+      mentalidade: slot.mentalidade,
+      estiloPasse: slot.estiloPasse,
+      marcacao: slot.marcacao,
+      titularesIds: nextStarters,
+      reservasIds: nextReserves,
+    });
   };
 
   const handleExportSquad = () => {
@@ -541,60 +596,29 @@ export function SquadTacticsView({
     });
   }, [club.tatica.formacao, titularesIds, playerMap]);
 
-  const benchPlayers = useMemo(() => {
-    const list = reservasIds
-      .map((id) => playerMap.get(id))
-      .filter((p): p is Player => Boolean(p));
+  // Lista completa agrupada em 3 seções fixas: Titulares, Reservas e Fora da lista
+  // Ordenação fixa dentro de cada seção: GOL, ZAG, LAT, VOL, MEI, ATA -> maior OVR primeiro
+  const squadSections = useMemo(() => {
+    const titulares: Player[] = [];
+    const reservas: Player[] = [];
+    const fora: Player[] = [];
 
-    if (!swapSourcePlayer || !starterSet.has(swapSourcePlayer.id)) {
-      return list;
+    for (const p of players) {
+      if (starterSet.has(p.id)) titulares.push(p);
+      else if (benchSet.has(p.id)) reservas.push(p);
+      else fora.push(p);
     }
-    // Quando um titular está selecionado para troca, ordena os reservas ideais para a posição no topo
-    const targetPos = swapSourcePlayer.posicao;
-    return [...list].sort((a, b) => {
-      const fitA =
-        a.posicao === targetPos ? 2 : a.posicoesSecundarias.includes(targetPos) ? 1 : 0;
-      const fitB =
-        b.posicao === targetPos ? 2 : b.posicoesSecundarias.includes(targetPos) ? 1 : 0;
-      if (fitB !== fitA) return fitB - fitA;
-      const availA =
-        a.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(a, nextCompetitionId) ? 1 : 0;
-      const availB =
-        b.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(b, nextCompetitionId) ? 1 : 0;
-      if (availB !== availA) return availB - availA;
-      return b.overall * 0.7 + b.atributos.energia * 0.3 - (a.overall * 0.7 + a.atributos.energia * 0.3);
-    });
-  }, [reservasIds, playerMap, swapSourcePlayer, starterSet, nextCompetitionId]);
 
-  // Top 4 sugestões instantâneas de substituição em 1 clique quando um jogador está selecionado para troca
-  const quickSwapSuggestions = useMemo(() => {
-    if (!swapSourcePlayer) return [];
-    const sourceIsStarter = starterSet.has(swapSourcePlayer.id);
-    const targetPos = swapSourcePlayer.posicao;
+    titulares.sort(compareSquadPlayersFixed);
+    reservas.sort(compareSquadPlayersFixed);
+    fora.sort(compareSquadPlayersFixed);
 
-    return players
-      .filter((p) => {
-        if (p.id === swapSourcePlayer.id) return false;
-        if (sourceIsStarter && starterSet.has(p.id)) return false;
-        if (!sourceIsStarter && !starterSet.has(p.id)) return false;
-        return p.lesionadoRodadas === 0 && !isPlayerSuspendedForCompetition(p, nextCompetitionId);
-      })
-      .sort((a, b) => {
-        const fitA =
-          a.posicao === targetPos ? 3 : a.posicoesSecundarias.includes(targetPos) ? 2 : 0;
-        const fitB =
-          b.posicao === targetPos ? 3 : b.posicoesSecundarias.includes(targetPos) ? 2 : 0;
-        if (fitB !== fitA) return fitB - fitA;
-        const benchA = benchSet.has(a.id) ? 1 : 0;
-        const benchB = benchSet.has(b.id) ? 1 : 0;
-        if (benchB !== benchA) return benchB - benchA;
-        return (
-          b.overall * 0.65 + b.atributos.energia * 0.35 -
-          (a.overall * 0.65 + a.atributos.energia * 0.35)
-        );
-      })
-      .slice(0, 4);
-  }, [swapSourcePlayer, players, starterSet, benchSet, nextCompetitionId]);
+    return [
+      { id: 'titulares' as const, title: 'Titulares', badgeLabel: 'Titular', items: titulares },
+      { id: 'reservas' as const, title: 'Reservas', badgeLabel: 'Reserva', items: reservas },
+      { id: 'fora' as const, title: 'Fora da lista', badgeLabel: 'Fora', items: fora },
+    ];
+  }, [players, starterSet, benchSet]);
 
   const hasStartersToRest = useMemo(() => {
     return titularesIds.some((id) => {
@@ -608,419 +632,272 @@ export function SquadTacticsView({
     });
   }, [titularesIds, playerMap, nextCompetitionId]);
 
-  const hasActiveFilters =
-    posFilter !== 'ALL' ||
-    minOverall > 0 ||
-    maxAge < 45 ||
-    energyFilter !== 'ALL' ||
-    moraleFilter !== 'ALL' ||
-    search.trim() !== '';
+  const firstUrgentIssue = urgentStarterIssues[0] ?? null;
+  const injuredCount = squadMedicalAndSuspensions.injured.length;
+  const suspendedCount = squadMedicalAndSuspensions.suspended.length;
+
+  const scrollToPositionQuickJump = (posTag: string) => {
+    const target = document.querySelector<HTMLElement>(`[data-squad-pos="${posTag}"]`);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   return (
-    <div className="space-y-5">
-      {/* Tactical Controls Panel */}
-      <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-slate-800/80">
-          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-            {/* Formation Selector */}
-            <div className="grid grid-cols-5 sm:inline-grid gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80 w-full sm:w-auto">
-              {FORMATIONS.map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => handleFormationChange(f)}
-                  className={`px-1.5 sm:px-2.5 py-1.5 rounded-md font-mono text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap text-center cursor-pointer ${
-                    club.tatica.formacao === f
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-
-            <div className="text-xs text-slate-400 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span>
-                Titulares:{' '}
-                <strong className={titularesIds.length === 11 ? 'text-emerald-400' : 'text-amber-400'}>
-                  {titularesIds.length}/11
-                </strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Banco:{' '}
-                <strong
-                  className={
-                    reservasIds.length >= MAX_BENCH_SIZE ? 'text-sky-400' : 'text-amber-400'
-                  }
-                >
-                  {reservasIds.length}/{MAX_BENCH_SIZE}
-                </strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Média XI: <strong className="font-mono text-slate-100">{summary.mediaTitulares.toFixed(1)}</strong>
-              </span>
-              {isAdmin && isCustomSquad && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-emerald-400">JSON Custom</span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={handleSaveTacticsClick}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer ${
-                tacticsJustSaved
-                  ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300'
-                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-              }`}
-            >
-              {tacticsJustSaved ? (
-                <Check className="w-3.5 h-3.5" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
-              )}
-              {tacticsJustSaved ? 'Tática Salva!' : 'Salvar Tática'}
-            </button>
-            {(starterAlerts.injured.length > 0 || starterAlerts.suspended.length > 0) && (
-              <button
-                type="button"
-                onClick={handleAutoReplaceUnavailable}
-                className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-semibold text-rose-200 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Substituir Indisponíveis
-              </button>
-            )}
-            {hasStartersToRest && (
-              <button
-                type="button"
-                onClick={handleRestTiredStarters}
-                className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-semibold text-amber-200 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Poupar Cansados
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleAutoPick}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              Auto-Escalar (11 + {MAX_BENCH_SIZE})
-            </button>
-            {isAdmin && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleExportSquad}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  Exportar JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenSquadImport}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  Importar JSON
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* 3 Tactical Pillars: Mentalidade, Estilo de Passe, Marcação */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-1.5">
-            <div className="text-xs text-slate-400">Mentalidade</div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
-              {MENTALITIES.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => onUpdateTactics({ ...club.tatica, mentalidade: m })}
-                  className={`py-1.5 px-1.5 sm:px-2 rounded-md text-[11px] sm:text-xs font-medium transition-colors truncate cursor-pointer ${
-                    club.tatica.mentalidade === m
-                      ? 'bg-slate-800 text-emerald-400 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-xs text-slate-400">Estilo de Passe</div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
-              {PASSING_STYLES.map((style) => (
-                <button
-                  key={style}
-                  type="button"
-                  onClick={() => onUpdateTactics({ ...club.tatica, estiloPasse: style })}
-                  className={`py-1.5 px-1.5 sm:px-2 rounded-md text-[11px] sm:text-xs font-medium transition-colors truncate cursor-pointer ${
-                    (club.tatica.estiloPasse ?? 'Misto') === style
-                      ? 'bg-slate-800 text-emerald-400 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {style}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-xs text-slate-400">Marcação</div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80">
-              {PRESSING_STYLES.map((press) => (
-                <button
-                  key={press}
-                  type="button"
-                  onClick={() => onUpdateTactics({ ...club.tatica, marcacao: press })}
-                  className={`py-1.5 px-1.5 sm:px-2 rounded-md text-[11px] sm:text-xs font-medium transition-colors truncate cursor-pointer ${
-                    (club.tatica.marcacao ?? 'Normal') === press
-                      ? 'bg-slate-800 text-emerald-400 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {press}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Starter Fitness / Injury Warning Banner */}
-      {(starterAlerts.injured.length > 0 ||
-        starterAlerts.suspended.length > 0 ||
-        starterAlerts.tired.length > 0) && (
-        <div className="bg-amber-950/30 border border-amber-800/50 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-          <div className="flex items-center gap-2 text-amber-200 min-w-0 flex-1">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span className="truncate">
-              Titulares{nextCompShortName ? ` (${nextCompShortName})` : ''}:{' '}
-              {starterAlerts.injured.length > 0 && (
-                <strong>{starterAlerts.injured.length} lesionado(s) </strong>
-              )}
-              {starterAlerts.suspended.length > 0 && (
-                <strong>{starterAlerts.suspended.length} suspenso(s) </strong>
-              )}
-              {starterAlerts.tired.length > 0 && (
-                <strong>{starterAlerts.tired.length} cansado(s) (&lt;65%)</strong>
-              )}
+    <div className="flex flex-col gap-3">
+      {/* Fileira única de 3 botões de largura igual acima do campinho (ícone à ESQUERDA na mesma linha) */}
+      <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          onClick={() => setMedicalOpen(true)}
+          aria-label={
+            injuredCount > 0
+              ? `Departamento Médico: ${injuredCount} ${injuredCount === 1 ? 'jogador lesionado' : 'jogadores lesionados'}`
+              : 'Departamento Médico: nenhum lesionado'
+          }
+          className={`relative min-h-[46px] px-1.5 sm:px-3 py-2 rounded-xl border flex flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold leading-none transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+            injuredCount > 0
+              ? 'bg-rose-950/35 hover:bg-rose-950/50 border-rose-500/45 text-rose-100'
+              : 'bg-[#121824] hover:bg-slate-800/80 border-slate-800 text-slate-300'
+          }`}
+        >
+          <HeartPulse
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${
+              injuredCount > 0 ? 'text-rose-400' : 'text-slate-400'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="whitespace-nowrap">Médico</span>
+          {injuredCount > 0 && (
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white font-mono text-[10px] font-bold flex items-center justify-center shadow ring-2 ring-[#0B0F17]">
+              {injuredCount}
             </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSuspensionsOpen(true)}
+          aria-label={
+            suspendedCount > 0
+              ? `Suspensões: ${suspendedCount} ${suspendedCount === 1 ? 'jogador suspenso' : 'jogadores suspensos'}`
+              : 'Suspensões: nenhum suspenso'
+          }
+          className={`relative min-h-[46px] px-1.5 sm:px-3 py-2 rounded-xl border flex flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold leading-none transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+            suspendedCount > 0
+              ? 'bg-amber-950/30 hover:bg-amber-950/45 border-amber-500/45 text-amber-100'
+              : 'bg-[#121824] hover:bg-slate-800/80 border-slate-800 text-slate-300'
+          }`}
+        >
+          <SuspensionCardIcon
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${
+              suspendedCount > 0 ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          />
+          <span className="whitespace-nowrap">Suspensão</span>
+          {suspendedCount > 0 && (
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px] font-bold flex items-center justify-center shadow ring-2 ring-[#0B0F17]">
+              {suspendedCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleAutoPick}
+          aria-label="Auto-Escalar titulares e reservas"
+          className="min-h-[46px] px-1.5 sm:px-3 py-2 rounded-xl border border-slate-700/90 bg-[#121824] hover:bg-slate-800/80 text-slate-100 flex flex-row items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold leading-none transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400"
+        >
+          <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+          <span className="whitespace-nowrap">Auto-Escalar</span>
+        </button>
+      </div>
+
+      {/* Faixa vermelha condicional SOMENTE quando há titular lesionado ou suspenso no próximo jogo */}
+      {firstUrgentIssue && (
+        <div className="rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs bg-rose-950/45 border-rose-500/55 text-rose-100">
+          <button
+            type="button"
+            onClick={() => {
+              if (firstUrgentIssue.kind === 'injured') setMedicalOpen(true);
+              else setSuspensionsOpen(true);
+            }}
+            className="flex items-center gap-2 min-w-0 flex-1 text-left min-h-[34px] cursor-pointer"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <span className="truncate font-semibold">
+              {firstUrgentIssue.reason}
+              {urgentStarterIssues.length > 1 ? ` (+${urgentStarterIssues.length - 1})` : ''}
+            </span>
+          </button>
+
+          {firstUrgentIssue.replacement ? (
             <button
               type="button"
-              onClick={handleRestTiredStarters}
-              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap cursor-pointer"
+              onClick={() =>
+                handleReplaceSingleStarter(
+                  firstUrgentIssue.player,
+                  firstUrgentIssue.replacement!
+                )
+              }
+              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Poupar Cansados
+              Trocar p/ {firstUrgentIssue.replacement.nome.split(' ')[0]}
             </button>
+          ) : (
             <button
               type="button"
-              onClick={handleAutoPick}
-              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs whitespace-nowrap cursor-pointer"
+              onClick={() => {
+                if (firstUrgentIssue.kind === 'injured') setMedicalOpen(true);
+                else setSuspensionsOpen(true);
+              }}
+              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-200 hover:text-white shrink-0 cursor-pointer"
             >
-              Auto-Escalar
+              <span>{firstUrgentIssue.kind === 'injured' ? 'Ver DM' : 'Ver lista'}</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Departamento Médico & Suspensões do Elenco */}
-      {(squadMedicalAndSuspensions.injured.length > 0 ||
-        squadMedicalAndSuspensions.suspended.length > 0) && (
-        <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-rose-400">
-              <span>Departamento Médico ({squadMedicalAndSuspensions.injured.length})</span>
-              <span className="text-slate-400 font-normal normal-case">Gravidade e retorno</span>
-            </div>
-            {squadMedicalAndSuspensions.injured.length === 0 ? (
-              <div className="text-slate-400 text-xs py-1">Nenhum atleta no Departamento Médico.</div>
-            ) : (
-              <div className="space-y-1.5">
-                {squadMedicalAndSuspensions.injured.map((p) => {
-                  const gravLabel =
-                    p.lesaoGravidade === 'GRAVE'
-                      ? 'Grave'
-                      : p.lesaoGravidade === 'MODERADA'
-                        ? 'Moderada'
-                        : 'Leve';
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setSelectedPlayerId(p.id)}
-                      className="w-full text-left px-3 py-2 rounded-lg bg-rose-950/25 hover:bg-rose-950/40 border border-rose-900/50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-semibold text-slate-100 truncate">
-                          <span className={`font-mono text-[10px] ${getPositionTextColor(p.posicao)}`}>
-                            {p.posicao}
-                          </span>
-                          <span className="truncate">{p.nome}</span>
-                          <span
-                            className={`text-[10px] font-mono px-1.5 py-px rounded ${
-                              p.lesaoGravidade === 'GRAVE'
-                                ? 'bg-rose-500/25 text-rose-300'
-                                : p.lesaoGravidade === 'MODERADA'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-slate-700/70 text-slate-300'
-                            }`}
-                          >
-                            {gravLabel}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-400 truncate">
-                          {p.lesaoDescricao ?? 'Lesão muscular'}
-                        </div>
-                      </div>
-                      <div className="text-right font-mono tabular-nums shrink-0">
-                        <div className="text-rose-300 font-semibold">{p.lesionadoRodadas} jogo(s)</div>
-                        {p.lesaoRetornoData && (
-                          <div className="text-[10px] text-slate-400">
-                            Prev. {formatDateShortBR(p.lesaoRetornoData)}
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-              <span>Suspensões Ativas ({squadMedicalAndSuspensions.suspended.length})</span>
-              <span className="text-slate-400 font-normal normal-case">Por competição</span>
-            </div>
-            {squadMedicalAndSuspensions.suspended.length === 0 ? (
-              <div className="text-slate-400 text-xs py-1">Nenhum atleta suspenso no momento.</div>
-            ) : (
-              <div className="space-y-1.5">
-                {squadMedicalAndSuspensions.suspended.map((p) => {
-                  const susps = getActiveSuspensions(p, competitions);
-                  const blocksNext = isPlayerSuspendedForCompetition(p, nextCompetitionId);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setSelectedPlayerId(p.id)}
-                      className="w-full text-left px-3 py-2 rounded-lg bg-amber-950/25 hover:bg-amber-950/40 border border-amber-900/50 flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-semibold text-slate-100 truncate">
-                          <span className={`font-mono text-[10px] ${getPositionTextColor(p.posicao)}`}>
-                            {p.posicao}
-                          </span>
-                          <span className="truncate">{p.nome}</span>
-                          {blocksNext && (
-                            <span className="text-[10px] font-mono px-1.5 py-px rounded bg-rose-500/20 text-rose-300">
-                              Fora próx. jogo
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-amber-200/80 truncate">
-                          {susps.map((s) => `${s.compNomeCurto} (${s.jogos}j)`).join(' · ')}
-                        </div>
-                      </div>
-                      <div className="text-right font-mono tabular-nums text-amber-300 font-semibold shrink-0">
-                        {susps.reduce((sum, s) => sum + s.jogos, 0)}j
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Active Quick-Swap Mode Banner */}
-      {swapSourcePlayer && (
-        <div className="bg-emerald-950/35 border border-emerald-500/45 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-emerald-200 min-w-0">
-            <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="truncate">
-              Trocando <strong>{swapSourcePlayer.nome}</strong> ({swapSourcePlayer.posicao} ·{' '}
-              {swapSourcePlayer.overall}) — clique no substituto.
-            </span>
+      {/* Aviso condicional SOMENTE quando falta completar titulares ou reservas */}
+      {missingSlotsText && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="truncate font-medium">{missingSlotsText}</span>
           </div>
           <button
             type="button"
-            onClick={() => setSwapSourceId(null)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+            onClick={handleAutoPick}
+            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <X className="w-3.5 h-3.5" />
-            Cancelar
+            Completar
           </button>
         </div>
       )}
 
-      {/* Main Workspace: Pitch + Bench + Inspector (Left 5 cols) | Filterable Table (Right 7 cols) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left Column (5 cols) */}
-        <div className="xl:col-span-5 space-y-5">
-          {/* Interactive Football Pitch SVG */}
-          <section className="bg-[#121824] border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-              <h3 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
-                11 Titulares ({club.tatica.formacao})
-              </h3>
-              <span className="text-[11px] text-slate-400 leading-snug">
-                {swapSourcePlayer
-                  ? `Trocando ${formatPitchPlayerName(swapSourcePlayer.nome)} — toque no substituto`
-                  : 'Toque em um titular para trocar rápido'}
-              </span>
+      {/* Conteúdo principal: Campinho com selo de formação clicável + Lista agrupada */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <section className="xl:col-span-6 xl:sticky xl:top-20 bg-[#121824] border border-slate-800 rounded-2xl p-2 sm:p-3">
+          <div className="relative w-full aspect-[3/3.9] sm:aspect-[4/4.4] min-h-[365px] rounded-xl overflow-hidden border border-emerald-900/60 bg-[#0C261D]">
+            <svg
+              viewBox="0 0 100 125"
+              className="absolute inset-0 w-full h-full"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                <rect
+                  key={i}
+                  x="0"
+                  y={i * 15.625}
+                  width="100"
+                  height="15.625"
+                  fill={i % 2 === 0 ? '#0E2D22' : '#0B241B'}
+                />
+              ))}
+              <rect
+                x="4"
+                y="4"
+                width="92"
+                height="117"
+                fill="none"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+              <line
+                x1="4"
+                y1="62.5"
+                x2="96"
+                y2="62.5"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+              <circle
+                cx="50"
+                cy="62.5"
+                r="11"
+                fill="none"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+              <circle cx="50" cy="62.5" r="0.9" fill="#34D399" fillOpacity="0.4" />
+              <rect
+                x="24"
+                y="4"
+                width="52"
+                height="17"
+                fill="none"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+              <rect
+                x="37"
+                y="4"
+                width="26"
+                height="6"
+                fill="none"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+              <rect
+                x="24"
+                y="104"
+                width="52"
+                height="17"
+                fill="none"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+              <rect
+                x="37"
+                y="115"
+                width="26"
+                height="6"
+                fill="none"
+                stroke="#34D399"
+                strokeOpacity="0.28"
+                strokeWidth="0.6"
+              />
+            </svg>
+
+            {/* Selos dentro do gramado: Formação (abre modal de tática) e Força */}
+            <div className="absolute inset-x-2.5 top-2 z-20 flex items-center justify-between gap-2 pointer-events-none">
+              <button
+                type="button"
+                onClick={() => setTacticsOpen(true)}
+                aria-label={`Formação ${club.tatica.formacao}. Toque para abrir tática`}
+                className="pointer-events-auto min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#08131A]/85 hover:bg-[#0D1E28] backdrop-blur-sm border border-emerald-400/40 text-emerald-300 font-mono text-xs font-bold shadow-md transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-300"
+              >
+                <span>{club.tatica.formacao}</span>
+                <SlidersHorizontal className="w-3 h-3 text-emerald-400/80" aria-hidden="true" />
+              </button>
+
+              <div
+                aria-label={`Força dos titulares: ${summary.mediaTitulares.toFixed(1)}`}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#08131A]/85 backdrop-blur-sm border border-slate-700/80 text-xs tabular-nums shadow-md"
+              >
+                <span className="text-slate-300 font-medium">Força</span>
+                <strong className="font-mono font-bold text-white">
+                  {summary.mediaTitulares.toFixed(1)}
+                </strong>
+              </div>
             </div>
 
-            <div className="relative w-full aspect-[3/4.35] sm:aspect-[4/4.8] min-h-[430px] rounded-lg overflow-hidden border border-emerald-900/60 bg-[#0C261D]">
-              <svg
-                viewBox="0 0 100 125"
-                className="absolute inset-0 w-full h-full"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-                  <rect
-                    key={i}
-                    x="0"
-                    y={i * 15.625}
-                    width="100"
-                    height="15.625"
-                    fill={i % 2 === 0 ? '#0E2D22' : '#0B241B'}
-                  />
-                ))}
-                <rect x="4" y="4" width="92" height="117" fill="none" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-                <line x1="4" y1="62.5" x2="96" y2="62.5" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-                <circle cx="50" cy="62.5" r="11" fill="none" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-                <circle cx="50" cy="62.5" r="0.9" fill="#34D399" fillOpacity="0.4" />
-                <rect x="24" y="4" width="52" height="17" fill="none" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-                <rect x="37" y="4" width="26" height="6" fill="none" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-                <rect x="24" y="104" width="52" height="17" fill="none" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-                <rect x="37" y="115" width="26" height="6" fill="none" stroke="#34D399" strokeOpacity="0.28" strokeWidth="0.6" />
-              </svg>
-
+            {/* Camisetas dos 11 titulares */}
+            <div className="absolute inset-x-0 top-10 bottom-1">
               {pitchAssignments.map(({ slot, player }, idx) => {
-                const isSwapSource = Boolean(player && player.id === swapSourceId);
-                const isSelected = Boolean(player && player.id === selectedPlayer?.id);
                 const isInjured = Boolean(player && player.lesionadoRodadas > 0);
-                const isSuspended = Boolean(
+                const isSuspendedNext = Boolean(
                   player && isPlayerSuspendedForCompetition(player, nextCompetitionId)
                 );
                 const isTired = Boolean(player && player.atributos.energia < 68);
+                const isCaptain = Boolean(player && club.tatica.capitaoId === player.id);
                 const shortName = player ? formatPitchPlayerName(player.nome) : slot.label;
 
                 return (
@@ -1029,38 +906,29 @@ export function SquadTacticsView({
                     type="button"
                     title={
                       player
-                        ? `${slot.label} · ${player.nome} (${player.posicao}) · OVR ${player.overall} · Energia ${player.atributos.energia}%`
+                        ? `Trocar ${player.nome} (${getDisplayPositionTag(player)}) · OVR ${player.overall} · Energia ${player.atributos.energia}%`
                         : `${slot.label} · Vaga livre`
                     }
+                    aria-label={
+                      player
+                        ? `Trocar titular ${player.nome}, ${getDisplayPositionTag(player)}, OVR ${player.overall}`
+                        : `Vaga livre ${slot.label}`
+                    }
                     onClick={() => {
-                      if (!player) return;
-                      if (swapSourceId && swapSourceId !== player.id) {
-                        executeQuickSwap(swapSourceId, player.id);
-                      } else if (swapSourceId === player.id) {
-                        setSwapSourceId(null);
-                      } else {
-                        setSelectedPlayerId(player.id);
-                        setSwapSourceId(player.id);
-                      }
+                      if (player) setSwapTargetPlayerId(player.id);
                     }}
                     style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-pointer focus:outline-none ${
-                      isSwapSource || isSelected ? 'z-20' : 'z-10 hover:z-30'
-                    }`}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 rounded-lg z-10 hover:z-30"
                   >
                     <div className="relative flex items-center justify-center">
                       {player ? (
                         <div
                           className={`rounded-lg p-0.5 transition-transform group-hover:scale-110 ${
-                            isSwapSource
-                              ? 'ring-2 ring-amber-300 bg-amber-400/20'
-                              : isInjured || isSuspended
-                                ? 'ring-2 ring-rose-500/80 bg-rose-950/50'
-                                : isSelected
-                                  ? 'ring-2 ring-emerald-400 bg-emerald-400/15'
-                                  : isTired
-                                    ? 'ring-1 ring-amber-400/70'
-                                    : ''
+                            isInjured || isSuspendedNext
+                              ? 'ring-2 ring-rose-500/85 bg-rose-950/50'
+                              : isTired
+                                ? 'ring-1 ring-amber-400/70'
+                                : ''
                           }`}
                         >
                           <PlayerJersey player={player} club={club} size="sm" />
@@ -1075,14 +943,15 @@ export function SquadTacticsView({
                           {player.overall}
                         </span>
                       )}
-                      {(isInjured || isSuspended) && (
+                      {(isInjured || isSuspendedNext) && (
                         <span className="absolute -top-1.5 -right-2 px-1 py-px rounded bg-rose-600 text-[8px] font-mono font-bold text-white leading-none shadow">
                           {isInjured ? 'LES' : 'SUS'}
                         </span>
                       )}
                     </div>
-                    <span className="mt-1 px-1.5 py-[2px] rounded bg-[#0B0F17]/92 border border-slate-700/60 text-[9.5px] sm:text-[10px] font-semibold text-slate-100 leading-tight whitespace-nowrap max-w-[84px] sm:max-w-[94px] truncate shadow-sm">
+                    <span className="mt-1 px-1.5 py-[2px] rounded bg-[#0B0F17]/92 border border-slate-700/60 text-[9.5px] sm:text-[10px] font-semibold text-slate-100 leading-tight whitespace-nowrap max-w-[88px] sm:max-w-[98px] truncate shadow-sm">
                       {shortName}
+                      {isCaptain ? ' (C)' : ''}
                     </span>
                     {player && (
                       <div className="w-9 h-1 bg-slate-950/90 rounded-full mt-0.5 overflow-hidden">
@@ -1104,805 +973,282 @@ export function SquadTacticsView({
                 );
               })}
             </div>
+          </div>
+        </section>
 
-            {/* Instant 1-Click Suggested Replacements Strip */}
-            {swapSourcePlayer && quickSwapSuggestions.length > 0 && (
-              <div className="pt-2 border-t border-slate-800/80 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-emerald-300 font-semibold inline-flex items-center gap-1.5 leading-snug">
-                    <Zap className="w-3.5 h-3.5 shrink-0" />
-                    Trocar {formatPitchPlayerName(swapSourcePlayer.nome)} ({swapSourcePlayer.posicao}) em 1 clique:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSwapSourceId(null)}
-                    className="text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
-                  >
-                    Fechar
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {quickSwapSuggestions.map((cand) => {
-                    const isNatural = cand.posicao === swapSourcePlayer.posicao;
-                    return (
-                      <button
-                        key={cand.id}
-                        type="button"
-                        onClick={() => executeQuickSwap(swapSourcePlayer.id, cand.id)}
-                        className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-1.5 ${
-                          isNatural
-                            ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40'
-                            : 'bg-[#0B0F17] hover:bg-slate-800/80 border-slate-700/80'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-100 truncate">
-                            <span className={`font-mono text-[10px] ${getPositionTextColor(cand.posicao)}`}>
-                              {cand.posicao}
-                            </span>
-                            <span className="truncate">{cand.nome.split(' ')[0]}</span>
-                          </div>
-                          <div className="text-[10px] text-slate-400 font-mono tabular-nums">
-                            {benchSet.has(cand.id) ? 'Banco' : 'Elenco'} · {cand.atributos.energia}%
-                          </div>
-                        </div>
-                        <span className={`font-mono text-xs font-bold shrink-0 ${getOverallTextColor(cand.overall)}`}>
-                          {cand.overall}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Bench of up to 12 Reserves */}
-          <section className="bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
-                Banco de Reservas ({benchPlayers.length}/{MAX_BENCH_SIZE})
-              </h3>
-              <span className="text-[11px] text-slate-400 truncate">
-                {swapSourcePlayer ? 'Clique p/ entrar agora' : 'Clique para trocar'}
-              </span>
-            </div>
-            <div className="divide-y divide-slate-800/60 max-h-[340px] overflow-y-auto">
-              {benchPlayers.length === 0 ? (
-                <div className="p-4 text-xs text-slate-500 text-center">
-                  Nenhum reserva relacionado. Clique em "Auto-Escalar" ou selecione na tabela.
-                </div>
-              ) : (
-                benchPlayers.map((p) => {
-                  const isSource = p.id === swapSourceId;
-                  const isIdealFit = Boolean(
-                    swapSourcePlayer &&
-                      starterSet.has(swapSourcePlayer.id) &&
-                      (p.posicao === swapSourcePlayer.posicao ||
-                        p.posicoesSecundarias.includes(swapSourcePlayer.posicao))
-                  );
-                  return (
-                    <div
-                      key={p.id}
-                      onClick={() => handleQuickSwapClick(p.id)}
-                      className={`px-4 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
-                        isSource
-                          ? 'bg-amber-500/15'
-                          : isIdealFit
-                            ? 'bg-emerald-500/10 hover:bg-emerald-500/20'
-                            : 'hover:bg-slate-800/40'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className={`font-mono font-bold w-7 shrink-0 ${getPositionTextColor(p.posicao)}`}>
-                          {p.posicao}
-                        </span>
-                        <PlayerAvatar player={p} club={club} size="xs" />
-                        <span className="font-medium text-slate-100 truncate">{p.nome}</span>
-                        {p.lesionadoRodadas > 0 && (
-                          <span className="text-[10px] text-rose-400 font-semibold shrink-0">Les.</span>
-                        )}
-                        {p.suspensoRodadas > 0 && (
-                          <span className="text-[10px] text-amber-400 font-semibold shrink-0">Sus.</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums">
-                        <span className={p.atributos.energia < 68 ? 'text-amber-400' : 'text-sky-400'}>
-                          {p.atributos.energia}%
-                        </span>
-                        <span className={`font-bold w-6 text-right ${getOverallTextColor(p.overall)}`}>
-                          {p.overall}
-                        </span>
-                        {swapSourcePlayer && !isSource && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold ${
-                              isIdealFit
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'bg-slate-800 text-slate-300'
-                            }`}
-                          >
-                            Entrar
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </section>
-
-          {/* Selected Player Inspector */}
-          {selectedPlayer && (
-            <section className="bg-[#121824] border border-slate-800 rounded-xl p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0">
-                  <div className="shrink-0">
-                    <PlayerAvatar player={selectedPlayer} club={club} size="lg" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className={`font-mono font-bold ${getPositionTextColor(selectedPlayer.posicao)}`}>
-                        {selectedPlayer.posicao}
-                      </span>
-                      <span className="text-slate-600" aria-hidden="true">·</span>
-                      <span className="text-slate-400 truncate">
-                        {selectedPlayer.posicaoDetalhada || getPositionFullName(selectedPlayer.posicao)}
-                      </span>
-                      {selectedPlayer.ehBaseOuCoringa && (
-                        <>
-                          <span className="text-slate-600" aria-hidden="true">·</span>
-                          <span className="text-emerald-400 inline-flex items-center gap-1 shrink-0">
-                            <Sparkles className="w-3 h-3" /> Base
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    <h4 className="text-base font-bold text-slate-100 mt-0.5 truncate">
-                      #{selectedPlayer.numeroCamisa} {selectedPlayer.nome}
-                    </h4>
-                    <div className="text-xs text-slate-400 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-                      <span>{selectedPlayer.idade} anos</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{selectedPlayer.nacionalidade}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Pé {selectedPlayer.pePreferido}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Contrato {selectedPlayer.contratoAteAno}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className={`font-mono text-2xl font-bold tabular-nums leading-none ${getOverallTextColor(selectedPlayer.overall)}`}>
-                    {selectedPlayer.overall}
-                  </div>
-                  <div className="font-mono text-[11px] text-slate-500 mt-1 tabular-nums">
-                    POT {selectedPlayer.potencial}
-                  </div>
-                </div>
-              </div>
-
-              {(selectedPlayer.lesionadoRodadas > 0 ||
-                getActiveSuspensions(selectedPlayer, competitions).length > 0) && (
-                <div className="px-3 py-2 rounded-lg bg-rose-950/40 border border-rose-800/60 text-xs text-rose-200 space-y-1">
-                  {selectedPlayer.lesionadoRodadas > 0 && (
-                    <div>
-                      <strong>
-                        DM ({selectedPlayer.lesaoGravidade === 'GRAVE'
-                          ? 'Grave'
-                          : selectedPlayer.lesaoGravidade === 'MODERADA'
-                            ? 'Moderada'
-                            : 'Leve'}):
-                      </strong>{' '}
-                      {selectedPlayer.lesaoDescricao ?? 'Lesão muscular'} — fora por{' '}
-                      {selectedPlayer.lesionadoRodadas} jogo(s)
-                      {selectedPlayer.lesaoRetornoData
-                        ? ` (retorno prev. ${formatDateShortBR(selectedPlayer.lesaoRetornoData)})`
-                        : '.'}
-                    </div>
-                  )}
-                  {getActiveSuspensions(selectedPlayer, competitions).length > 0 && (
-                    <div className="text-amber-200">
-                      <strong>Suspenso:</strong>{' '}
-                      {getActiveSuspensions(selectedPlayer, competitions)
-                        .map((s) => `${s.jogos} jogo(s) na ${s.compNomeCurto}`)
-                        .join(' · ')}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {(() => {
-                const accum =
-                  selectedPlayer.estatisticas.amarelosAcumulados ??
-                  (selectedPlayer.estatisticas.cartoesAmarelos % 3);
-                return (
-                  <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-[11px] tabular-nums">
-                    <span className="text-slate-400">
-                      Cartões:{' '}
-                      <strong className="text-amber-300 font-mono">
-                        {selectedPlayer.estatisticas.cartoesAmarelos}A
-                      </strong>{' '}
-                      ·{' '}
-                      <strong className="text-rose-400 font-mono">
-                        {selectedPlayer.estatisticas.cartoesVermelhos}V
-                      </strong>
-                    </span>
-                    <span
-                      className={`font-mono font-semibold ${
-                        accum === 2 ? 'text-amber-300' : 'text-slate-400'
-                      }`}
-                    >
-                      {accum === 2 ? 'PENDURADO (2/3)' : `Amarelos: ${accum}/3`}
-                    </span>
-                  </div>
-                );
-              })()}
-
-              <div className="space-y-2 pt-2 border-t border-slate-800/80">
-                {(
-                  [
-                    { label: 'Ataque', value: selectedPlayer.atributos.ataque, max: 99 },
-                    { label: 'Defesa', value: selectedPlayer.atributos.defesa, max: 99 },
-                    { label: 'Passe', value: selectedPlayer.atributos.passe, max: 99 },
-                    { label: 'Físico', value: selectedPlayer.atributos.fisico, max: 99 },
-                    { label: 'Goleiro', value: selectedPlayer.atributos.goleiro, max: 99 },
-                    { label: 'Moral', value: selectedPlayer.atributos.moral, max: 100 },
-                    { label: 'Energia', value: selectedPlayer.atributos.energia, max: 100 },
-                  ] as const
-                ).map((attr) => (
-                  <div key={attr.label} className="grid grid-cols-12 items-center gap-2 text-xs">
-                    <span className="col-span-3 text-slate-400">{attr.label}</span>
-                    <div className="col-span-7 h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${
-                          attr.value >= 80
-                            ? 'bg-emerald-500'
-                            : attr.value >= 65
-                              ? 'bg-sky-500'
-                              : attr.value >= 50
-                                ? 'bg-amber-500'
-                                : 'bg-rose-500'
-                        }`}
-                        style={{ width: `${Math.min(100, (attr.value / attr.max) * 100)}%` }}
-                      />
-                    </div>
-                    <span className={`col-span-2 text-right font-mono font-semibold tabular-nums ${getAttributeTextColor(attr.value)}`}>
-                      {attr.value}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-800/80 text-xs tabular-nums">
-                <div>
-                  <div className="text-slate-500">Jogos</div>
-                  <div className="font-mono font-semibold text-slate-200">{selectedPlayer.estatisticas.jogos}</div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Gols / Ass.</div>
-                  <div className="font-mono font-semibold text-slate-200">
-                    {selectedPlayer.estatisticas.gols} / {selectedPlayer.estatisticas.assistencias}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-slate-500">Nota Média</div>
-                  <div className="font-mono font-semibold text-emerald-400">
-                    {selectedPlayer.estatisticas.jogos > 0
-                      ? selectedPlayer.estatisticas.notaMedia.toFixed(1)
-                      : '—'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleQuickSwapClick(selectedPlayer.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  {swapSourceId === selectedPlayer.id ? 'Cancelar Troca' : 'Trocar Vaga'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdateTactics({ ...club.tatica, capitaoId: selectedPlayer.id })}
-                  disabled={club.tatica.capitaoId === selectedPlayer.id}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <Crown className="w-3.5 h-3.5 text-amber-400" />
-                  Capitão
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleTransferList(selectedPlayer.id)}
-                  className={`w-full px-3 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                    selectedPlayer.listadoTransferencia
-                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                      : 'bg-transparent border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                  }`}
-                >
-                  {selectedPlayer.listadoTransferencia
-                    ? 'Remover da Lista de Transferências'
-                    : 'Colocar na Lista de Transferências'}
-                </button>
-              </div>
-            </section>
-          )}
-        </div>
-
-        {/* Right Column (7 cols): Full Filterable & Sortable Squad Table */}
-        <section className="xl:col-span-7 bg-[#121824] border border-slate-800 rounded-xl overflow-hidden">
-          {/* Rich Multi-Filter Bar */}
-          <div className="p-4 border-b border-slate-800/80 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <ScrollableTabs
-                fadeBgClass="from-[#0B0F17]"
-                className="bg-[#0B0F17] rounded-lg border border-slate-800/80 min-w-0 sm:max-w-full"
-                scrollClassName="flex items-center gap-1 p-1"
-              >
-                {(['ALL', 'GOL', 'ZAG', 'LAT', 'MEI', 'ATA'] as const).map((pos) => (
+        {/* Lista completa agrupada: Titulares / Reservas / Fora da lista */}
+        <section className="xl:col-span-6 bg-[#121824] border border-slate-800 rounded-2xl overflow-hidden">
+          {players.length > 40 && (
+            <div className="px-3 py-2 border-b border-slate-800/80 bg-[#0E131E] flex items-center justify-between gap-1 text-[10px] font-mono">
+              <span className="text-slate-500 uppercase tracking-wider">Ir para:</span>
+              <div className="flex items-center gap-1">
+                {(['GOL', 'ZAG', 'LAT', 'VOL', 'MEI', 'ATA'] as const).map((pos) => (
                   <button
                     key={pos}
                     type="button"
-                    onClick={() => setPosFilter(pos)}
-                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      posFilter === pos
-                        ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
+                    onClick={() => scrollToPositionQuickJump(pos)}
+                    className="px-1.5 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
                   >
-                    {pos === 'ALL'
-                      ? `Todos (${players.length})`
-                      : `${pos} (${summary.contagemPorPosicao[pos]})`}
+                    {pos}
                   </button>
                 ))}
-              </ScrollableTabs>
-
-              <div className="relative sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Buscar jogador..."
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                />
               </div>
             </div>
+          )}
 
-            {/* Secondary Attribute Filters: Overall, Age, Energy, Morale */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Overall (OVR) Mínimo</label>
-                <FreeNumericInput
-                  value={minOverall}
-                  emptyValue={0}
-                  maxDigits={2}
-                  placeholder="Qualquer"
-                  onChange={setMinOverall}
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Idade Máxima</label>
-                <FreeNumericInput
-                  value={maxAge}
-                  emptyValue={45}
-                  maxDigits={2}
-                  placeholder="Qualquer"
-                  onChange={setMaxAge}
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Energia / Saúde</label>
-                <select
-                  value={energyFilter}
-                  onChange={(e) => setEnergyFilter(e.target.value as EnergyFilter)}
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                >
-                  <option value="ALL">Todas</option>
-                  <option value="FRESH">Descansados (≥80%)</option>
-                  <option value="TIRED">Cansados (&lt;65%)</option>
-                  <option value="UNAVAILABLE">Lesionados / Susp.</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Moral</label>
-                <select
-                  value={moraleFilter}
-                  onChange={(e) => setMoraleFilter(e.target.value as MoraleFilter)}
-                  className="w-full bg-[#0B0F17] border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                >
-                  <option value="ALL">Todas</option>
-                  <option value="HIGH">Alta (≥75%)</option>
-                  <option value="LOW">Baixa (&lt;55%)</option>
-                </select>
-              </div>
-              <div className="flex items-center justify-end">
-                {hasActiveFilters ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPosFilter('ALL');
-                      setMinOverall(0);
-                      setMaxAge(45);
-                      setEnergyFilter('ALL');
-                      setMoraleFilter('ALL');
-                      setSearch('');
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
-                  >
-                    Limpar Filtros
-                  </button>
-                ) : (
-                  <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                    {filteredPlayers.length} exibidos
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
+          <div className="divide-y divide-slate-800/70">
+            {squadSections.map((section) => {
+              if (section.items.length === 0) return null;
+              return (
+                <div key={section.id}>
+                  <div className="px-3.5 py-2 bg-[#0E131E]/90 border-b border-slate-800/70 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <span>{section.title}</span>
+                    <span className="font-mono text-slate-500 tabular-nums">
+                      {section.items.length}
+                    </span>
+                  </div>
 
-          <table className="w-full table-fixed text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-800/80 text-slate-400 select-none whitespace-nowrap">
-                <th className="w-11 sm:w-14 py-3 pl-2 sm:pl-4 pr-1 font-medium">
-                  <button type="button" onClick={() => handleSort('role')} className="inline-flex items-center gap-0.5 hover:text-slate-200 cursor-pointer">
-                    Vaga <ArrowUpDown className="w-3 h-3 hidden sm:inline" />
-                  </button>
-                </th>
-                <th className="w-8 sm:w-11 py-3 px-0.5 sm:px-1 font-medium text-center">
-                  <span className="sm:hidden" title="Troca rápida">↔</span>
-                  <span className="hidden sm:inline">Troca</span>
-                </th>
-                <th className="hidden sm:table-cell w-11 py-3 px-1.5 font-medium">
-                  <button type="button" onClick={() => handleSort('posicao')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="Pos" />
-                  </button>
-                </th>
-                <th className="py-3 px-1.5 sm:px-2 font-medium">Jogador</th>
-                <th className="hidden sm:table-cell w-9 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('idade')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="Id" />
-                  </button>
-                </th>
-                <th className="w-10 sm:w-11 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('overall')} className="inline-flex items-center gap-1 hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="OVR" />
-                  </button>
-                </th>
-                <th className="hidden lg:table-cell w-10 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('ataque')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="ATA" />
-                  </button>
-                </th>
-                <th className="hidden lg:table-cell w-10 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('defesa')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="DEF" />
-                  </button>
-                </th>
-                <th className="hidden lg:table-cell w-10 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('passe')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="PAS" />
-                  </button>
-                </th>
-                <th className="hidden lg:table-cell w-10 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('fisico')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="FIS" />
-                  </button>
-                </th>
-                <th className="hidden md:table-cell w-10 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('moral')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="MOR" />
-                  </button>
-                </th>
-                <th className="w-11 sm:w-12 py-3 px-1 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('energia')} className="hover:text-slate-200 cursor-pointer">
-                    <GlossaryTerm term="ENE" />
-                  </button>
-                </th>
-                <th className="hidden md:table-cell w-20 xl:w-24 py-3 pl-1.5 pr-4 font-medium text-right">
-                  <button type="button" onClick={() => handleSort('valorMercado')} className="hover:text-slate-200 cursor-pointer">Valor</button>
-                </th>
-                <th className="lg:hidden py-3 pl-0.5 pr-2 w-7 font-medium" aria-label="Expandir detalhes" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {filteredPlayers.length === 0 ? (
-                <tr>
-                  <td colSpan={14} className="py-10 text-center text-slate-400">
-                    Nenhum jogador corresponde aos filtros selecionados.
-                  </td>
-                </tr>
-              ) : (
-                filteredPlayers.map((player) => {
-                  const isStarter = starterSet.has(player.id);
-                  const isBench = benchSet.has(player.id);
-                  const isSelected = selectedPlayer?.id === player.id;
-                  const isSwapSource = swapSourceId === player.id;
-                  const isExpanded = expandedSquadPlayerId === player.id;
-                  const isInjured = player.lesionadoRodadas > 0;
-                  const activeSusps = getActiveSuspensions(player, competitions);
-                  const isSuspended = activeSusps.length > 0;
-                  const isExhausted = player.atributos.energia < 45;
-                  const isTired = player.atributos.energia < 65;
+                  <div className="divide-y divide-slate-800/50">
+                    {section.items.map((player) => {
+                      const isStarter = section.id === 'titulares';
+                      const isReserve = section.id === 'reservas';
+                      const isCaptain = club.tatica.capitaoId === player.id;
+                      const isInjured = player.lesionadoRodadas > 0;
+                      const activeSusps = getActiveSuspensions(player, competitions);
+                      const isSuspendedNext = isPlayerSuspendedForCompetition(
+                        player,
+                        nextCompetitionId
+                      );
+                      const hasOtherCompSusp = !isSuspendedNext && activeSusps.length > 0;
+                      const isExhausted = player.atributos.energia < 45;
+                      const isTired = player.atributos.energia < 65;
+                      const posTag = getDisplayPositionTag(player);
 
-                  return (
-                    <Fragment key={player.id}>
-                      <tr
-                        onClick={() => {
-                          if (swapSourceId) {
-                            executeQuickSwap(swapSourceId, player.id);
-                          } else {
-                            setSelectedPlayerId(player.id);
-                          }
-                        }}
-                        className={`cursor-pointer transition-colors ${
-                          isSwapSource
-                            ? 'bg-amber-500/18'
-                            : isInjured
-                              ? 'bg-rose-950/25 hover:bg-rose-950/35'
-                              : isSelected
-                                ? 'bg-emerald-500/12'
-                                : isStarter
-                                  ? 'bg-slate-800/20 hover:bg-slate-800/45'
-                                  : 'hover:bg-slate-800/35'
-                        }`}
-                      >
-                        <td className="py-2.5 pl-2 sm:pl-4 pr-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleCycleRole(player.id);
-                            }}
-                            title="Alternar entre Titular (XI), Banco (RES) e Não Relacionado"
-                            aria-label={`Alternar vaga de ${player.nome} entre Titular, Reserva e Não Relacionado`}
-                            className={`w-8 sm:w-9 h-6 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer ${
-                              isStarter
-                                ? 'bg-emerald-500 text-slate-950'
-                                : isBench
-                                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                                  : 'bg-slate-800 text-slate-500 hover:text-slate-200'
-                            }`}
-                          >
-                            {isStarter ? 'XI' : isBench ? 'RES' : '—'}
-                          </button>
-                        </td>
-                        <td className="py-2.5 px-0.5 sm:px-1 text-center">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickSwapClick(player.id);
-                            }}
-                            title="Troca rápida por clique"
-                            aria-label={`Iniciar troca rápida com ${player.nome}`}
-                            className={`p-1 sm:p-1.5 rounded transition-colors cursor-pointer ${
-                              isSwapSource
-                                ? 'bg-amber-400 text-slate-950'
-                                : 'text-slate-500 hover:text-emerald-400 hover:bg-slate-800'
-                            }`}
-                          >
-                            <ArrowLeftRight className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                        <td className={`hidden sm:table-cell py-2.5 px-1.5 font-mono font-bold ${getPositionTextColor(player.posicao)}`}>
-                          {player.posicao}
-                        </td>
-                        <td className="py-2.5 px-1.5 sm:px-2 min-w-0">
-                          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                            <span className="hidden sm:inline-block font-mono text-slate-500 w-5 text-right shrink-0">
-                              {player.numeroCamisa}
+                      const badgeClass = isStarter
+                        ? 'bg-emerald-500 text-slate-950'
+                        : isReserve
+                          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                          : 'bg-slate-800 text-slate-400 border border-slate-700/70';
+
+                      return (
+                        <button
+                          key={player.id}
+                          type="button"
+                          data-squad-pos={posTag}
+                          onClick={() => setSwapTargetPlayerId(player.id)}
+                          className={`w-full min-h-[50px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+                            isInjured || (isStarter && isSuspendedNext)
+                              ? 'bg-rose-950/20 hover:bg-rose-950/35'
+                              : 'hover:bg-slate-800/45'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span
+                              className={`w-[54px] text-center py-0.5 rounded text-[10px] font-mono font-bold shrink-0 leading-tight ${badgeClass}`}
+                            >
+                              {section.badgeLabel}
                             </span>
-                            <span className="hidden sm:inline-flex shrink-0">
-                              <PlayerAvatar player={player} club={club} size="xs" />
+                            <span
+                              className={`w-8 font-mono text-[11px] font-bold shrink-0 ${getPositionTextColor(
+                                player.posicao
+                              )}`}
+                            >
+                              {posTag}
                             </span>
-                            <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:gap-1.5">
+                            <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1 min-w-0">
-                                <span className={`sm:hidden font-mono text-[10px] font-bold shrink-0 ${getPositionTextColor(player.posicao)}`}>
-                                  {player.posicao}
-                                </span>
-                                <span className="font-medium text-slate-100 truncate">
+                                <span className="text-xs font-semibold text-slate-100 truncate">
                                   {player.nome}
                                 </span>
-                                {club.tatica.capitaoId === player.id && (
-                                  <span className="font-mono text-[10px] text-amber-400 shrink-0">(C)</span>
+                                {isCaptain && (
+                                  <span className="font-mono text-[10.5px] font-bold text-amber-400 shrink-0">
+                                    (C)
+                                  </span>
                                 )}
                               </div>
+
                               {isInjured && (
-                                <span
-                                  className="text-[10px] font-semibold text-rose-400 truncate shrink-0"
-                                  title={
-                                    player.lesaoDescricao
-                                      ? `${player.lesaoDescricao}${
-                                          player.lesaoRetornoData
-                                            ? ` · retorno prev. ${formatDateShortBR(player.lesaoRetornoData)}`
-                                            : ''
-                                        }`
-                                      : undefined
-                                  }
-                                >
-                                  <span className="hidden sm:inline">· </span>DM{' '}
+                                <div className="text-[10.5px] font-medium text-rose-400 truncate mt-0.5">
+                                  DM{' '}
                                   {player.lesaoGravidade === 'GRAVE'
                                     ? 'Grave'
                                     : player.lesaoGravidade === 'MODERADA'
                                       ? 'Mod.'
                                       : 'Leve'}{' '}
                                   ({player.lesionadoRodadas}j)
-                                </span>
+                                </div>
                               )}
-                              {!isInjured && isSuspended && (
-                                <span className="text-[10px] font-semibold text-amber-400 truncate shrink-0">
-                                  <span className="hidden sm:inline">· </span>Susp.{' '}
+                              {!isInjured && isSuspendedNext && (
+                                <div className="text-[10.5px] font-medium text-rose-400 truncate mt-0.5">
+                                  Susp.{' '}
+                                  {getSuspensionRoundsForCompetition(player, nextCompetitionId)}j
+                                  {nextCompShortName ? ` ${nextCompShortName}` : ''} · fora próx.
+                                  jogo
+                                </div>
+                              )}
+                              {!isInjured && hasOtherCompSusp && (
+                                <div className="text-[10.5px] font-medium text-amber-400 truncate mt-0.5">
+                                  Susp.{' '}
                                   {activeSusps
                                     .map((s) => `${s.jogos}j ${s.compNomeCurto}`)
-                                    .join(', ')}
-                                </span>
+                                    .join(', ')}{' '}
+                                  · liberado
+                                </div>
                               )}
-                              {!isInjured && !isSuspended && isExhausted && (
-                                <span className="text-[10px] font-semibold text-rose-400 shrink-0">
-                                  <span className="hidden sm:inline">· </span>Exausto
-                                </span>
+                              {!isInjured && !isSuspendedNext && !hasOtherCompSusp && isExhausted && (
+                                <div className="text-[10.5px] font-medium text-rose-400 truncate mt-0.5">
+                                  Exausto
+                                </div>
                               )}
-                              {!isInjured && !isSuspended && !isExhausted && isTired && (
-                                <span className="text-[10px] font-semibold text-amber-400 shrink-0">
-                                  <span className="hidden sm:inline">· </span>Cansado
-                                </span>
-                              )}
+                              {!isInjured &&
+                                !isSuspendedNext &&
+                                !hasOtherCompSusp &&
+                                !isExhausted &&
+                                isTired && (
+                                  <div className="text-[10.5px] font-medium text-amber-400 truncate mt-0.5">
+                                    Cansado
+                                  </div>
+                                )}
                             </div>
                           </div>
-                        </td>
-                        <td className="hidden sm:table-cell py-2.5 px-1 text-right font-mono text-slate-400 tabular-nums">
-                          {player.idade}
-                        </td>
-                        <td className={`py-2.5 px-1 text-right font-mono font-bold text-xs sm:text-sm tabular-nums ${getOverallTextColor(player.overall)}`}>
-                          {player.overall}
-                        </td>
-                        <td className={`hidden lg:table-cell py-2.5 px-1 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.ataque)}`}>
-                          {player.atributos.ataque}
-                        </td>
-                        <td className={`hidden lg:table-cell py-2.5 px-1 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.defesa)}`}>
-                          {player.atributos.defesa}
-                        </td>
-                        <td className={`hidden lg:table-cell py-2.5 px-1 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.passe)}`}>
-                          {player.atributos.passe}
-                        </td>
-                        <td className={`hidden lg:table-cell py-2.5 px-1 text-right font-mono tabular-nums ${getAttributeTextColor(player.atributos.fisico)}`}>
-                          {player.atributos.fisico}
-                        </td>
-                        <td
-                          className={`hidden md:table-cell py-2.5 px-1 text-right font-mono tabular-nums ${
-                            player.atributos.moral >= 75
-                              ? 'text-emerald-400'
-                              : player.atributos.moral < 55
-                                ? 'text-rose-400'
-                                : 'text-slate-300'
-                          }`}
-                        >
-                          {player.atributos.moral}
-                        </td>
-                        <td
-                          className={`py-2.5 px-1 text-right font-mono font-semibold tabular-nums ${
-                            isExhausted
-                              ? 'text-rose-400'
-                              : isTired
-                                ? 'text-amber-400'
-                                : 'text-sky-400'
-                          }`}
-                        >
-                          {player.atributos.energia}%
-                        </td>
-                        <td className="hidden md:table-cell py-2.5 pl-1.5 pr-4 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
-                          {formatCurrencyBRL(player.valorMercado, true)}
-                        </td>
-                        <td className="lg:hidden py-2.5 pl-0.5 pr-2 text-right">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedSquadPlayerId(isExpanded ? null : player.id);
-                            }}
-                            aria-label={isExpanded ? 'Recolher detalhes do jogador' : 'Expandir detalhes do jogador'}
-                            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
-                          >
-                              {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                            </button>
-                          </td>
-                        </tr>
 
-                        {isExpanded && (
-                          <tr className="lg:hidden bg-[#0E1420]/90">
-                            <td colSpan={14} className="px-3 py-3 border-t border-slate-800/60">
-                              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <PlayerAvatar player={player} club={club} size="xs" />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-semibold text-slate-100 truncate">
-                                      #{player.numeroCamisa} {player.nome}
-                                    </p>
-                                    <p className="text-[11px] text-slate-400">
-                                      {getPositionFullName(player.posicao)} · {player.idade} anos · Valor{' '}
-                                      <span className="font-mono text-slate-200">
-                                        {formatCurrencyBRL(player.valorMercado, true)}
-                                      </span>
-                                    </p>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedPlayerId(player.id);
-                                  }}
-                                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-emerald-300 cursor-pointer shrink-0"
-                                >
-                                  Ver Ficha
-                                </button>
-                              </div>
-
-                              <div className="grid grid-cols-5 gap-1.5 text-center">
-                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
-                                  <span className="block text-[9px] uppercase text-slate-500">ATA</span>
-                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.ataque)}`}>
-                                    {player.atributos.ataque}
-                                  </span>
-                                </div>
-                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
-                                  <span className="block text-[9px] uppercase text-slate-500">DEF</span>
-                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.defesa)}`}>
-                                    {player.atributos.defesa}
-                                  </span>
-                                </div>
-                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
-                                  <span className="block text-[9px] uppercase text-slate-500">PAS</span>
-                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.passe)}`}>
-                                    {player.atributos.passe}
-                                  </span>
-                                </div>
-                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
-                                  <span className="block text-[9px] uppercase text-slate-500">FIS</span>
-                                  <span className={`font-mono text-xs font-bold tabular-nums ${getAttributeTextColor(player.atributos.fisico)}`}>
-                                    {player.atributos.fisico}
-                                  </span>
-                                </div>
-                                <div className="bg-[#121824] border border-slate-800/80 rounded-md py-1.5 px-1">
-                                  <span className="block text-[9px] uppercase text-slate-500">MOR</span>
-                                  <span
-                                    className={`font-mono text-xs font-bold tabular-nums ${
-                                      player.atributos.moral >= 75
-                                        ? 'text-emerald-400'
-                                        : player.atributos.moral < 55
-                                          ? 'text-rose-400'
-                                          : 'text-slate-200'
-                                    }`}
-                                  >
-                                    {player.atributos.moral}
-                                  </span>
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          <AcronymLegend
-            items={[
-              { term: 'XI / RES', meaning: 'Titular / Reserva' },
-              { term: 'OVR', meaning: 'Overall (nota geral)' },
-              { term: 'ATA/DEF/PAS/FIS', meaning: 'Ataque / Defesa / Passe / Físico' },
-              { term: 'MOR', meaning: 'Moral' },
-              { term: 'ENE', meaning: 'Energia' },
-            ]}
-          />
+                          <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums">
+                            <span
+                              className={`text-xs sm:text-sm font-bold w-6 text-right ${getOverallTextColor(
+                                player.overall
+                              )}`}
+                            >
+                              {player.overall}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold w-9 text-right ${
+                                isExhausted
+                                  ? 'text-rose-400'
+                                  : isTired
+                                    ? 'text-amber-400'
+                                    : 'text-sky-400'
+                              }`}
+                            >
+                              {player.atributos.energia}%
+                            </span>
+                            <ArrowLeftRight
+                              className="w-3.5 h-3.5 text-slate-600 shrink-0"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </section>
       </div>
+
+      {/* Barra temporária de Desfazer (aparece apenas após Auto-Escalar, troca ou aplicação de tática salva) */}
+      {undoSnapshot && (
+        <div
+          className={`fixed inset-x-3 z-30 transition-all duration-300 ease-out md:inset-x-auto md:right-6 md:w-96 ${
+            mobileDockVisible
+              ? 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-5'
+              : 'bottom-[calc(0.75rem+env(safe-area-inset-bottom))] md:bottom-5'
+          }`}
+        >
+          <div
+            role="status"
+            aria-live="polite"
+            className="max-w-md mx-auto rounded-xl bg-[#162033]/96 backdrop-blur-md border border-emerald-500/45 px-3 py-2 flex items-center justify-between gap-2 text-xs shadow-xl"
+          >
+            <span className="text-slate-100 truncate">{undoSnapshot.label}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-emerald-300 font-semibold text-xs cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Desfazer
+              </button>
+              <button
+                type="button"
+                onClick={() => setUndoSnapshot(null)}
+                aria-label="Fechar desfazer"
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Folhas deslizantes e modais */}
+      <TacticsDrawerSheet
+        open={tacticsOpen}
+        club={club}
+        players={players}
+        nextCompetitionId={nextCompetitionId}
+        hasStartersToRest={hasStartersToRest}
+        isAdmin={isAdmin}
+        isCustomSquad={isCustomSquad}
+        onUpdateTactics={onUpdateTactics}
+        onSaveToSlot={handleSaveToSlot}
+        onRenameSlot={handleRenameSlot}
+        onApplySlot={handleApplySlot}
+        onRestTiredStarters={handleRestTiredStarters}
+        onExportSquad={handleExportSquad}
+        onOpenSquadImport={onOpenSquadImport}
+        onClose={() => setTacticsOpen(false)}
+      />
+
+      <MedicalOnlySheet
+        open={medicalOpen}
+        injured={squadMedicalAndSuspensions.injured}
+        injuredStarterIssues={injuredStarterIssues}
+        onSelectPlayer={(playerId) => setDetailsPlayerId(playerId)}
+        onReplaceStarter={handleReplaceSingleStarter}
+        onReplaceAllInjured={() => handleReplaceStarterIssuesByKind('injured')}
+        onClose={() => setMedicalOpen(false)}
+      />
+
+      <SuspensionsOnlySheet
+        open={suspensionsOpen}
+        suspended={squadMedicalAndSuspensions.suspended}
+        suspendedStarterIssues={suspendedStarterIssues}
+        competitions={competitions}
+        nextCompetitionId={nextCompetitionId}
+        onSelectPlayer={(playerId) => setDetailsPlayerId(playerId)}
+        onReplaceStarter={handleReplaceSingleStarter}
+        onReplaceAllSuspended={() => handleReplaceStarterIssuesByKind('suspended')}
+        onClose={() => setSuspensionsOpen(false)}
+      />
+
+      <PlayerSwapSheet
+        open={Boolean(swapTargetPlayer)}
+        targetPlayer={swapTargetPlayer}
+        club={club}
+        players={players}
+        titularesIds={titularesIds}
+        reservasIds={reservasIds}
+        competitions={competitions}
+        nextCompetitionId={nextCompetitionId}
+        nextCompShortName={nextCompShortName}
+        onConfirmSwap={handleConfirmSwap}
+        onOpenPlayerDetails={(player) => setDetailsPlayerId(player.id)}
+        onClose={() => setSwapTargetPlayerId(null)}
+      />
+
+      <PlayerDetailsSheet
+        player={detailsPlayer}
+        club={club}
+        competitions={competitions}
+        onOpenSwap={(player) => setSwapTargetPlayerId(player.id)}
+        onSetCaptain={(playerId) => onUpdateTactics({ ...club.tatica, capitaoId: playerId })}
+        onToggleTransferList={onToggleTransferList}
+        onClose={() => setDetailsPlayerId(null)}
+      />
     </div>
   );
 }
