@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BankLoanLineId,
   BoardResponseOptionId,
   CareerSave,
   Club,
@@ -43,6 +44,7 @@ import {
 } from './engine/transferNegotiation';
 import {
   DirectSaleMode,
+  MIN_USER_SQUAD_SIZE,
   createIncomingOffersForListedPlayer,
   executeDirectSale,
   getTransferWindowStatus,
@@ -56,8 +58,11 @@ import {
   isSponsorContractExpired,
 } from './engine/sponsorshipEngine';
 import {
-  isTransferEmbargoActive,
+  contractBankLoan,
+  isTransferBanActive,
   normalizeLegacyCareerFinances,
+  payOffBankLoanEarly,
+  settleOverdueDebts,
   syncClubFinancialHealth,
 } from './engine/financeEngine';
 import {
@@ -122,10 +127,17 @@ import { AuthModal } from './components/AuthModal';
 import { AppLoader } from './components/AppLoader';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { InCareerTutorialBanner } from './components/OnboardingTutorial';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { useCloudAccount } from './hooks/useCloudAccount';
 import { useOnboardingTutorial } from './hooks/useOnboardingTutorial';
 import { soundEngine } from './engine/soundEffects';
 import { DEFAULT_CLUB_LOGOS } from './data/defaultClubLogos';
+import {
+  getInitialNavSection,
+  readPersistedUIState,
+  syncNavigationUrl,
+  writePersistedUIState,
+} from './utils/uiPersistence';
 
 function getCareerIdFromUrl(): string | null {
   try {
@@ -134,20 +146,6 @@ function getCareerIdFromUrl(): string | null {
     return id || null;
   } catch {
     return null;
-  }
-}
-
-function setCareerIdInUrl(careerId: string | null): void {
-  try {
-    const url = new URL(window.location.href);
-    if (careerId) {
-      url.searchParams.set('career', careerId);
-    } else {
-      url.searchParams.delete('career');
-    }
-    window.history.replaceState({}, '', url.toString());
-  } catch {
-    // ignore history errors
   }
 }
 
@@ -189,10 +187,14 @@ export default function App() {
   const [cachedClubLogos, setCachedClubLogos] = useState<Record<string, string>>(() =>
     readCachedClubLogos()
   );
-  const [preGameEditorOpen, setPreGameEditorOpen] = useState(false);
+  const [preGameEditorOpen, setPreGameEditorOpen] = useState<boolean>(
+    () => readPersistedUIState().preGameEditorOpen
+  );
   const [career, setCareer] = useState<CareerSave | null>(null);
-  const [restoringCareer, setRestoringCareer] = useState<boolean>(() => Boolean(getCareerIdFromUrl()));
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [restoringCareer, setRestoringCareer] = useState<boolean>(() =>
+    Boolean(getCareerIdFromUrl() || readPersistedUIState().lastCareerId)
+  );
+  const [activeSection, setActiveSection] = useState<NavSection>(() => getInitialNavSection());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newGameConfirmOpen, setNewGameConfirmOpen] = useState(false);
   const [seasonSummaryOpen, setSeasonSummaryOpen] = useState(false);
@@ -285,7 +287,7 @@ export default function App() {
     }
   }, [career]);
 
-  // Ao recarregar a página com sessão ativa e ?career=<id>, restaura diretamente do Supabase
+  // Ao recarregar a página ou reabrir o PWA instalado, restaura a última carreira e a tela exata
   useEffect(() => {
     if (cloud.hydrating) return;
     if (!cloud.user) {
@@ -297,15 +299,15 @@ export default function App() {
       setRestoringCareer(false);
       return;
     }
-    const urlCareerId = getCareerIdFromUrl();
-    if (!urlCareerId) {
+    const targetCareerId = getCareerIdFromUrl() ?? readPersistedUIState().lastCareerId;
+    if (!targetCareerId) {
       setRestoringCareer(false);
       return;
     }
 
     restoredCareerAttemptRef.current = true;
     setRestoringCareer(true);
-    void cloud.loadCareerFromCloud(urlCareerId).then((res) => {
+    void cloud.loadCareerFromCloud(targetCareerId).then((res) => {
       if (res.ok && res.career) {
         const migrated = ensureCareerBoardState(
           ensureCareerDevelopmentState(
@@ -316,20 +318,27 @@ export default function App() {
         );
         skipNextAutoSaveRef.current = true;
         setCareer(migrated);
-        setActiveSection('overview');
+        setPreGameEditorOpen(false);
       } else {
-        setCareerIdInUrl(null);
+        writePersistedUIState({ lastCareerId: null });
+        syncNavigationUrl(null, null);
       }
       setRestoringCareer(false);
     });
   }, [cloud.hydrating, cloud.user, cloud.loadCareerFromCloud, career]);
 
-  // Sincroniza ?career=<id> na URL para manter o usuário na carreira ao recarregar
+  // Persiste a tela atual, o editor pré-jogo e a URL (?career=&section=) para sobreviver ao F5 e ao PWA
   useEffect(() => {
-    if (!cloud.hydrating && cloud.user) {
-      setCareerIdInUrl(career?.id ?? null);
+    writePersistedUIState({ activeSection, preGameEditorOpen });
+  }, [activeSection, preGameEditorOpen]);
+
+  useEffect(() => {
+    if (!cloud.hydrating && cloud.user && !restoringCareer) {
+      const careerId = career?.id ?? null;
+      writePersistedUIState({ lastCareerId: careerId });
+      syncNavigationUrl(careerId, careerId ? activeSection : null);
     }
-  }, [career?.id, cloud.hydrating, cloud.user]);
+  }, [career?.id, activeSection, cloud.hydrating, cloud.user, restoringCareer]);
 
   // Auto-persistência EXCLUSIVA no banco de dados (Supabase) com debounce
   useEffect(() => {
@@ -428,7 +437,12 @@ export default function App() {
     freshCareer = ensureCareerBoardState(ensureCareerDevelopmentState(freshCareer));
     skipNextAutoSaveRef.current = true;
     setCareer(freshCareer);
-    setCareerIdInUrl(freshCareer.id);
+    writePersistedUIState({
+      lastCareerId: freshCareer.id,
+      activeSection: 'overview',
+      preGameEditorOpen: false,
+    });
+    syncNavigationUrl(freshCareer.id, 'overview');
     setPreGameEditorOpen(false);
     setActiveSection('overview');
     tutorial.advanceFromStep('choose_club');
@@ -517,7 +531,12 @@ export default function App() {
     }
     cloud.signOut();
     setCareer(null);
-    setCareerIdInUrl(null);
+    writePersistedUIState({
+      lastCareerId: null,
+      activeSection: 'overview',
+      preGameEditorOpen: false,
+    });
+    syncNavigationUrl(null, null);
     setPreGameEditorOpen(false);
     setActiveSection('overview');
     showToast('Você saiu da sua conta.');
@@ -562,7 +581,12 @@ export default function App() {
       );
       skipNextAutoSaveRef.current = true;
       setCareer(migratedCareer);
-      setCareerIdInUrl(migratedCareer.id);
+      writePersistedUIState({
+        lastCareerId: migratedCareer.id,
+        activeSection: 'overview',
+        preGameEditorOpen: false,
+      });
+      syncNavigationUrl(migratedCareer.id, 'overview');
       setPreGameEditorOpen(false);
       setActiveSection('overview');
       showToast('Carreira carregada do banco de dados.');
@@ -577,7 +601,8 @@ export default function App() {
       const res = await cloud.deleteCareerFromCloud(careerId);
       if (res.ok && career?.id === careerId) {
         setCareer(null);
-        setCareerIdInUrl(null);
+        writePersistedUIState({ lastCareerId: null, activeSection: 'overview' });
+        syncNavigationUrl(null, null);
       }
       showToast(
         res.ok ? 'Carreira removida da sua conta.' : (res.error ?? 'Erro ao remover carreira.')
@@ -646,7 +671,13 @@ export default function App() {
       const imported = parseCareerJson(rawJson);
       skipNextAutoSaveRef.current = true;
       setCareer(imported);
-      setCareerIdInUrl(imported.id);
+      writePersistedUIState({
+        lastCareerId: imported.id,
+        activeSection: 'overview',
+        preGameEditorOpen: false,
+      });
+      syncNavigationUrl(imported.id, 'overview');
+      setPreGameEditorOpen(false);
       setActiveSection('overview');
       void cloud.saveCareerToCloud(imported, { silent: true });
       showToast('Save importado e sincronizado com o banco de dados.');
@@ -698,10 +729,20 @@ export default function App() {
     if (!career) return;
     const targetPlayer = career.jogadores.find((p) => p.id === playerId);
     if (!targetPlayer) return;
+    if (targetPlayer.emprestimo) {
+      showToast('Este atleta possui vínculo de empréstimo ativo e não pode ser listado para venda.');
+      return;
+    }
     const willList = !targetPlayer.listadoTransferencia;
 
     const updatedPlayers = career.jogadores.map((p) =>
-      p.id === playerId ? { ...p, listadoTransferencia: willList } : p
+      p.id === playerId
+        ? {
+            ...p,
+            listadoTransferencia: willList,
+            listadoEmprestimo: willList ? false : p.listadoEmprestimo,
+          }
+        : p
     );
 
     let nextOffers = career.propostasRecebidas ?? [];
@@ -716,7 +757,11 @@ export default function App() {
       getTransferWindowStatus(career.temporada.dataAtual).isMarketOpen
     ) {
       const tempCareer: CareerSave = { ...career, jogadores: updatedPlayers };
-      const generated = createIncomingOffersForListedPlayer(tempCareer, targetPlayer, 1);
+      const generated = createIncomingOffersForListedPlayer(
+        tempCareer,
+        { ...targetPlayer, listadoTransferencia: true, listadoEmprestimo: false },
+        1
+      );
       if (generated.offers.length > 0) {
         nextOffers = [...generated.offers, ...nextOffers].slice(0, 40);
         nextNews = upsertNewsItems(nextNews, generated.news, 50);
@@ -724,6 +769,65 @@ export default function App() {
         toastMsg = `${targetPlayer.nome} listado! ${
           buyer ? buyer.nome : 'Um clube'
         } já demonstrou interesse — confira na aba Propostas.`;
+        soundEngine.playNotificationPing();
+      }
+    }
+
+    setCareer({
+      ...career,
+      atualizadoEm: new Date().toISOString(),
+      jogadores: updatedPlayers,
+      propostasRecebidas: nextOffers,
+      noticias: nextNews,
+    });
+    showToast(toastMsg);
+  };
+
+  const handleToggleLoanList = (playerId: string) => {
+    if (!career) return;
+    const targetPlayer = career.jogadores.find((p) => p.id === playerId);
+    if (!targetPlayer) return;
+    if (targetPlayer.emprestimo) {
+      showToast('Este atleta já possui vínculo de empréstimo ativo.');
+      return;
+    }
+    const willLoanList = !targetPlayer.listadoEmprestimo;
+
+    const updatedPlayers = career.jogadores.map((p) =>
+      p.id === playerId
+        ? {
+            ...p,
+            listadoEmprestimo: willLoanList,
+            listadoTransferencia: willLoanList ? false : p.listadoTransferencia,
+          }
+        : p
+    );
+
+    let nextOffers = career.propostasRecebidas ?? [];
+    let nextNews = career.noticias ?? [];
+    let toastMsg = willLoanList
+      ? `${targetPlayer.nome} disponibilizado na lista de empréstimos.`
+      : `${targetPlayer.nome} retirado da lista de empréstimos.`;
+
+    if (
+      willLoanList &&
+      targetPlayer.clubId === career.clubIdUsuario &&
+      getTransferWindowStatus(career.temporada.dataAtual).isMarketOpen
+    ) {
+      const tempCareer: CareerSave = { ...career, jogadores: updatedPlayers };
+      const generated = createIncomingOffersForListedPlayer(
+        tempCareer,
+        { ...targetPlayer, listadoEmprestimo: true, listadoTransferencia: false },
+        1,
+        { allowLoan: true, forceLoan: true }
+      );
+      if (generated.offers.length > 0) {
+        nextOffers = [...generated.offers, ...nextOffers].slice(0, 40);
+        nextNews = upsertNewsItems(nextNews, generated.news, 50);
+        const buyer = career.clubes.find((c) => c.id === generated.offers[0].buyerClubId);
+        toastMsg = `${targetPlayer.nome} listado para empréstimo! ${
+          buyer ? buyer.nome : 'Um clube'
+        } enviou proposta — confira na aba Propostas.`;
         soundEngine.playNotificationPing();
       }
     }
@@ -749,6 +853,18 @@ export default function App() {
     );
     const buyer = career.clubes.find((c) => c.id === offer.buyerClubId);
     if (!player || !buyer) return;
+
+    const userCurrentSquad = career.jogadores.filter((p) => p.clubId === userClub.id);
+    if (userCurrentSquad.length <= MIN_USER_SQUAD_SIZE) {
+      showToast(
+        `Elenco mínimo de ${MIN_USER_SQUAD_SIZE} atletas atingido. Contrate antes de liberar mais jogadores.`
+      );
+      return;
+    }
+    if (player.posicao === 'GOL' && userCurrentSquad.filter((p) => p.posicao === 'GOL').length <= 1) {
+      showToast('Você precisa manter pelo menos 1 goleiro disponível no elenco.');
+      return;
+    }
 
     const isLoanOffer = offer.tipo === 'EMPRESTIMO';
 
@@ -809,6 +925,7 @@ export default function App() {
               clubId: buyer.id,
               numeroCamisa: newBuyerShirt,
               listadoTransferencia: false,
+              listadoEmprestimo: false,
               emprestimo: {
                 clubeOrigemId: userClub.id,
                 clubeDestinoId: buyer.id,
@@ -826,6 +943,7 @@ export default function App() {
               salarioMensal: newPermanentSalary,
               contratoAteAno: career.temporada.ano + newContractYears,
               listadoTransferencia: false,
+              listadoEmprestimo: false,
               pediuTransferencia: false,
               motivoInsatisfacao: undefined,
               emprestimo: null,
@@ -948,7 +1066,13 @@ export default function App() {
       financasEstado: syncClubFinancialHealth(
         nextUserCashAfterOffer,
         career.financasEstado,
-        career.temporada.dataAtual
+        career.temporada.dataAtual,
+        {
+          club: { ...userClub, orcamentoAtual: nextUserCashAfterOffer },
+          activeSponsor: career.patrocinioAtivo ?? null,
+          loans: career.emprestimosBancarios ?? [],
+          obligations: career.obrigacoesTransferencia ?? [],
+        }
       ),
       propostasRecebidas: nextOffers,
       movimentacoesMercado: [marketRecord, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
@@ -1344,7 +1468,13 @@ export default function App() {
       financasEstado: syncClubFinancialHealth(
         nextUserCashAfterSponsor,
         career.financasEstado,
-        currentDate
+        currentDate,
+        {
+          club: { ...userClub, orcamentoAtual: nextUserCashAfterSponsor },
+          activeSponsor: activated,
+          loans: career.emprestimosBancarios ?? [],
+          obligations: career.obrigacoesTransferencia ?? [],
+        }
       ),
       financasHistorico: [...career.financasHistorico, ...newTransactions],
       noticias: upsertNewsItems(career.noticias, newsItem, 50),
@@ -1433,7 +1563,13 @@ export default function App() {
       financasEstado: syncClubFinancialHealth(
         nextUserCashAfterRenew,
         career.financasEstado,
-        currentDate
+        currentDate,
+        {
+          club: { ...userClub, orcamentoAtual: nextUserCashAfterRenew },
+          activeSponsor: activated,
+          loans: career.emprestimosBancarios ?? [],
+          obligations: career.obrigacoesTransferencia ?? [],
+        }
       ),
       financasHistorico: [...career.financasHistorico, ...newTransactions],
       noticias: upsertNewsItems(career.noticias, newsItem, 50),
@@ -1649,17 +1785,27 @@ export default function App() {
   const handleLoanOutPlayer = (
     playerId: string,
     destinationClubId: string,
-    wageCoveragePct: number
-  ) => {
-    if (!career) return;
-    const res = loanOutPlayer(career, playerId, destinationClubId, wageCoveragePct);
+    wageCoveragePct: number,
+    opcaoCompraBRL: number | null = null,
+    taxaEmprestimoBRL = 0
+  ): boolean => {
+    if (!career) return false;
+    const res = loanOutPlayer(
+      career,
+      playerId,
+      destinationClubId,
+      wageCoveragePct,
+      opcaoCompraBRL,
+      taxaEmprestimoBRL
+    );
     if (!res.ok) {
       showToast(res.message);
-      return;
+      return false;
     }
     setCareer(res.career);
     soundEngine.playSaveConfirm();
     showToast(res.message);
+    return true;
   };
 
   const handleRecallLoanedPlayer = (playerId: string) => {
@@ -1674,6 +1820,47 @@ export default function App() {
     showToast(res.message);
   };
 
+  const handleContractBankLoan = (lineId: BankLoanLineId): boolean => {
+    if (!career) return false;
+    const res = contractBankLoan(career, lineId);
+    if (!res.ok) {
+      showToast(res.message);
+      return false;
+    }
+    setCareer(ensureCareerBoardState(res.career));
+    soundEngine.playSaveConfirm();
+    showToast(res.message);
+    return true;
+  };
+
+  const handlePayOffBankLoan = (loanId: string): boolean => {
+    if (!career) return false;
+    const res = payOffBankLoanEarly(career, loanId);
+    if (!res.ok) {
+      showToast(res.message);
+      return false;
+    }
+    setCareer(ensureCareerBoardState(res.career));
+    soundEngine.playSaveConfirm();
+    showToast(res.message);
+    return true;
+  };
+
+  const handleSettleOverdueDebts = (
+    target?: { kind: 'LOAN' | 'OBLIGATION'; id: string }
+  ): boolean => {
+    if (!career) return false;
+    const res = settleOverdueDebts(career, target);
+    if (!res.ok) {
+      showToast(res.message);
+      return false;
+    }
+    setCareer(ensureCareerBoardState(res.career));
+    soundEngine.playSaveConfirm();
+    showToast(res.message);
+    return true;
+  };
+
   const handleCompleteTransfer = (payload: CompletedTransferPayload): boolean => {
     if (!career || !userClub) return false;
     const player = career.jogadores.find((p) => p.id === payload.playerId);
@@ -1682,9 +1869,9 @@ export default function App() {
       return false;
     }
 
-    if (isTransferEmbargoActive(userClub.orcamentoAtual)) {
+    if (isTransferBanActive(career)) {
       showToast(
-        'Contratações bloqueadas pela diretoria: regularize o caixa negativo vendendo atletas ou reduzindo a folha.'
+        'Transfer Ban ativo: compras, empréstimos de entrada e agentes livres estão bloqueados até quitar as pendências em Finanças.'
       );
       return false;
     }
@@ -1707,57 +1894,183 @@ export default function App() {
       ? career.clubes.find((c) => c.id === effectiveSellerClubId)
       : undefined;
 
-    const usedShirts = new Set(userPlayers.map((p) => p.numeroCamisa));
+    const rawSwapIds = Array.from(
+      new Set(payload.swapPlayerIds ?? payload.clubAgreement?.jogadoresTrocaIds ?? [])
+    ).slice(0, 2);
+
+    if (rawSwapIds.length > 0 && (payload.isFreeAgent || !sellerClub)) {
+      showToast('Troca de jogadores só é válida em negociações diretas com outro clube.');
+      return false;
+    }
+
+    const swapPlayers = rawSwapIds
+      .map((id) => career.jogadores.find((p) => p.id === id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    if (swapPlayers.length !== rawSwapIds.length) {
+      showToast('Um dos atletas selecionados para troca não foi encontrado no elenco.');
+      return false;
+    }
+    for (const sp of swapPlayers) {
+      if (sp.clubId !== userClub.id || sp.id === player.id) {
+        showToast(`${sp.nome} não pertence ao seu elenco disponível para troca.`);
+        return false;
+      }
+      if (sp.emprestimo) {
+        showToast(`${sp.nome} está sob vínculo de empréstimo e não pode ser envolvido em troca.`);
+        return false;
+      }
+    }
+
+    const swapIdSet = new Set(swapPlayers.map((sp) => sp.id));
+    if (swapPlayers.length > 0) {
+      const netUserSquadSize = userPlayers.length - swapPlayers.length + 1;
+      if (netUserSquadSize < MIN_USER_SQUAD_SIZE) {
+        showToast(
+          `Esta troca reduziria seu elenco para ${netUserSquadSize} atletas (mínimo permitido: ${MIN_USER_SQUAD_SIZE}).`
+        );
+        return false;
+      }
+      const remainingUserGKs =
+        userPlayers.filter((p) => p.posicao === 'GOL' && !swapIdSet.has(p.id)).length +
+        (player.posicao === 'GOL' ? 1 : 0);
+      if (remainingUserGKs < 1) {
+        showToast('Você precisa manter pelo menos 1 goleiro no elenco após a troca.');
+        return false;
+      }
+    }
+
+    const usedShirts = new Set(
+      userPlayers.filter((p) => !swapIdSet.has(p.id)).map((p) => p.numeroCamisa)
+    );
     let newShirt = player.numeroCamisa;
     while (usedShirts.has(newShirt)) newShirt++;
+
+    const sellerRevenue = sellerClub ? estimateClubMonthlyRevenue(sellerClub) : null;
+    const usedSellerShirts = new Set(
+      sellerClub
+        ? career.jogadores
+            .filter((p) => p.clubId === sellerClub.id && p.id !== player.id)
+            .map((p) => p.numeroCamisa)
+        : []
+    );
+    const swapTransfersById = new Map<
+      string,
+      { numeroCamisa: number; salarioMensal: number; contratoAteAno: number }
+    >();
+    if (sellerClub && sellerRevenue) {
+      for (const sp of swapPlayers) {
+        let assignedShirt = sp.numeroCamisa;
+        if (usedSellerShirts.has(assignedShirt)) {
+          for (let n = 1; n <= 99; n++) {
+            if (!usedSellerShirts.has(n)) {
+              assignedShirt = n;
+              break;
+            }
+          }
+        }
+        usedSellerShirts.add(assignedShirt);
+        const recalculatedSalary = clampSalaryToPositionCap(
+          calculateBaseMonthlySalary(sp.posicao, sp.overall, sp.idade, sellerClub.reputacao, {
+            potencial: sp.potencial,
+            divisao: sellerClub.divisao,
+            clubMonthlyRevenueBRL: sellerRevenue.receitaMensalTotal,
+            isYouthContract: sp.ehBaseOuCoringa && sp.idade <= 19,
+          }),
+          sp.posicao,
+          sellerRevenue.receitaMensalTotal
+        );
+        const contractYears = sp.idade >= 33 ? 1 : sp.idade >= 30 ? 2 : sp.idade <= 23 ? 4 : 3;
+        swapTransfersById.set(sp.id, {
+          numeroCamisa: assignedShirt,
+          salarioMensal: recalculatedSalary,
+          contratoAteAno: career.temporada.ano + contractYears,
+        });
+      }
+    }
 
     const cappedSalary = clampSalaryToPositionCap(
       payload.playerContract.salarioMensal,
       player.posicao
     );
-    const updatedPlayers = career.jogadores.map((p) =>
-      p.id === player.id
-        ? {
-            ...p,
-            clubId: userClub.id,
-            numeroCamisa: newShirt,
-            listadoTransferencia: false,
-            emprestimo: null,
-            salarioMensal: cappedSalary,
-            contratoAteAno: career.temporada.ano + payload.playerContract.anosContrato,
-            clausulaRescisaoBRL:
-              payload.playerContract.clausulaRescisaoBRL ??
-              getPlayerReleaseClauseBRL(p, userClub.reputacao),
-            papelElenco: payload.playerContract.papelElenco,
-            atributos: {
-              ...p.atributos,
-              moral: Math.min(100, p.atributos.moral + 8),
-            },
-          }
-        : p
-    );
+    const updatedPlayers = career.jogadores.map((p) => {
+      if (p.id === player.id) {
+        return {
+          ...p,
+          clubId: userClub.id,
+          numeroCamisa: newShirt,
+          listadoTransferencia: false,
+          listadoEmprestimo: false,
+          pediuTransferencia: false,
+          motivoInsatisfacao: undefined,
+          emprestimo: null,
+          salarioMensal: cappedSalary,
+          contratoAteAno: career.temporada.ano + payload.playerContract.anosContrato,
+          clausulaRescisaoBRL:
+            payload.playerContract.clausulaRescisaoBRL ??
+            getPlayerReleaseClauseBRL(p, userClub.reputacao),
+          papelElenco: payload.playerContract.papelElenco,
+          atributos: {
+            ...p.atributos,
+            moral: Math.min(100, p.atributos.moral + 8),
+          },
+        };
+      }
+      const swapMeta = swapTransfersById.get(p.id);
+      if (swapMeta && sellerClub) {
+        return {
+          ...p,
+          clubId: sellerClub.id,
+          numeroCamisa: swapMeta.numeroCamisa,
+          salarioMensal: swapMeta.salarioMensal,
+          contratoAteAno: swapMeta.contratoAteAno,
+          listadoTransferencia: false,
+          listadoEmprestimo: false,
+          pediuTransferencia: false,
+          motivoInsatisfacao: undefined,
+          emprestimo: null,
+          clausulaRescisaoBRL: getPlayerReleaseClauseBRL(
+            { ...p, salarioMensal: swapMeta.salarioMensal },
+            sellerClub.reputacao
+          ),
+          atributos: {
+            ...p.atributos,
+            moral: Math.min(95, Math.max(66, p.atributos.moral + 4)),
+          },
+        };
+      }
+      return p;
+    });
 
     const clubUpfront = payload.clubAgreement?.valorEntradaBRL ?? 0;
     const updatedClubs = career.clubes.map((c) => {
       if (c.id === userClub.id) {
-        const currentStarters = c.tatica.titularesIds;
+        const nextUserSquad = updatedPlayers.filter((p) => p.clubId === userClub.id);
+        const keptStarters = c.tatica.titularesIds.filter((id) => !swapIdSet.has(id));
+        const nextStarters =
+          keptStarters.length === 11
+            ? keptStarters
+            : selectBestStartingXI(nextUserSquad, c.tatica.formacao);
         const currentBench = (c.tatica.reservasIds ?? []).filter(
-          (id) => id !== player.id && !currentStarters.includes(id)
+          (id) => id !== player.id && !swapIdSet.has(id) && !nextStarters.includes(id)
         );
-        let nextBench = currentBench;
-        if (!currentStarters.includes(player.id)) {
-          if (currentBench.length < MAX_BENCH_SIZE) {
-            nextBench = [player.id, ...currentBench];
+        let nextBench =
+          keptStarters.length === 11
+            ? currentBench
+            : selectBestBench(nextUserSquad, nextStarters, MAX_BENCH_SIZE);
+        if (!nextStarters.includes(player.id) && !nextBench.includes(player.id)) {
+          if (nextBench.length < MAX_BENCH_SIZE) {
+            nextBench = [player.id, ...nextBench];
           } else {
-            const benchPlayers = currentBench
+            const benchPlayers = nextBench
               .map((id) => updatedPlayers.find((p) => p.id === id))
               .filter((p): p is NonNullable<typeof p> => Boolean(p));
             const gkBenchCount = benchPlayers.filter((p) => p.posicao === 'GOL').length;
             const replaceable = benchPlayers
               .filter((p) => !(p.posicao === 'GOL' && gkBenchCount <= 1))
               .sort((a, b) => a.overall - b.overall);
-            const dropId = replaceable[0]?.id ?? currentBench[currentBench.length - 1];
-            nextBench = [player.id, ...currentBench.filter((id) => id !== dropId)].slice(
+            const dropId = replaceable[0]?.id ?? nextBench[nextBench.length - 1];
+            nextBench = [player.id, ...nextBench.filter((id) => id !== dropId)].slice(
               0,
               MAX_BENCH_SIZE
             );
@@ -1768,20 +2081,25 @@ export default function App() {
           orcamentoAtual: Math.max(0, c.orcamentoAtual - upfrontCost),
           tatica: {
             ...c.tatica,
+            titularesIds: nextStarters,
             reservasIds: nextBench,
+            capitaoId:
+              c.tatica.capitaoId && nextStarters.includes(c.tatica.capitaoId)
+                ? c.tatica.capitaoId
+                : nextStarters[0],
           },
         };
       }
       if (sellerClub && c.id === sellerClub.id) {
-        const remainingSellerPlayers = updatedPlayers.filter((p) => p.clubId === sellerClub.id);
-        const bestXI = selectBestStartingXI(remainingSellerPlayers, c.tatica.formacao);
+        const nextSellerPlayers = updatedPlayers.filter((p) => p.clubId === sellerClub.id);
+        const bestXI = selectBestStartingXI(nextSellerPlayers, c.tatica.formacao);
         return {
           ...c,
           orcamentoAtual: c.orcamentoAtual + clubUpfront,
           tatica: {
             ...c.tatica,
             titularesIds: bestXI,
-            reservasIds: selectBestBench(remainingSellerPlayers, bestXI, MAX_BENCH_SIZE),
+            reservasIds: selectBestBench(nextSellerPlayers, bestXI, MAX_BENCH_SIZE),
             capitaoId:
               c.tatica.capitaoId && bestXI.includes(c.tatica.capitaoId)
                 ? c.tatica.capitaoId
@@ -1812,6 +2130,10 @@ export default function App() {
       return c;
     });
 
+    const swapNamesList = swapPlayers.map((sp) => sp.nome).join(' e ');
+    const isSwapDeal = swapPlayers.length > 0;
+    const isPureSwap = isSwapDeal && (payload.clubAgreement?.valorBaseBRL ?? 0) === 0;
+
     const newTransactions: FinancialTransaction[] = [];
     const newObligations: TransferObligation[] = [];
     const ts = Date.now();
@@ -1820,6 +2142,7 @@ export default function App() {
         payload.clubAgreement.formaPagamento === 'PARCELADO'
           ? `parcelado, entrada ${formatCurrencyBRL(clubUpfront, true)}`
           : 'à vista';
+      const swapTag = isSwapDeal ? ` + troca (${swapNamesList})` : '';
       const sellOnTag =
         payload.clubAgreement.percentualVendaFutura > 0
           ? ` + ${payload.clubAgreement.percentualVendaFutura}% revenda`
@@ -1827,7 +2150,7 @@ export default function App() {
       newTransactions.push({
         id: `tx-buy-fee-${ts}`,
         data: career.temporada.dataAtual,
-        descricao: `Contratação de ${player.nome} (${sellerClub?.sigla ?? 'Clube'} · ${modeTag}${sellOnTag})`,
+        descricao: `Contratação de ${player.nome} (${sellerClub?.sigla ?? 'Clube'} · ${modeTag}${swapTag}${sellOnTag})`,
         categoria: 'TRANSFERENCIA',
         valor: -clubUpfront,
       });
@@ -1875,11 +2198,17 @@ export default function App() {
 
     const signingHeadline = payload.isFreeAgent
       ? `${userClub.nome} anuncia a contratação de ${player.nome} sem custos de transferência`
-      : `OFICIAL: ${userClub.nome} fecha a contratação de ${player.nome} junto ao ${sellerClub?.nome ?? 'mercado'}`;
+      : isPureSwap
+        ? `TROCA OFICIAL: ${userClub.nome} acerta chegada de ${player.nome} envolvendo ${swapNamesList}`
+        : isSwapDeal
+          ? `OFICIAL: ${userClub.nome} fecha contratação de ${player.nome} com troca de ${swapNamesList}`
+          : `OFICIAL: ${userClub.nome} fecha a contratação de ${player.nome} junto ao ${sellerClub?.nome ?? 'mercado'}`;
 
     const signingSummary = payload.isFreeAgent
-      ? `${player.posicao} de ${player.idade} anos (OVR ${player.overall}) assina por ${payload.playerContract.anosContrato} ano(s) como ${SQUAD_ROLE_LABELS[payload.playerContract.papelElenco]}, com salário de ${formatCurrencyBRL(payload.playerContract.salarioMensal, true)}/mês${payload.playerContract.luvasBRL > 0 ? ` e ${formatCurrencyBRL(payload.playerContract.luvasBRL, true)} de luvas` : ''}.`
-      : `Negociação concluída em ${formatCurrencyBRL(payload.clubAgreement?.valorBaseBRL ?? 0, true)}${payload.clubAgreement?.bonusMetasBRL ? ` + ${formatCurrencyBRL(payload.clubAgreement.bonusMetasBRL, true)} em metas` : ''}. Vínculo até ${career.temporada.ano + payload.playerContract.anosContrato} (${formatCurrencyBRL(payload.playerContract.salarioMensal, true)}/mês).`;
+      ? `${player.posicao} de ${player.idade} anos (OVR ${player.overall}) assina por ${payload.playerContract.anosContrato} ano(s) como ${SQUAD_ROLE_LABELS[payload.playerContract.papelElenco]}, com salário de ${formatCurrencyBRL(cappedSalary, true)}/mês${payload.playerContract.luvasBRL > 0 ? ` e ${formatCurrencyBRL(payload.playerContract.luvasBRL, true)} de luvas` : ''}.`
+      : isPureSwap
+        ? `Troca direta com o ${sellerClub?.nome ?? 'clube'}: ${swapNamesList} segue(m) em definitivo na negociação sem compensação financeira. ${player.nome} assina até ${career.temporada.ano + payload.playerContract.anosContrato} (${formatCurrencyBRL(cappedSalary, true)}/mês).`
+        : `Negociação concluída em ${formatCurrencyBRL(payload.clubAgreement?.valorBaseBRL ?? 0, true)}${isSwapDeal ? ` + ${swapNamesList} na troca` : ''}${payload.clubAgreement?.bonusMetasBRL ? ` + ${formatCurrencyBRL(payload.clubAgreement.bonusMetasBRL, true)} em metas` : ''}. Vínculo até ${career.temporada.ano + payload.playerContract.anosContrato} (${formatCurrencyBRL(cappedSalary, true)}/mês).`;
 
     const signingNews: NewsItem = {
       id: `news-sign-${ts}`,
@@ -1894,10 +2223,10 @@ export default function App() {
       valor: upfrontCost,
     };
 
-    const marketRecord: MarketTransferRecord = {
+    const incomingMarketRecord: MarketTransferRecord = {
       id: `mkt-sign-${ts}-${player.id.slice(-4)}`,
       data: career.temporada.dataAtual,
-      tipo: payload.isFreeAgent ? 'LIVRE' : 'COMPRA',
+      tipo: isSwapDeal ? 'TROCA' : payload.isFreeAgent ? 'LIVRE' : 'COMPRA',
       playerId: player.id,
       playerNome: player.nome,
       posicao: player.posicao,
@@ -1908,21 +2237,64 @@ export default function App() {
       toClubId: userClub.id,
       toClubNome: userClub.nome,
       valorBRL: payload.clubAgreement?.valorBaseBRL ?? 0,
-      detalhe: payload.isFreeAgent
-        ? `Contrato até ${career.temporada.ano + payload.playerContract.anosContrato}`
-        : payload.clubAgreement?.formaPagamento === 'PARCELADO'
-          ? 'Parcelado'
-          : 'À vista',
+      detalhe: isPureSwap
+        ? `Troca pura (${swapNamesList})`
+        : isSwapDeal
+          ? `Dinheiro + ${swapNamesList}`
+          : payload.isFreeAgent
+            ? `Contrato até ${career.temporada.ano + payload.playerContract.anosContrato}`
+            : payload.clubAgreement?.formaPagamento === 'PARCELADO'
+              ? 'Parcelado'
+              : 'À vista',
       envolveUsuario: true,
     };
+
+    const outgoingSwapRecords: MarketTransferRecord[] =
+      sellerClub
+        ? swapPlayers.map((sp, idx) => ({
+            id: `mkt-swap-out-${ts}-${idx}-${sp.id.slice(-4)}`,
+            data: career.temporada.dataAtual,
+            tipo: 'TROCA' as const,
+            playerId: sp.id,
+            playerNome: sp.nome,
+            posicao: sp.posicao,
+            overall: sp.overall,
+            idade: sp.idade,
+            fromClubId: userClub.id,
+            fromClubNome: userClub.nome,
+            toClubId: sellerClub.id,
+            toClubNome: sellerClub.nome,
+            valorBRL: 0,
+            detalhe: `Envolvido na troca por ${player.nome}`,
+            envolveUsuario: true,
+          }))
+        : [];
+
+    const nextIncomingOffers =
+      swapIdSet.size > 0
+        ? (career.propostasRecebidas ?? []).map((o) =>
+            swapIdSet.has(o.playerId) && o.status === 'PENDENTE'
+              ? {
+                  ...o,
+                  status: 'RECUSADA' as const,
+                  mensagem: 'Atleta envolvido em negociação de troca.',
+                }
+              : o
+          )
+        : (career.propostasRecebidas ?? []);
 
     const nextCareer: CareerSave = {
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: updatedClubs,
       jogadores: updatedPlayers,
+      propostasRecebidas: nextIncomingOffers,
       obrigacoesTransferencia: [...(career.obrigacoesTransferencia ?? []), ...newObligations],
-      movimentacoesMercado: [marketRecord, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
+      movimentacoesMercado: [
+        incomingMarketRecord,
+        ...outgoingSwapRecords,
+        ...(career.movimentacoesMercado ?? []),
+      ].slice(0, 120),
       financasHistorico: [...career.financasHistorico, ...newTransactions],
       noticias: upsertNewsItems(career.noticias, signingNews, 50),
     };
@@ -1934,7 +2306,11 @@ export default function App() {
     skipNextAutoSaveRef.current = true;
     setCareer(nextCareer);
     soundEngine.playSaveConfirm();
-    showToast(`${player.nome} anunciado oficialmente pelo ${userClub.nome} e integrado ao elenco!`);
+    showToast(
+      isSwapDeal
+        ? `${player.nome} anunciado pelo ${userClub.nome}! ${swapNamesList} seguiu(ram) para o ${sellerClub?.nome ?? 'clube'}.`
+        : `${player.nome} anunciado oficialmente pelo ${userClub.nome} e integrado ao elenco!`
+    );
 
     void cloud.saveCareerToCloud(nextCareer, { silent: true }).then((res) => {
       if (!res.ok && res.error) {
@@ -1982,8 +2358,10 @@ export default function App() {
 
   const handleCompleteLoanIn = (payload: CompletedLoanInPayload): boolean => {
     if (!career || !userClub) return false;
-    if (isTransferEmbargoActive(userClub.orcamentoAtual)) {
-      showToast('Contratações bloqueadas: regularize o caixa negativo primeiro.');
+    if (isTransferBanActive(career)) {
+      showToast(
+        'Transfer Ban ativo: empréstimos de entrada bloqueados até quitar pendências em Finanças.'
+      );
       return false;
     }
     const windowStatus = getTransferWindowStatus(career.temporada.dataAtual);
@@ -2125,8 +2503,10 @@ export default function App() {
 
   const handleExerciseLoanBuyOption = (playerId: string) => {
     if (!career || !userClub) return;
-    if (isTransferEmbargoActive(userClub.orcamentoAtual)) {
-      showToast('Contratações bloqueadas: regularize o caixa negativo primeiro.');
+    if (isTransferBanActive(career)) {
+      showToast(
+        'Transfer Ban ativo: opções de compra bloqueadas até regularizar a situação em Finanças.'
+      );
       return;
     }
     const player = career.jogadores.find(
@@ -2382,6 +2762,7 @@ export default function App() {
   if (!cloud.user) {
     return (
       <>
+        <OfflineIndicator />
         <WelcomeScreen
           customClubLogos={customClubLogos}
           onOpenSignUp={() => {
@@ -2420,6 +2801,7 @@ export default function App() {
     if (preGameEditorOpen) {
       return (
         <>
+          <OfflineIndicator />
           <DatabaseEditorView
             mode="pre-game"
             registry={seasonPackRegistry}
@@ -2445,6 +2827,7 @@ export default function App() {
 
     return (
       <>
+        <OfflineIndicator />
         <a
           href="#main-content"
           className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2.5 focus:rounded-lg focus:bg-emerald-500 focus:text-slate-950 focus:font-semibold focus:text-sm"
@@ -2554,6 +2937,7 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
+        <OfflineIndicator />
         <TopBar
           club={userClub}
           activeSection={activeSection}
@@ -2686,6 +3070,9 @@ export default function App() {
               onRejectOffer={handleRejectIncomingOffer}
               onCounterOffer={handleCounterIncomingOffer}
               onToggleTransferList={handleToggleTransferList}
+              onToggleLoanList={handleToggleLoanList}
+              onLoanOutPlayer={handleLoanOutPlayer}
+              onNavigateToFinances={() => setActiveSection('finances')}
             />
           )}
 
@@ -2697,6 +3084,9 @@ export default function App() {
               onSignSponsorOffer={handleSignSponsorOffer}
               onRenewActiveSponsor={handleRenewActiveSponsor}
               onScoutSponsorOffers={handleScoutSponsorOffers}
+              onContractBankLoan={handleContractBankLoan}
+              onPayOffBankLoan={handlePayOffBankLoan}
+              onSettleOverdueDebts={handleSettleOverdueDebts}
               onDismissSalaryMigration={() => {
                 if (!career.financasEstado?.migracaoSalarial) return;
                 setCareer({
@@ -2797,6 +3187,12 @@ export default function App() {
                 onClick={() => {
                   setNewGameConfirmOpen(false);
                   setCareer(null);
+                  writePersistedUIState({
+                    lastCareerId: null,
+                    activeSection: 'overview',
+                    preGameEditorOpen: false,
+                  });
+                  syncNavigationUrl(null, null);
                 }}
                 className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
               >
@@ -2844,7 +3240,8 @@ export default function App() {
           onAcceptOffer={handleAcceptJobOfferAfterDismissal}
           onReturnToMenu={() => {
             setCareer(null);
-            setCareerIdInUrl(null);
+            writePersistedUIState({ lastCareerId: null, activeSection: 'overview' });
+            syncNavigationUrl(null, null);
           }}
         />
       )}

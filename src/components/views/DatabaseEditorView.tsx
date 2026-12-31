@@ -6,19 +6,14 @@ import {
   CheckCircle2,
   CloudUpload,
   Copy,
-  Database,
-  FileSpreadsheet,
   History,
-  Link2,
   Loader2,
   Rocket,
-  Shield,
-  Trophy,
   Undo2,
-  Users,
   X,
   XCircle,
 } from 'lucide-react';
+import { usePersistedState } from '../../utils/uiPersistence';
 import {
   applySeasonTransitions,
   deletePackClub,
@@ -74,7 +69,11 @@ export function DatabaseEditorView({
   onPublishGlobalCloud,
   onClose,
 }: DatabaseEditorViewProps) {
-  const [activeTab, setActiveTab] = useState<EditorTab>('clubs');
+  const [activeTab, setActiveTab] = usePersistedState<EditorTab>(
+    'editor_tab',
+    'clubs',
+    ['clubs', 'players', 'competitions', 'links', 'import-export']
+  );
   const [selectedPackId, setSelectedPackId] = useState<string>(
     () => registry.activePackId || registry.packs[0]?.id || ''
   );
@@ -271,9 +270,6 @@ export function DatabaseEditorView({
                   Voltar
                 </button>
               )}
-              <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
-                <Database className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-              </div>
               <div className="min-w-0">
                 <h1 className="text-lg font-bold tracking-tight text-slate-100 truncate">
                   Editor de Dados — Pacotes de Temporada
@@ -423,27 +419,25 @@ export function DatabaseEditorView({
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             {(
               [
-                { id: 'clubs', label: 'Clubes', icon: Shield },
-                { id: 'players', label: 'Jogadores', icon: Users },
-                { id: 'competitions', label: 'Competições & Temporada', icon: Trophy },
-                { id: 'links', label: 'Manutenção de Links', icon: Link2 },
-                { id: 'import-export', label: 'Importar / Exportar', icon: FileSpreadsheet },
+                { id: 'clubs', label: 'Clubes' },
+                { id: 'players', label: 'Jogadores' },
+                { id: 'competitions', label: 'Competições & Temporada' },
+                { id: 'links', label: 'Manutenção de Links' },
+                { id: 'import-export', label: 'Importar / Exportar' },
               ] as const
             ).map((tab) => {
-              const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     active
                       ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
                       : 'bg-[#0B0F17] text-slate-400 border border-slate-800 hover:text-slate-100'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                   {tab.label}
                 </button>
               );

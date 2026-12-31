@@ -4,12 +4,19 @@ import {
   Briefcase,
   Check,
   RefreshCw,
-  Search,
-  Sparkles,
+  ShieldAlert,
   TrendingUp,
   X,
 } from 'lucide-react';
-import { CareerSave, Club, Player, PlayerPosition, SponsorOffer } from '../../types';
+import {
+  BankLoanContract,
+  BankLoanLineId,
+  CareerSave,
+  Club,
+  Player,
+  PlayerPosition,
+  SponsorOffer,
+} from '../../types';
 import {
   computeClubSquadSummary,
   formatCurrencyBRL,
@@ -25,12 +32,17 @@ import {
   isSponsorContractExpired,
 } from '../../engine/sponsorshipEngine';
 import {
+  BankLoanOffer,
+  MAX_ACTIVE_BANK_LOANS,
   computeClubMonthlyOperatingCosts,
   computeClubMonthlyRevenueEstimate,
+  computeEarlyLoanPayoff,
   estimateAverageHomeMatchday,
   evaluatePayrollHealthImpact,
+  getBankLoanLineOffers,
+  getClubCreditProfile,
   getFinancialCategoryLabel,
-  syncClubFinancialHealth,
+  syncCareerFinancialHealth,
 } from '../../engine/financeEngine';
 import { getPositionSalaryCapBRL } from '../../engine/salaryEngine';
 import { EmptyStateCard } from '../EmptyStateCard';
@@ -42,6 +54,9 @@ interface FinancesViewProps {
   onSignSponsorOffer?: (offer: SponsorOffer) => boolean | void;
   onRenewActiveSponsor?: () => boolean | void;
   onScoutSponsorOffers?: () => void;
+  onContractBankLoan?: (lineId: BankLoanLineId) => boolean | void;
+  onPayOffBankLoan?: (loanId: string) => boolean | void;
+  onSettleOverdueDebts?: (target?: { kind: 'LOAN' | 'OBLIGATION'; id: string }) => boolean | void;
   onDismissSalaryMigration?: () => void;
 }
 
@@ -52,10 +67,15 @@ export function FinancesView({
   onSignSponsorOffer,
   onRenewActiveSponsor,
   onScoutSponsorOffers,
+  onContractBankLoan,
+  onPayOffBankLoan,
+  onSettleOverdueDebts,
   onDismissSalaryMigration,
 }: FinancesViewProps) {
   const [confirmOffer, setConfirmOffer] = useState<SponsorOffer | null>(null);
   const [confirmRenewalOpen, setConfirmRenewalOpen] = useState(false);
+  const [confirmLoanOffer, setConfirmLoanOffer] = useState<BankLoanOffer | null>(null);
+  const [confirmPayoffLoan, setConfirmPayoffLoan] = useState<BankLoanContract | null>(null);
 
   const summary = useMemo(
     () => computeClubSquadSummary(userClub, userPlayers),
@@ -118,77 +138,226 @@ export function FinancesView({
     [userClub, userPlayers, activeSponsor, sponsorExpired, career.jogadores]
   );
   const financialHealth = useMemo(
-    () => syncClubFinancialHealth(userClub.orcamentoAtual, career.financasEstado, currentDate),
-    [userClub.orcamentoAtual, career.financasEstado, currentDate]
+    () => syncCareerFinancialHealth(career, currentDate),
+    [career, currentDate]
   );
+  const activeSponsorValid = activeSponsor && !sponsorExpired ? activeSponsor : null;
+  const bankLoans = useMemo(() => career.emprestimosBancarios ?? [], [career.emprestimosBancarios]);
+  const activeBankLoans = useMemo(
+    () => bankLoans.filter((l) => l.status !== 'QUITADO'),
+    [bankLoans]
+  );
+  const transferInstallments = useMemo(
+    () =>
+      (career.obrigacoesTransferencia ?? []).filter(
+        (ob) =>
+          ob.tipo === 'PARCELA' &&
+          ((ob.parcelasRestantes ?? 0) > 0 || (ob.valorAtrasadoBRL ?? 0) > 0)
+      ),
+    [career.obrigacoesTransferencia]
+  );
+  const creditProfile = useMemo(
+    () =>
+      getClubCreditProfile(
+        userClub,
+        activeSponsorValid,
+        bankLoans,
+        career.obrigacoesTransferencia ?? []
+      ),
+    [userClub, activeSponsorValid, bankLoans, career.obrigacoesTransferencia]
+  );
+  const loanLineOffers = useMemo(
+    () =>
+      getBankLoanLineOffers(
+        userClub,
+        activeSponsorValid,
+        bankLoans,
+        career.obrigacoesTransferencia ?? []
+      ),
+    [userClub, activeSponsorValid, bankLoans, career.obrigacoesTransferencia]
+  );
+  const overdueItems = useMemo(() => {
+    const items: Array<{
+      kind: 'LOAN' | 'OBLIGATION';
+      id: string;
+      credor: string;
+      detalhe: string;
+      meses: number;
+      valorBRL: number;
+    }> = [];
+    for (const ob of transferInstallments) {
+      if ((ob.valorAtrasadoBRL ?? 0) > 0) {
+        items.push({
+          kind: 'OBLIGATION',
+          id: ob.id,
+          credor: ob.otherClubNome,
+          detalhe: `Parcela de transferência (${ob.playerNome})`,
+          meses: Math.max(1, ob.mesesEmAtraso ?? 1),
+          valorBRL: ob.valorAtrasadoBRL ?? 0,
+        });
+      }
+    }
+    for (const loan of activeBankLoans) {
+      if (loan.valorAtrasadoBRL > 0) {
+        items.push({
+          kind: 'LOAN',
+          id: loan.id,
+          credor: loan.bancoNome,
+          detalhe: `${loan.linhaLabel} (parcela vencida)`,
+          meses: Math.max(1, loan.mesesEmAtraso),
+          valorBRL: loan.valorAtrasadoBRL,
+        });
+      }
+    }
+    return items;
+  }, [transferInstallments, activeBankLoans]);
+
+  const transferBan = financialHealth.transferBan;
+  const isBanActive = Boolean(transferBan?.ativo);
   const salaryMigration = career.financasEstado?.migracaoSalarial;
   const showSalaryMigrationNotice = Boolean(
     salaryMigration &&
       !salaryMigration.dispensado &&
       (salaryMigration.ajustadosUsuario.length > 0 || salaryMigration.totalAjustadosGlobal > 0)
   );
-  const totalFixedMonthlyOutflow = summary.folhaMensal + monthlyOps.totalMensal;
+  const totalFixedMonthlyOutflow =
+    summary.folhaMensal +
+    monthlyOps.totalMensal +
+    creditProfile.parcelaMensalBancosBRL +
+    creditProfile.parcelaMensalTransferenciasBRL;
   const projectedMonthlyBalance = revenueEstimate.receitaMensalTotal - totalFixedMonthlyOutflow;
 
   const confirmNetImpact = confirmOffer ? confirmOffer.luvasAssinaturaBRL - currentBreakFee : 0;
   const canAffordSwitch =
     !confirmOffer || userClub.orcamentoAtual + confirmOffer.luvasAssinaturaBRL >= currentBreakFee;
 
+  const payoffPreview = confirmPayoffLoan ? computeEarlyLoanPayoff(confirmPayoffLoan) : null;
+  const canAffordPayoff =
+    !payoffPreview || userClub.orcamentoAtual >= payoffPreview.totalQuitarBRL;
+
+  const canSettleAllOverdue =
+    creditProfile.dividaTotalAtrasadaBRL > 0 &&
+    userClub.orcamentoAtual >= creditProfile.dividaTotalAtrasadaBRL;
+
   return (
     <div className="space-y-6">
-      {/* Financial Crisis / Board Embargo Banner */}
-      {financialHealth.nivelCrise !== 'SAUDAVEL' && (
-        <section className="bg-rose-950/35 border border-rose-500/45 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <div className="text-sm font-bold text-rose-200">
+      {/* Transfer Ban / Financial Crisis Banner */}
+      {(isBanActive || financialHealth.nivelCrise !== 'SAUDAVEL') && (
+        <section
+          className={`rounded-xl px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border ${
+            isBanActive || financialHealth.nivelCrise === 'RISCO_DEMISSAO'
+              ? 'bg-rose-950/30 border-rose-500/40'
+              : 'bg-amber-950/20 border-amber-500/35'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            {isBanActive ? (
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-0.5 min-w-0">
+              <div
+                className={`text-xs sm:text-sm font-bold ${
+                  isBanActive || financialHealth.nivelCrise === 'RISCO_DEMISSAO'
+                    ? 'text-rose-200'
+                    : 'text-amber-200'
+                }`}
+              >
                 {financialHealth.nivelCrise === 'RISCO_DEMISSAO'
-                  ? 'Risco Iminente de Demissão — Insolvência Financeira'
-                  : financialHealth.nivelCrise === 'CRITICO'
-                    ? 'Crise Financeira — Alerta Crítico da Diretoria'
-                    : 'Alerta da Diretoria — Caixa Negativo'}
+                  ? 'Insolvência Grave — Transfer Ban e Risco de Demissão'
+                  : isBanActive
+                    ? `Transfer Ban Ativo — ${
+                        transferBan?.motivo === 'CALOTE_TRANSFERENCIA'
+                          ? 'Calote CNRD'
+                          : transferBan?.motivo === 'CALOTE_BANCARIO'
+                            ? 'Inadimplência Bancária'
+                            : 'Caixa Negativo Prolongado'
+                      }`
+                    : userClub.orcamentoAtual < 0
+                      ? 'Alerta Financeiro — Caixa Negativo'
+                      : `Alerta Financeiro — Crédito em ${creditProfile.percentualUtilizado}% do Limite`}
               </div>
-              <p className="text-xs text-rose-200/80 leading-relaxed">
-                Novas contratações estão <strong className="text-white">bloqueadas</strong> até o
-                saldo voltar ao positivo. Venda jogadores ou reduza a folha salarial para evitar
-                demissão.
+              <p
+                className={`text-xs leading-snug ${
+                  isBanActive || financialHealth.nivelCrise === 'RISCO_DEMISSAO'
+                    ? 'text-rose-200/85'
+                    : 'text-amber-200/85'
+                }`}
+              >
+                {isBanActive && transferBan
+                  ? transferBan.descricao
+                  : userClub.orcamentoAtual < 0
+                    ? 'Um 2º mês seguido no negativo ou atraso de parcela ativa Transfer Ban. Use crédito bancário ou negocie atletas.'
+                    : 'Dívida bancária acima de 65% do limite. Mantenha parcelas em dia e amortize quando possível.'}
               </p>
             </div>
           </div>
-          <div className="flex sm:flex-col items-center sm:items-end gap-3 sm:gap-1 shrink-0 font-mono text-xs tabular-nums">
-            <span className="text-rose-300 font-semibold">
-              {financialHealth.mesesCaixaNegativoConsecutivos > 0
-                ? `${financialHealth.mesesCaixaNegativoConsecutivos} mês(es) no vermelho`
-                : 'Déficit em curso'}
-            </span>
-            <span className="text-[11px] text-rose-400">
-              Risco de demissão: {financialHealth.riscoDemissaoFinanceira}%
-            </span>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0 font-mono text-xs tabular-nums">
+            <div className="flex items-center gap-2.5 text-[11px]">
+              <span
+                className={
+                  isBanActive || financialHealth.nivelCrise === 'RISCO_DEMISSAO'
+                    ? 'text-rose-300 font-semibold'
+                    : 'text-amber-300 font-semibold'
+                }
+              >
+                {isBanActive && (transferBan?.dividaPendenteBRL ?? 0) > 0
+                  ? `Pendência ${formatCurrencyBRL(transferBan!.dividaPendenteBRL, true)}`
+                  : financialHealth.mesesCaixaNegativoConsecutivos > 0
+                    ? `${financialHealth.mesesCaixaNegativoConsecutivos} mês(es) no vermelho`
+                    : `Uso ${creditProfile.percentualUtilizado}%`}
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span
+                className={
+                  financialHealth.nivelCrise === 'RISCO_DEMISSAO'
+                    ? 'text-rose-400 font-semibold'
+                    : 'text-slate-400'
+                }
+              >
+                Risco {financialHealth.riscoDemissaoFinanceira}%
+              </span>
+            </div>
+
+            {canSettleAllOverdue && onSettleOverdueDebts ? (
+              <button
+                type="button"
+                onClick={() => onSettleOverdueDebts()}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-sans font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+              >
+                Quitar ({formatCurrencyBRL(creditProfile.dividaTotalAtrasadaBRL, true)})
+              </button>
+            ) : (
+              <a
+                href="#credito-bancario"
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-sans font-semibold text-xs whitespace-nowrap transition-colors"
+              >
+                Crédito Bancário
+              </a>
+            )}
           </div>
         </section>
       )}
 
       {/* Salary Scale Migration Notice (Legacy Save Adjustment) */}
       {showSalaryMigrationNotice && salaryMigration && (
-        <section className="bg-sky-950/30 border border-sky-500/40 rounded-2xl p-4 sm:p-5 space-y-3">
+        <section className="bg-sky-950/25 border border-sky-500/35 rounded-xl px-4 py-3 space-y-3">
           <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <Sparkles className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="text-sm font-bold text-sky-100">
-                  Readequação Salarial Aplicada — Novos Tetos por Posição
-                </div>
-                <p className="text-xs text-sky-200/85 leading-relaxed">
-                  Contratos vigentes acima dos tetos oficiais (ATA R$ 2,0M · MEI R$ 1,5M · ZAG/LAT R$ 1,0M · GOL R$ 800 mil) foram readequados automaticamente sem perder histórico do save.
-                  {salaryMigration.totalAjustadosGlobal > 0 && (
-                    <>
-                      {' '}
-                      Total ajustado no campeonato: <strong>{salaryMigration.totalAjustadosGlobal} atleta(s)</strong>.
-                    </>
-                  )}
-                </p>
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs sm:text-sm font-bold text-sky-100">
+                Readequação Salarial Aplicada — Novos Tetos por Posição
               </div>
+              <p className="text-xs text-sky-200/80 leading-snug">
+                Contratos acima dos tetos oficiais (ATA R$ 2,0M · MEI R$ 1,5M · ZAG/LAT R$ 1,0M · GOL R$ 800 mil) foram readequados.
+                {salaryMigration.totalAjustadosGlobal > 0 && (
+                  <>
+                    {' '}
+                    Ajustados: <strong>{salaryMigration.totalAjustadosGlobal} atleta(s)</strong>.
+                  </>
+                )}
+              </p>
             </div>
             {onDismissSalaryMigration && (
               <button
@@ -262,29 +431,40 @@ export function FinancesView({
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
           <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
-            Custo Fixo / Mês
+            Compromisso / Mês
           </div>
           <div className="font-mono text-lg sm:text-2xl font-bold text-rose-300 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
             -{formatCurrencyBRL(totalFixedMonthlyOutflow, true)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
             Folha {formatCurrencyBRL(summary.folhaMensal, true)} · Ops {formatCurrencyBRL(monthlyOps.totalMensal, true)}
+            {creditProfile.parcelaMensalBancosBRL > 0
+              ? ` · Bancos ${formatCurrencyBRL(creditProfile.parcelaMensalBancosBRL, true)}`
+              : ''}
           </div>
         </div>
 
         <div className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between min-h-[104px] sm:min-h-[112px]">
           <div className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">
-            Patrocínio / Ano
+            Dívida Bancária
           </div>
-          <div className="font-mono text-lg sm:text-2xl font-bold text-sky-400 mt-1.5 tabular-nums tracking-tight whitespace-nowrap">
-            {activeSponsor && !sponsorExpired
-              ? formatCurrencyBRL(activeSponsor.valorAnualBRL, true)
-              : 'Sem contrato'}
+          <div
+            className={`font-mono text-lg sm:text-2xl font-bold mt-1.5 tabular-nums tracking-tight whitespace-nowrap ${
+              creditProfile.dividaAtrasadaBancosBRL > 0
+                ? 'text-rose-400'
+                : creditProfile.percentualUtilizado > 65
+                  ? 'text-amber-300'
+                  : creditProfile.dividaPrincipalAtivaBRL > 0
+                    ? 'text-slate-100'
+                    : 'text-emerald-400'
+            }`}
+          >
+            {creditProfile.dividaPrincipalAtivaBRL > 0
+              ? formatCurrencyBRL(creditProfile.dividaPrincipalAtivaBRL, true)
+              : 'Livre'}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1.5 truncate">
-            {activeSponsor && !sponsorExpired
-              ? `${activeSponsor.empresa} · ${formatCurrencyBRL(activeSponsor.valorMensalBRL, true)}/mês`
-              : 'Assine um patrocinador abaixo'}
+          <div className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+            Disp. {formatCurrencyBRL(creditProfile.limiteDisponivelBRL, true)} · {creditProfile.percentualUtilizado}% lim.
           </div>
         </div>
 
@@ -395,13 +575,356 @@ export function FinancesView({
         </div>
       </section>
 
+      {/* Bank Credit Lines, Overdue Debts & Active Loans */}
+      <section
+        id="credito-bancario"
+        className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-slate-100">
+            Crédito Bancário &amp; Gestão de Dívidas
+          </h2>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-400">
+            <span>Limite: {formatCurrencyBRL(creditProfile.limiteTotalBRL, true)}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Contratos: {creditProfile.contratosAtivos}/{MAX_ACTIVE_BANK_LOANS}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                creditProfile.podeContratarNovoCredito ? 'text-emerald-400' : 'text-rose-400'
+              }
+            >
+              {creditProfile.podeContratarNovoCredito ? 'Crédito aprovado' : 'Crédito bloqueado'}
+            </span>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-6">
+          {/* Credit Limit Bar */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="text-slate-300 font-medium">
+                Limite de Crédito Utilizado ({creditProfile.percentualUtilizado}%)
+              </span>
+              <span className="font-mono text-slate-300">
+                Em uso: {formatCurrencyBRL(creditProfile.dividaPrincipalAtivaBRL, true)} · Disponível:{' '}
+                <strong className="text-emerald-400">
+                  {formatCurrencyBRL(creditProfile.limiteDisponivelBRL, true)}
+                </strong>
+              </span>
+            </div>
+            <div className="relative h-2 bg-[#0B0F17] rounded-full overflow-hidden border border-slate-800">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  creditProfile.percentualUtilizado >= 90
+                    ? 'bg-rose-500'
+                    : creditProfile.percentualUtilizado > 65
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.min(100, creditProfile.percentualUtilizado)}%` }}
+              />
+            </div>
+            {creditProfile.motivoBloqueioCredito && (
+              <p className="text-xs text-rose-300">{creditProfile.motivoBloqueioCredito}</p>
+            )}
+          </div>
+
+          {/* Overdue Debts Settlement Block */}
+          {overdueItems.length > 0 && (
+            <div className="pt-4 border-t border-slate-800/80 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-rose-200">
+                    Pendências em Atraso ({overdueItems.length}) — Causa do Transfer Ban
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Parcelas vencidas sofrem mora mensal de 2% e mantêm o Transfer Ban ativo até quitação.
+                  </p>
+                </div>
+                {onSettleOverdueDebts && (
+                  <button
+                    type="button"
+                    disabled={!canSettleAllOverdue}
+                    onClick={() => onSettleOverdueDebts()}
+                    className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    Quitar Tudo ({formatCurrencyBRL(creditProfile.dividaTotalAtrasadaBRL, true)})
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto border border-rose-500/30 rounded-xl bg-[#0B0F17]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800/80 text-slate-400">
+                      <th className="py-2.5 pl-4 pr-2 font-medium">Credor</th>
+                      <th className="py-2.5 px-2 font-medium">Origem</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Atraso</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Valor Vencido</th>
+                      <th className="py-2.5 pl-2 pr-4 font-medium text-right">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {overdueItems.map((item) => {
+                      const canAffordItem = userClub.orcamentoAtual >= item.valorBRL;
+                      return (
+                        <tr key={`${item.kind}-${item.id}`} className="hover:bg-slate-800/25">
+                          <td className="py-2.5 pl-4 pr-2 font-semibold text-slate-100">
+                            {item.credor}
+                          </td>
+                          <td className="py-2.5 px-2 text-slate-300">{item.detalhe}</td>
+                          <td className="py-2.5 px-2 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
+                            {item.meses} mês(es)
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono font-bold text-rose-400 tabular-nums whitespace-nowrap">
+                            {formatCurrencyBRL(item.valorBRL, true)}
+                          </td>
+                          <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                            {onSettleOverdueDebts && (
+                              <button
+                                type="button"
+                                disabled={!canAffordItem}
+                                onClick={() =>
+                                  onSettleOverdueDebts({ kind: item.kind, id: item.id })
+                                }
+                                title={
+                                  canAffordItem
+                                    ? 'Quitar esta pendência agora'
+                                    : 'Saldo insuficiente — contrate uma linha de crédito ou venda um atleta'
+                                }
+                                className="px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/35 text-emerald-300 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                Quitar
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 3 Structured Credit Lines */}
+          <div className="pt-4 border-t border-slate-800/80 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Linhas de Crédito Disponíveis (3 Modalidades)
+              </h3>
+              <span className="text-xs text-slate-400">
+                Parcelas fixas (Tabela Price) · Quitação antecipada isenta de juros futuros
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+              {loanLineOffers.map((offer) => (
+                <div
+                  key={offer.linha}
+                  className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2.5">
+                    <div className="text-xs text-slate-400 font-mono tabular-nums">
+                      <span>{offer.prazoMeses} meses</span>
+                      <span className="mx-1.5 text-slate-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-amber-300">
+                        {(offer.taxaJurosMensal * 100).toFixed(2).replace('.', ',')}% a.m.
+                      </span>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-100">{offer.titulo}</h4>
+                      <div className="text-xs text-slate-400 mt-0.5">{offer.bancoNome}</div>
+                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                        {offer.subtitulo}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-slate-800/80 text-xs font-mono tabular-nums">
+                      <div>
+                        <div className="text-[11px] font-sans text-slate-500">Valor Liberado</div>
+                        <div className="text-emerald-400 font-bold mt-0.5">
+                          {formatCurrencyBRL(offer.valorBRL, true)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] font-sans text-slate-500">Parcela / Mês</div>
+                        <div className="text-slate-100 font-semibold mt-0.5">
+                          {formatCurrencyBRL(offer.parcelaMensalBRL, true)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] font-sans text-slate-500">Total a Pagar</div>
+                        <div className="text-slate-300 mt-0.5">
+                          {formatCurrencyBRL(offer.totalPagarBRL, true)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] font-sans text-slate-500">Juros Totais</div>
+                        <div className="text-amber-300/90 mt-0.5">
+                          {formatCurrencyBRL(offer.totalJurosBRL, true)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!offer.disponivel || !onContractBankLoan}
+                    onClick={() => setConfirmLoanOffer(offer)}
+                    title={offer.motivoIndisponivel}
+                    className="w-full py-2 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    {offer.disponivel ? 'Contratar Crédito' : 'Indisponível'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Active Bank Loans Table */}
+          <div className="pt-4 border-t border-slate-800/80 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">
+                Empréstimos Bancários Ativos ({activeBankLoans.length})
+              </h3>
+              {creditProfile.parcelaMensalBancosBRL > 0 && (
+                <span className="text-xs font-mono tabular-nums text-rose-300">
+                  Serviço mensal: -{formatCurrencyBRL(creditProfile.parcelaMensalBancosBRL, true)}/mês
+                </span>
+              )}
+            </div>
+
+            {activeBankLoans.length === 0 ? (
+              <p className="text-xs text-slate-400 py-2">
+                Nenhum empréstimo bancário ativo no momento — o clube está livre de dívidas com bancos.
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-800 rounded-xl bg-[#0B0F17]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800/80 text-slate-400">
+                      <th className="py-2.5 pl-4 pr-2 font-medium">Linha / Banco</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Principal Rest.</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Parcela / Mês</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Parcelas</th>
+                      <th className="py-2.5 px-2 font-medium">Situação</th>
+                      <th className="py-2.5 pl-2 pr-4 font-medium text-right">Amortização</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {activeBankLoans.map((loan) => {
+                      const preview = computeEarlyLoanPayoff(loan);
+                      const canPayOff = userClub.orcamentoAtual >= preview.totalQuitarBRL;
+                      return (
+                        <tr key={loan.id} className="hover:bg-slate-800/25">
+                          <td className="py-2.5 pl-4 pr-2">
+                            <div className="font-semibold text-slate-100">{loan.linhaLabel}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {loan.bancoNome} · {(loan.taxaJurosMensal * 100).toFixed(2).replace('.', ',')}% a.m.
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                            {formatCurrencyBRL(loan.saldoPrincipalBRL, true)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
+                            -{formatCurrencyBRL(loan.parcelaMensalBRL, true)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                            {loan.parcelasPagas}/{loan.totalParcelas}
+                          </td>
+                          <td className="py-2.5 px-2 whitespace-nowrap">
+                            {loan.valorAtrasadoBRL > 0 ? (
+                              <span className="text-rose-400 font-semibold font-mono tabular-nums">
+                                Em atraso ({formatCurrencyBRL(loan.valorAtrasadoBRL, true)})
+                              </span>
+                            ) : (
+                              <span className="text-emerald-400 font-medium">Em dia</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                            {onPayOffBankLoan && (
+                              <button
+                                type="button"
+                                disabled={!canPayOff}
+                                onClick={() => setConfirmPayoffLoan(loan)}
+                                title={
+                                  canPayOff
+                                    ? `Quitar por ${formatCurrencyBRL(preview.totalQuitarBRL, true)}`
+                                    : `Saldo insuficiente (necessário ${formatCurrencyBRL(preview.totalQuitarBRL, true)})`
+                                }
+                                className="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-100 font-semibold text-xs whitespace-nowrap transition-colors cursor-pointer"
+                              >
+                                Quitar Antecipado
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Upcoming Transfer Installments (CNRD visibility) */}
+          {transferInstallments.length > 0 && (
+            <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Parcelas de Compras em Aberto ({transferInstallments.length})
+                </h3>
+                <span className="text-xs text-slate-400">
+                  Falta de caixa no fechamento mensal gera calote CNRD e Transfer Ban
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-slate-800 rounded-xl bg-[#0B0F17]">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800/80 text-slate-400">
+                      <th className="py-2.5 pl-4 pr-2 font-medium">Atleta / Credor</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Parcela / Mês</th>
+                      <th className="py-2.5 px-2 font-medium text-right">Restantes</th>
+                      <th className="py-2.5 pl-2 pr-4 font-medium text-right">Saldo Restante</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {transferInstallments.map((ob) => (
+                      <tr key={ob.id} className="hover:bg-slate-800/25">
+                        <td className="py-2.5 pl-4 pr-2">
+                          <span className="font-semibold text-slate-100">{ob.playerNome}</span>
+                          <span className="text-slate-500"> · {ob.otherClubNome}</span>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-rose-300 tabular-nums whitespace-nowrap">
+                          -{formatCurrencyBRL(ob.parcelaMensalBRL ?? 0, true)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                          {ob.parcelasRestantes ?? 0}x
+                        </td>
+                        <td className="py-2.5 pl-2 pr-4 text-right font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                          {formatCurrencyBRL(ob.valorRestanteBRL, true)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Master Sponsorship Management */}
       <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Briefcase className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Patrocínio Master</h2>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">Patrocínio Master</h2>
           <div className="flex items-center gap-2">
             <span className="text-xs text-slate-500 font-mono tabular-nums hidden sm:inline">
               Reputação do Clube: {userClub.reputacao}/100
@@ -409,10 +932,9 @@ export function FinancesView({
             <button
               type="button"
               onClick={() => onScoutSponsorOffers?.()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
             >
-              <Search className="w-3.5 h-3.5 text-emerald-400" />
-              Buscar Propostas no Mercado
+              Buscar Propostas
             </button>
           </div>
         </div>
@@ -516,9 +1038,8 @@ export function FinancesView({
               <button
                 type="button"
                 onClick={() => onScoutSponsorOffers?.()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
                 Buscar Patrocinadores
               </button>
             </div>
@@ -648,10 +1169,7 @@ export function FinancesView({
                           }`}
                         >
                           {currentBreakFee > 0 ? (
-                            <>
-                              <TrendingUp className="w-3.5 h-3.5" />
-                              Quebrar Contrato e Assinar
-                            </>
+                            'Quebrar Contrato e Assinar'
                           ) : (
                             <>
                               <Check className="w-3.5 h-3.5" />
@@ -977,6 +1495,178 @@ export function FinancesView({
                 className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 cursor-pointer"
               >
                 Confirmar Renovação
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Contract Bank Loan Modal */}
+      {confirmLoanOffer && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs text-slate-400">{confirmLoanOffer.bancoNome}</div>
+                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                  Confirmar {confirmLoanOffer.titulo}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmLoanOffer(null)}
+                aria-label="Fechar confirmação de empréstimo bancário"
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs tabular-nums">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Valor Creditado Agora</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  +{formatCurrencyBRL(confirmLoanOffer.valorBRL, true)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Novo Saldo em Caixa</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    userClub.orcamentoAtual + confirmLoanOffer.valorBRL >= 0
+                      ? 'text-emerald-300'
+                      : 'text-rose-300'
+                  }`}
+                >
+                  {formatCurrencyBRL(userClub.orcamentoAtual + confirmLoanOffer.valorBRL, true)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                <span className="text-slate-400">Prazo e Taxa</span>
+                <span className="font-mono text-slate-200">
+                  {confirmLoanOffer.prazoMeses}x · {(confirmLoanOffer.taxaJurosMensal * 100).toFixed(2).replace('.', ',')}% a.m.
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Parcela Mensal Fixa</span>
+                <span className="font-mono font-semibold text-rose-300">
+                  -{formatCurrencyBRL(confirmLoanOffer.parcelaMensalBRL, true)}/mês
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Total com Juros</span>
+                <span className="font-mono text-amber-300">
+                  {formatCurrencyBRL(confirmLoanOffer.totalPagarBRL, true)} (juros:{' '}
+                  {formatCurrencyBRL(confirmLoanOffer.totalJurosBRL, true)})
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-400 leading-relaxed">
+              A 1ª parcela será cobrada no próximo fechamento mensal. Você pode quitar o saldo principal antecipadamente a qualquer momento sem pagar juros futuros.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmLoanOffer(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const ok = onContractBankLoan?.(confirmLoanOffer.linha);
+                  if (ok !== false) setConfirmLoanOffer(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-slate-950 whitespace-nowrap cursor-pointer"
+              >
+                Assinar e Receber Crédito
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Early Loan Payoff Modal */}
+      {confirmPayoffLoan && payoffPreview && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs text-slate-400">{confirmPayoffLoan.bancoNome}</div>
+                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                  Quitação Antecipada — {confirmPayoffLoan.linhaLabel}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmPayoffLoan(null)}
+                aria-label="Fechar quitação antecipada"
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs tabular-nums">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Saldo Principal Restante</span>
+                <span className="font-mono text-slate-200">
+                  {formatCurrencyBRL(payoffPreview.principalRestanteBRL, true)}
+                </span>
+              </div>
+              {payoffPreview.valorAtrasadoBRL > 0 && (
+                <div className="flex items-center justify-between">
+                  <span className="text-rose-300">Parcelas em Atraso</span>
+                  <span className="font-mono text-rose-400">
+                    {formatCurrencyBRL(payoffPreview.valorAtrasadoBRL, true)}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800 font-semibold">
+                <span className="text-slate-200">Total a Debitar Agora</span>
+                <span className="font-mono text-rose-300">
+                  -{formatCurrencyBRL(payoffPreview.totalQuitarBRL, true)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-emerald-300">Economia de Juros Futuros</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  +{formatCurrencyBRL(payoffPreview.jurosEconomizadosBRL, true)}
+                </span>
+              </div>
+            </div>
+
+            {!canAffordPayoff && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 flex items-start gap-2 text-xs text-rose-200">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>
+                  Saldo insuficiente para quitar este contrato (caixa atual:{' '}
+                  {formatCurrencyBRL(userClub.orcamentoAtual, true)}).
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmPayoffLoan(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!canAffordPayoff}
+                onClick={() => {
+                  const ok = onPayOffBankLoan?.(confirmPayoffLoan.id);
+                  if (ok !== false) setConfirmPayoffLoan(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-semibold text-slate-950 whitespace-nowrap cursor-pointer"
+              >
+                Confirmar Quitação
               </button>
             </div>
           </div>

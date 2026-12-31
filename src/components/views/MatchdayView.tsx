@@ -3,18 +3,15 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Award,
-  Calendar,
   CheckCircle2,
   FastForward,
   HeartPulse,
-  MapPin,
   Pause,
   Play,
   ShieldAlert,
   SlidersHorizontal,
   TrendingDown,
   TrendingUp,
-  Users,
   Volume2,
   VolumeX,
   Zap,
@@ -574,15 +571,12 @@ export function MatchdayView({
                 {nextComp?.nome} · {stageLabel}
               </span>
             </span>
-            <div className="flex flex-wrap items-center gap-3 sm:gap-4 font-mono tabular-nums">
-              <span className="inline-flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+            <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
+              <span>
                 {formatDateBR(nextFixture.data)} · {nextFixture.horario}
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                {nextFixture.estadio}
-              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-sans">{nextFixture.estadio}</span>
             </div>
           </div>
 
@@ -764,11 +758,10 @@ export function MatchdayView({
 
         {/* Pre-Match Lineup Warnings */}
         {(preMatchWarnings.unavailable.length > 0 || preMatchWarnings.tired.length > 0) && (
-          <div className="bg-amber-950/35 border border-amber-800/60 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5 text-amber-200">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <div className="bg-amber-950/30 border border-amber-800/50 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-amber-200 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>
-                Aviso pré-jogo no {userClub.nome}:{' '}
                 {preMatchWarnings.unavailable.length > 0 && (
                   <strong>
                     {preMatchWarnings.unavailable.length} titular(es) indisponível(is) (
@@ -784,19 +777,17 @@ export function MatchdayView({
                 )}
                 {preMatchWarnings.tired.length > 0 && (
                   <strong>
-                    {preMatchWarnings.tired.length} titular(es) cansado(s) (&lt;65% energia)
+                    {preMatchWarnings.tired.length} titular(es) cansado(s) (&lt;65%)
                   </strong>
                 )}
-                . Recomenda-se ajustar a escalação antes do apito inicial.
               </span>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('squad')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium whitespace-nowrap cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium whitespace-nowrap cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5 text-emerald-400" />
-              Ajustar Elenco & Tática
+              Ajustar Elenco
             </button>
           </div>
         )}

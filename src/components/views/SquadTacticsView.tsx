@@ -7,12 +7,9 @@ import {
   ChevronDown,
   ChevronUp,
   Crown,
-  Download,
-  RefreshCw,
   Save,
   Search,
   Sparkles,
-  Upload,
   X,
   Zap,
 } from 'lucide-react';
@@ -695,9 +692,8 @@ export function SquadTacticsView({
               <button
                 type="button"
                 onClick={handleAutoReplaceUnavailable}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-semibold text-rose-200 transition-colors whitespace-nowrap cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-semibold text-rose-200 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
                 Substituir Indisponíveis
               </button>
             )}
@@ -705,18 +701,16 @@ export function SquadTacticsView({
               <button
                 type="button"
                 onClick={handleRestTiredStarters}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-semibold text-amber-200 transition-colors whitespace-nowrap cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-semibold text-amber-200 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Zap className="w-3.5 h-3.5 text-amber-400" />
                 Poupar Cansados
               </button>
             )}
             <button
               type="button"
               onClick={handleAutoPick}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
               Auto-Escalar (11 + {MAX_BENCH_SIZE})
             </button>
             {isAdmin && (
@@ -724,17 +718,15 @@ export function SquadTacticsView({
                 <button
                   type="button"
                   onClick={handleExportSquad}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5 text-slate-400" />
                   Exportar JSON
                 </button>
                 <button
                   type="button"
                   onClick={onOpenSquadImport}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
                   Importar JSON
                 </button>
               </>
@@ -810,11 +802,11 @@ export function SquadTacticsView({
       {(starterAlerts.injured.length > 0 ||
         starterAlerts.suspended.length > 0 ||
         starterAlerts.tired.length > 0) && (
-        <div className="bg-amber-950/35 border border-amber-800/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs overflow-hidden">
-          <div className="flex items-start gap-2.5 text-amber-200 min-w-0 flex-1">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">
-              Atenção nos titulares{nextCompShortName ? ` (${nextCompShortName})` : ''}:{' '}
+        <div className="bg-amber-950/30 border border-amber-800/50 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-center gap-2 text-amber-200 min-w-0 flex-1">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">
+              Titulares{nextCompShortName ? ` (${nextCompShortName})` : ''}:{' '}
               {starterAlerts.injured.length > 0 && (
                 <strong>{starterAlerts.injured.length} lesionado(s) </strong>
               )}
@@ -822,24 +814,22 @@ export function SquadTacticsView({
                 <strong>{starterAlerts.suspended.length} suspenso(s) </strong>
               )}
               {starterAlerts.tired.length > 0 && (
-                <strong>{starterAlerts.tired.length} cansado(s) (&lt;65% energia)</strong>
+                <strong>{starterAlerts.tired.length} cansado(s) (&lt;65%)</strong>
               )}
-              . Clique em um titular ou nos botões ao lado para rodar o elenco.
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleRestTiredStarters}
-              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs whitespace-nowrap cursor-pointer"
             >
-              <Zap className="w-3.5 h-3.5 shrink-0" />
               Poupar Cansados
             </button>
             <button
               type="button"
               onClick={handleAutoPick}
-              className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-[34px] inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs whitespace-nowrap cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs whitespace-nowrap cursor-pointer"
             >
               Auto-Escalar
             </button>
@@ -960,18 +950,18 @@ export function SquadTacticsView({
 
       {/* Active Quick-Swap Mode Banner */}
       {swapSourcePlayer && (
-        <div className="bg-emerald-950/40 border border-emerald-500/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-start gap-2 text-emerald-200 min-w-0 flex-1">
-            <ArrowLeftRight className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">
-              Troca rápida ativa para <strong>{swapSourcePlayer.nome}</strong> ({swapSourcePlayer.posicao} · OVR{' '}
-              {swapSourcePlayer.overall}). Clique em qualquer titular, reserva ou jogador da tabela para concluir a troca.
+        <div className="bg-emerald-950/35 border border-emerald-500/45 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-emerald-200 min-w-0">
+            <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">
+              Trocando <strong>{swapSourcePlayer.nome}</strong> ({swapSourcePlayer.posicao} ·{' '}
+              {swapSourcePlayer.overall}) — clique no substituto.
             </span>
           </div>
           <button
             type="button"
             onClick={() => setSwapSourceId(null)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
             Cancelar

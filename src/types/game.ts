@@ -218,12 +218,16 @@ export interface TransferObligation {
   metaParticipacoesAlvo?: number;
   ultimoMesCobrado?: string;
   criadoEm: string;
+  /** Valor acumulado de parcelas vencidas e não pagas (com mora) */
+  valorAtrasadoBRL?: number;
+  /** Meses consecutivos com parcela em atraso nesta obrigação */
+  mesesEmAtraso?: number;
 }
 
 export interface MarketTransferRecord {
   id: string;
   data: string;
-  tipo: 'COMPRA' | 'EMPRESTIMO' | 'LIVRE' | 'OPCAO_COMPRA' | 'FIM_CONTRATO';
+  tipo: 'COMPRA' | 'TROCA' | 'EMPRESTIMO' | 'LIVRE' | 'OPCAO_COMPRA' | 'FIM_CONTRATO';
   playerId: string;
   playerNome: string;
   posicao: PlayerPosition;
@@ -312,6 +316,7 @@ export interface Player {
   /** Multa rescisória contratual (em R$). Quando ausente, calculada de forma determinística pelo motor. */
   clausulaRescisaoBRL?: number;
   listadoTransferencia: boolean;
+  listadoEmprestimo?: boolean;
   lesionadoRodadas: number;
   lesaoGravidade?: PlayerInjurySeverity;
   lesaoDescricao?: string;
@@ -506,7 +511,8 @@ export type FinancialTransactionCategory =
   | 'COTA_TV'
   | 'PREMIACAO'
   | 'OPERACIONAL'
-  | 'MANUTENCAO';
+  | 'MANUTENCAO'
+  | 'EMPRESTIMO_BANCARIO';
 
 export interface FinancialTransaction {
   id: string;
@@ -514,6 +520,44 @@ export interface FinancialTransaction {
   descricao: string;
   categoria: FinancialTransactionCategory;
   valor: number; // positivo = receita, negativo = despesa
+}
+
+export type BankLoanLineId = 'EMERGENCIAL' | 'CAPITAL_GIRO' | 'REESTRUTURACAO';
+
+export type BankLoanStatus = 'ATIVO' | 'EM_ATRASO' | 'QUITADO';
+
+export interface BankLoanContract {
+  id: string;
+  linha: BankLoanLineId;
+  linhaLabel: string;
+  bancoNome: string;
+  principalOriginalBRL: number;
+  saldoPrincipalBRL: number;
+  taxaJurosMensal: number; // ex.: 0.028 (2,8% a.m.)
+  parcelaMensalBRL: number;
+  totalParcelas: number;
+  parcelasPagas: number;
+  valorAtrasadoBRL: number;
+  mesesEmAtraso: number;
+  contratadoEm: string; // ISO YYYY-MM-DD
+  ultimoMesCobrado?: string; // YYYY-MM
+  status: BankLoanStatus;
+}
+
+export type TransferBanReason =
+  | 'CALOTE_TRANSFERENCIA'
+  | 'CALOTE_BANCARIO'
+  | 'CAIXA_NEGATIVO_PROLONGADO';
+
+export interface TransferBanState {
+  ativo: boolean;
+  motivo: TransferBanReason | null;
+  descricao: string;
+  iniciadoEm?: string;
+  dividaPendenteBRL: number;
+  credorNome?: string;
+  mesesCaloteConsecutivos: number;
+  resolvidoEm?: string;
 }
 
 export type FinancialCrisisLevel = 'SAUDAVEL' | 'ALERTA' | 'CRITICO' | 'RISCO_DEMISSAO';
@@ -542,12 +586,16 @@ export interface ClubFinancialState {
   ultimoMesFechado?: string;
   /** Quantos fechamentos mensais consecutivos terminaram com caixa negativo */
   mesesCaixaNegativoConsecutivos: number;
-  /** Bloqueio imediato de novas contratações quando o caixa está negativo */
+  /** Bloqueio de novas contratações quando o Transfer Ban está ativo */
   bloqueioContratacoes: boolean;
+  /** Estado detalhado do Transfer Ban (CNRD / FIFA / Fair Play) */
+  transferBan?: TransferBanState;
   /** Nível de gravidade financeira monitorado pela diretoria */
   nivelCrise: FinancialCrisisLevel;
   /** Índice 0..100 de risco de demissão por insolvência financeira (integra com confiança da diretoria) */
   riscoDemissaoFinanceira: number;
+  /** Meses consecutivos em insolvência grave (calote grave ou déficit prolongado com crédito esgotado) */
+  mesesInsolvenciaGraveConsecutivos?: number;
   /** Data ISO do último comunicado oficial da diretoria sobre crise financeira */
   ultimoAlertaDiretoriaEm?: string;
   /** Relatório de migração de contratos acima do teto por posição ao abrir saves antigos */
@@ -771,6 +819,7 @@ export interface CareerSave {
   baseJogadores?: YouthProspect[];
   ultimoAnoFornadaBase?: number;
   obrigacoesTransferencia?: TransferObligation[];
+  emprestimosBancarios?: BankLoanContract[];
   movimentacoesMercado?: MarketTransferRecord[];
   diretoria?: BoardState;
   /** Reputação pessoal do treinador (0..100), evolui com metas e títulos e define propostas pós-demissão */

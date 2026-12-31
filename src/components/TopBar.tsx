@@ -1,13 +1,10 @@
 import {
-  Calendar,
-  CalendarClock,
   Menu,
   Play,
   Save,
   Trophy,
   Volume2,
   VolumeX,
-  Wallet,
 } from 'lucide-react';
 import { Club, NavSection } from '../types';
 import { formatCurrencyBRL, formatDateBR } from '../engine/formatters';
@@ -79,11 +76,10 @@ export function TopBar({
         </div>
 
         {/* Zone 2: Season Date & Cash (clean unboxed metadata) */}
-        <div className="hidden md:flex items-center gap-6 text-xs text-slate-300 tabular-nums shrink-0">
+        <div className="hidden md:flex items-center gap-5 text-xs text-slate-300 tabular-nums shrink-0">
           <div className="flex items-center gap-2">
-            <Calendar className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
             <span className="font-mono">{formatDateBR(currentDate)}</span>
-            <span className="text-slate-500" aria-hidden="true">
+            <span className="text-slate-600" aria-hidden="true">
               ·
             </span>
             <span className="text-slate-300">
@@ -91,11 +87,10 @@ export function TopBar({
             </span>
           </div>
 
-          <div className="h-4 w-px bg-slate-800" aria-hidden="true" />
+          <div className="h-3.5 w-px bg-slate-800" aria-hidden="true" />
 
-          <div className="flex items-center gap-2">
-            <Wallet className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-            <span className="text-slate-300">Caixa</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400">Caixa</span>
             <span
               className={`font-mono font-semibold ${
                 club.orcamentoAtual < 0 ? 'text-rose-400' : 'text-emerald-400'
@@ -141,9 +136,8 @@ export function TopBar({
               <button
                 type="button"
                 onClick={onAdvanceDate}
-                className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden sm:inline-flex min-h-[38px] items-center px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <CalendarClock className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
                 Avançar Data
               </button>
               <button

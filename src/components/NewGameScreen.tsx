@@ -1,18 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
-  Briefcase,
-  Building2,
   Check,
-  Cloud,
-  Compass,
-  Database,
-  FolderOpen,
   Loader2,
   LogOut,
   Play,
   Search,
-  Shield,
   Trash2,
   Upload,
   User,
@@ -24,6 +17,7 @@ import { generateInitialSponsorOffers } from '../engine/sponsorshipEngine';
 import { CloudCareerSummary, CloudUser } from '../services/cloudSync';
 import { ClubBadge } from './ClubBadge';
 import { PreGameTutorialBanner } from './OnboardingTutorial';
+import { PWAInstallButton } from './PWAInstallButton';
 import { editableClubToRuntimeClub, SeasonDataPack } from '../engine/dataPackEngine';
 
 interface NewGameScreenProps {
@@ -207,9 +201,9 @@ export function NewGameScreen({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <PWAInstallButton variant="compact" />
             {cloudUser ? (
               <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-lg bg-[#121824] border border-slate-700/80 text-xs text-slate-200 max-w-[155px] sm:max-w-[220px]">
-                <Cloud className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
                 <span className="truncate font-medium">{cloudUser.displayName}</span>
                 {cloudUser.isAdmin && (
                   <span className="px-1 py-0.5 rounded bg-amber-500/20 text-[10px] font-bold uppercase text-amber-300 shrink-0">
@@ -230,18 +224,16 @@ export function NewGameScreen({
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-sky-300 bg-sky-500/12 hover:bg-sky-500/20 border border-sky-500/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] inline-flex items-center px-3 py-2 rounded-lg text-xs font-semibold text-sky-300 bg-sky-500/12 hover:bg-sky-500/20 border border-sky-500/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Cloud className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Entrar</span>
+                Entrar
               </button>
             )}
             <button
               type="button"
               onClick={onOpenDatabaseEditor}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-semibold text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Database className="w-3.5 h-3.5 shrink-0" />
               <span>
                 Editor<span className="hidden sm:inline"> de Dados</span>
               </span>
@@ -343,12 +335,9 @@ export function NewGameScreen({
         {cloudUser && cloudCareers.length > 0 && (
           <section className="mb-8 bg-[#121824] border border-sky-500/30 rounded-xl p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Cloud className="w-4 h-4 text-sky-400 shrink-0" />
-                <h2 className="text-sm font-bold text-slate-100">
-                  Suas Carreiras na Nuvem ({cloudCareers.length})
-                </h2>
-              </div>
+              <h2 className="text-sm font-bold text-slate-100">
+                Carreiras Salvas ({cloudCareers.length})
+              </h2>
               <span className="text-xs text-slate-400 truncate">{cloudUser.email}</span>
             </div>
 
@@ -432,16 +421,16 @@ export function NewGameScreen({
         )}
 
         {/* Intro Heading */}
-        <div className="mb-6 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="mb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-3">
           <div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-100">
               Nova Carreira de Treinador
             </h1>
-            <p className="text-sm text-slate-300 mt-1 max-w-2xl">
-              Defina seu nome na área técnica e escolha um dos 40 clubes das Séries A e B do futebol brasileiro.
+            <p className="text-sm text-slate-400 mt-1 max-w-2xl">
+              Escolha um dos {clubsWithCustomLogos.length} clubes das Séries A e B e defina sua estreia.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 tabular-nums">
             {!isTutorialShown && (
               <button
                 type="button"
@@ -449,57 +438,41 @@ export function NewGameScreen({
                   setPreGameTutorialVisible(true);
                   onRestartTutorial?.();
                 }}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium transition-colors cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-slate-800 text-slate-200 font-medium transition-colors cursor-pointer"
               >
-                <Compass className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
                 Guia rápido
               </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenDatabaseEditor}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#121824] hover:bg-slate-800 border border-emerald-500/35 text-emerald-300 font-semibold transition-colors cursor-pointer"
-            >
-              <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>
-                Editor de Dados (Clubes, Elencos, Escudos &amp; Troféus)
-              </span>
-            </button>
-            <span className="inline-flex items-center gap-1.5 text-slate-400">
-              <FolderOpen className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-              Exibindo {filteredClubs.length} de {clubsWithCustomLogos.length} clubes
+            <span>
+              {filteredClubs.length} de {clubsWithCustomLogos.length} clubes
             </span>
           </div>
         </div>
 
         {/* Season Data Pack Picker */}
         {seasonPacks.length > 0 && (
-          <div className="mb-5 bg-[#121824] border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Database className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-100">
-                  Pacote de Temporada para esta Carreira
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  Novas carreiras usam o pacote escolhido abaixo; carreiras antigas ficam fixadas no pacote original.
-                </div>
-              </div>
+          <div className="mb-5 bg-[#121824] border border-slate-800 rounded-xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="text-xs text-slate-300">
+              <span className="font-semibold text-slate-100">Pacote de Temporada</span>
+              <span className="text-slate-500 mx-2" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-slate-400">
+                Carreiras antigas permanecem fixadas no pacote original.
+              </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <select
-                value={activePack?.id ?? ''}
-                onChange={(e) => onSelectPackId(e.target.value)}
-                aria-label="Escolher pacote de temporada"
-                className="min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-100 cursor-pointer"
-              >
-                {seasonPacks.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · v{p.version} ({p.clubs.length} clubes)
-                  </option>
-                ))}
-              </select>
-            </div>
+            <select
+              value={activePack?.id ?? ''}
+              onChange={(e) => onSelectPackId(e.target.value)}
+              aria-label="Escolher pacote de temporada"
+              className="min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-100 cursor-pointer shrink-0"
+            >
+              {seasonPacks.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} · v{p.version} ({p.clubs.length} clubes)
+                </option>
+              ))}
+            </select>
           </div>
         )}
 
@@ -683,10 +656,7 @@ export function NewGameScreen({
 
                 <div className="space-y-3 text-sm pb-5 border-b border-slate-800/80">
                   <div className="flex items-start justify-between gap-4">
-                    <span className="text-slate-400 flex items-center gap-1.5 shrink-0">
-                      <Building2 className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                      Estádio
-                    </span>
+                    <span className="text-slate-400 shrink-0">Estádio</span>
                     <span className="text-slate-200 text-right font-medium">{selectedClub.estadio}</span>
                   </div>
                   <div className="flex items-center justify-between gap-4">
@@ -702,10 +672,7 @@ export function NewGameScreen({
                     </span>
                   </div>
                   <div className="flex items-start justify-between gap-4">
-                    <span className="text-slate-400 flex items-center gap-1.5 shrink-0">
-                      <Shield className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                      Meta da Diretoria
-                    </span>
+                    <span className="text-slate-400 shrink-0">Meta da Diretoria</span>
                     <span className="text-slate-200 text-right">{selectedClub.expectativaDiretoria}</span>
                   </div>
                 </div>
@@ -752,8 +719,7 @@ export function NewGameScreen({
                 {/* Master Sponsor Picker (4 proposals based on club reputation) */}
                 <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                      <Briefcase className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                    <span className="text-xs font-semibold text-slate-200">
                       Patrocínio Master (4 propostas)
                     </span>
                     <span className="text-xs font-mono text-slate-400 tabular-nums">

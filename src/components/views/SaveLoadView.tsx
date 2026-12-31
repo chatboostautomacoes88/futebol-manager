@@ -1,14 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  CheckCircle2,
-  Cloud,
   CloudDownload,
   CloudUpload,
   Database,
   Download,
   FileJson,
-  Image,
   Loader2,
   LogOut,
   Play,
@@ -25,6 +22,7 @@ import { formatCurrencyBRL, formatDateBR, formatDateTimeBR } from '../../engine/
 import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/imageResolver';
 import { CloudCareerSummary, CloudUser } from '../../services/cloudSync';
 import { ClubBadge } from '../ClubBadge';
+import { PWAInstallButton } from '../PWAInstallButton';
 
 interface SaveLoadViewProps {
   career: CareerSave;
@@ -269,6 +267,9 @@ export function SaveLoadView({
         </div>
       )}
 
+      {/* PWA Install Card (auto-hides when already installed in standalone mode) */}
+      <PWAInstallButton variant="card" />
+
       {/* Career Save Section */}
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
@@ -280,8 +281,7 @@ export function SaveLoadView({
                 : 'O progresso da sua carreira é salvo automaticamente no banco de dados da sua conta.'}
             </p>
           </div>
-          <div className="text-xs text-slate-400 font-mono tabular-nums shrink-0 flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+          <div className="text-xs text-slate-400 font-mono tabular-nums shrink-0">
             Último save: {formatDateTimeBR(career.atualizadoEm)}
           </div>
         </div>
@@ -345,13 +345,12 @@ export function SaveLoadView({
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
           <div>
-            <h2 className="text-base font-bold text-slate-100 inline-flex items-center gap-2">
-              <Cloud className="w-4 h-4 text-sky-400" />
+            <h2 className="text-base font-bold text-slate-100">
               Sincronização na Nuvem (Supabase)
             </h2>
             <p className="text-xs text-slate-400 mt-1">
               {isAdmin
-                ? 'Modo Administrador: salve sua evolução na nuvem e publique a Base Oficial (escudos, fotos, elencos JSON e troféus) para todos os jogadores.'
+                ? 'Modo Administrador: salve sua evolução na nuvem e publique a Base Oficial (escudos, elencos JSON e troféus) para todos os jogadores.'
                 : 'Entre na sua conta para salvar e sincronizar a evolução das suas carreiras na nuvem.'}
             </p>
           </div>
@@ -382,9 +381,8 @@ export function SaveLoadView({
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
               >
-                <Cloud className="w-3.5 h-3.5" />
                 Entrar / Criar Conta
               </button>
             </div>
@@ -547,12 +545,11 @@ export function SaveLoadView({
       <section className="bg-[#121824] border border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
           <div>
-            <h2 className="text-base font-bold text-slate-100 inline-flex items-center gap-2">
-              <Image className="w-4 h-4 text-emerald-400" />
-              Personalização Visual — Escudos &amp; Fotos (URL)
+            <h2 className="text-base font-bold text-slate-100">
+              Personalização Visual — Escudos dos Clubes (URL)
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Cole URLs leves (<code className="text-slate-300">https://...</code>), links compartilhados do Google (<code className="text-slate-300">share.google/...</code>) ou Google Drive para exibir escudos reais e fotos dos jogadores. Apenas o endereço final é salvo no banco de dados (Supabase), com fallback automático.
+              Cole URLs leves (<code className="text-slate-300">https://...</code>), links compartilhados do Google (<code className="text-slate-300">share.google/...</code>) ou Google Drive para exibir escudos reais dos clubes. Apenas o endereço final é salvo no banco de dados (Supabase), com fallback automático.
             </p>
           </div>
         </div>

@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Building2,
   CheckCircle2,
   FileSignature,
   Handshake,
+  Plus,
+  Search,
   ShieldAlert,
+  Trash2,
   UserCheck,
   X,
   XCircle,
@@ -15,6 +19,7 @@ import {
   CareerSave,
   Club,
   Player,
+  PlayerPosition,
   SquadRolePromise,
   TransferPaymentMode,
 } from '../../types';
@@ -25,12 +30,14 @@ import {
   CompletedTransferPayload,
   LoanAgreementTerms,
   LoanNegotiationResponse,
+  MAX_SWAP_PLAYERS,
   PlayerContractTerms,
   PlayerNegotiationResponse,
   SQUAD_ROLE_LABELS,
   evaluateClubOffer,
   evaluateLoanInOffer,
   evaluatePlayerOffer,
+  evaluateSwapPackageForSeller,
   getClubValuation,
   getCompetingClubsForTarget,
   getPlayerExpectation,
@@ -39,6 +46,7 @@ import {
   getUpfrontTransferCost,
   isFreeAgentPlayer,
 } from '../../engine/transferNegotiation';
+import { MIN_USER_SQUAD_SIZE } from '../../engine/transferWindow';
 import {
   EUR_TO_BRL_RATE,
   formatCurrencyBRL,
@@ -133,6 +141,10 @@ export function TransferNegotiationModal({
   const [metaDescricao, setMetaDescricao] = useState<string>(GOAL_CLAUSES[0]);
   const [sellOnPercent, setSellOnPercent] = useState<number>(0);
   const [deadlineDays, setDeadlineDays] = useState<2 | 5 | 7>(5);
+  const [selectedSwapIds, setSelectedSwapIds] = useState<string[]>([]);
+  const [showSwapPicker, setShowSwapPicker] = useState<boolean>(false);
+  const [swapSearch, setSwapSearch] = useState<string>('');
+  const [swapPosFilter, setSwapPosFilter] = useState<'ALL' | PlayerPosition>('ALL');
   const [clubRound, setClubRound] = useState<number>(0);
   const [clubResponse, setClubResponse] = useState<ClubNegotiationResponse | null>(null);
   const [clubAgreement, setClubAgreement] = useState<ClubAgreementTerms | undefined>(undefined);
@@ -166,10 +178,83 @@ export function TransferNegotiationModal({
   const [playerResponse, setPlayerResponse] = useState<PlayerNegotiationResponse | null>(null);
   const [finalContract, setFinalContract] = useState<PlayerContractTerms | null>(null);
 
-  const offerBaseBRL = Math.round(offerValueEUR * EUR_TO_BRL_RATE);
+  const eligibleSwapSquad = useMemo(
+    () =>
+      buyerSquad
+        .filter((p) => !p.emprestimo && p.id !== player.id)
+        .sort((a, b) => b.valorMercado - a.valorMercado || b.overall - a.overall),
+    [buyerSquad, player.id]
+  );
+
+  const selectedSwapPlayers = useMemo(
+    () =>
+      selectedSwapIds
+        .map((id) => buyerSquad.find((p) => p.id === id))
+        .filter((p): p is Player => Boolean(p)),
+    [selectedSwapIds, buyerSquad]
+  );
+
+  const swapPackageEval = useMemo(() => {
+    if (!sellerClub || selectedSwapPlayers.length === 0) return null;
+    return evaluateSwapPackageForSeller(
+      selectedSwapPlayers,
+      sellerClub,
+      sellerSquad,
+      career.temporada.ano,
+      difficulty,
+      player
+    );
+  }, [selectedSwapPlayers, sellerClub, sellerSquad, career.temporada.ano, difficulty, player]);
+
+  const swapCreditBRL = swapPackageEval?.totalCreditBRL ?? 0;
+
+  const filteredSwapCandidates = useMemo(() => {
+    const q = swapSearch.trim().toLowerCase();
+    return eligibleSwapSquad.filter((p) => {
+      if (swapPosFilter !== 'ALL' && p.posicao !== swapPosFilter) return false;
+      if (q && !p.nome.toLowerCase().includes(q) && !p.posicao.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [eligibleSwapSquad, swapSearch, swapPosFilter]);
+
+  const getSwapCandidateBlockReason = (candidate: Player): string | null => {
+    if (selectedSwapIds.includes(candidate.id)) return null;
+    if (selectedSwapIds.length >= MAX_SWAP_PLAYERS) {
+      return `Limite máximo de ${MAX_SWAP_PLAYERS} atletas por negociação.`;
+    }
+    const nextNetSize = buyerSquad.length - (selectedSwapIds.length + 1) + 1;
+    if (nextNetSize < MIN_USER_SQUAD_SIZE) {
+      return `Manter elenco mínimo de ${MIN_USER_SQUAD_SIZE} jogadores.`;
+    }
+    if (candidate.posicao === 'GOL') {
+      const remainingGKs =
+        buyerSquad.filter(
+          (p) => p.posicao === 'GOL' && !selectedSwapIds.includes(p.id) && p.id !== candidate.id
+        ).length + (player.posicao === 'GOL' ? 1 : 0);
+      if (remainingGKs < 1) {
+        return 'Necessário manter ao menos 1 goleiro no elenco.';
+      }
+    }
+    return null;
+  };
+
+  const handleToggleSwapPlayer = (candidate: Player) => {
+    if (selectedSwapIds.includes(candidate.id)) {
+      setSelectedSwapIds((prev) => prev.filter((id) => id !== candidate.id));
+      return;
+    }
+    if (getSwapCandidateBlockReason(candidate)) return;
+    setSelectedSwapIds((prev) => [...prev, candidate.id].slice(0, MAX_SWAP_PLAYERS));
+  };
+
+  const offerBaseBRL = Math.round(Math.max(0, offerValueEUR) * EUR_TO_BRL_RATE);
   const estimatedUpfrontPhase1 =
     paymentMode === 'A_VISTA' ? offerBaseBRL : Math.round(offerBaseBRL * 0.5);
   const canAffordPhase1 = userClub.orcamentoAtual >= estimatedUpfrontPhase1;
+  const canSubmitClubOffer =
+    canAffordPhase1 && (offerBaseBRL > 0 || (selectedSwapPlayers.length > 0 && swapCreditBRL > 0));
   const canAffordReleaseClause = releaseClauseBRL > 0 && userClub.orcamentoAtual >= releaseClauseBRL;
   const canAffordLoanFee = userClub.orcamentoAtual >= (loanAgreement?.taxaEmprestimoBRL ?? loanFeeBRL);
 
@@ -188,13 +273,36 @@ export function TransferNegotiationModal({
   const activeSalaryForImpact = Math.min(positionCapBRL, Math.max(0, activeContractForCost.salarioMensal));
   const salaryExceedsPosCap = !finalContract && salaryOffer > positionCapBRL;
 
+  const agreedSwapIdSet = useMemo(
+    () => new Set(clubAgreement?.jogadoresTrocaIds ?? []),
+    [clubAgreement?.jogadoresTrocaIds]
+  );
+
+  const projectedBuyerSquadForPayroll = useMemo(
+    () =>
+      agreedSwapIdSet.size > 0
+        ? buyerSquad.filter((p) => !agreedSwapIdSet.has(p.id))
+        : buyerSquad,
+    [buyerSquad, agreedSwapIdSet]
+  );
+
   const payrollImpact = useMemo(
     () =>
-      evaluatePayrollHealthImpact(userClub, buyerSquad, activeSalaryForImpact, {
+      evaluatePayrollHealthImpact(userClub, projectedBuyerSquadForPayroll, activeSalaryForImpact, {
         activeSponsor: career.patrocinioAtivo,
-        allPlayers: career.jogadores,
+        allPlayers:
+          agreedSwapIdSet.size > 0
+            ? career.jogadores.filter((p) => !agreedSwapIdSet.has(p.id))
+            : career.jogadores,
       }),
-    [userClub, buyerSquad, activeSalaryForImpact, career.patrocinioAtivo, career.jogadores]
+    [
+      userClub,
+      projectedBuyerSquadForPayroll,
+      activeSalaryForImpact,
+      career.patrocinioAtivo,
+      career.jogadores,
+      agreedSwapIdSet,
+    ]
   );
 
   const loanMonthlyWageShare = Math.round(
@@ -220,6 +328,7 @@ export function TransferNegotiationModal({
       percentualVendaFutura: 0,
       metaDescricao: 'Pagamento integral da cláusula de rescisão',
     };
+    setSelectedSwapIds([]);
     setClubAgreement(agreement);
     setPhase(2);
   };
@@ -241,9 +350,11 @@ export function TransferNegotiationModal({
         percentualVendaFutura: sellOnPercent,
         prazoRespostaDias: deadlineDays,
         rodada: nextRound,
+        jogadoresTrocaIds: selectedSwapIds,
       },
       difficulty,
-      competingClubs.length
+      competingClubs.length,
+      buyerSquad
     );
     setClubRound(nextRound);
     setClubResponse(res);
@@ -313,6 +424,11 @@ export function TransferNegotiationModal({
 
     if (userClub.orcamentoAtual < valorEntradaBRL) return;
 
+    const acceptedSwapIds = cp.jogadoresTrocaIds ?? [];
+    const acceptedSwapCredit = (clubResponse.swapEvaluations ?? [])
+      .filter((ev) => ev.accepted && acceptedSwapIds.includes(ev.playerId))
+      .reduce((acc, ev) => acc + ev.creditBRL, 0);
+
     const agreement: ClubAgreementTerms = {
       valorBaseBRL: cp.valorBaseBRL,
       valorEntradaBRL,
@@ -321,7 +437,10 @@ export function TransferNegotiationModal({
       bonusMetasBRL: cp.bonusMetasBRL,
       percentualVendaFutura: cp.percentualVendaFutura,
       metaDescricao: cp.metaDescricao,
+      jogadoresTrocaIds: acceptedSwapIds.length > 0 ? acceptedSwapIds : undefined,
+      creditoTrocaBRL: acceptedSwapCredit > 0 ? acceptedSwapCredit : undefined,
     };
+    setSelectedSwapIds(acceptedSwapIds);
     setClubAgreement(agreement);
     setPhase(2);
   };
@@ -329,11 +448,14 @@ export function TransferNegotiationModal({
   const handleLoadCounterIntoClubForm = () => {
     if (!clubResponse?.contraproposta) return;
     const cp = clubResponse.contraproposta;
-    setOfferValueEUR(Math.round(cp.valorBaseBRL / EUR_TO_BRL_RATE / 25_000) * 25_000);
+    setOfferValueEUR(Math.max(0, Math.round(cp.valorBaseBRL / EUR_TO_BRL_RATE / 25_000) * 25_000));
     setPaymentMode(cp.formaPagamento);
     setBonusMetasBRL(cp.bonusMetasBRL);
     setSellOnPercent(cp.percentualVendaFutura);
     setMetaDescricao(cp.metaDescricao);
+    if (cp.jogadoresTrocaIds) {
+      setSelectedSwapIds(cp.jogadoresTrocaIds);
+    }
   };
 
   const handleSendPlayerOffer = () => {
@@ -390,6 +512,7 @@ export function TransferNegotiationModal({
       sellerClubId: sellerClub?.id,
       clubAgreement,
       playerContract: finalContract,
+      swapPlayerIds: clubAgreement?.jogadoresTrocaIds,
     });
   };
 
@@ -786,11 +909,13 @@ export function TransferNegotiationModal({
 
                   {clubResponse.status === 'CONTRAPROPOSTA' && clubResponse.contraproposta && (
                     <div className="pt-2 border-t border-amber-800/50 space-y-3">
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] bg-[#0B0F17]/70 p-3 rounded-lg">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] bg-[#0B0F17]/70 p-3 rounded-lg tabular-nums">
                         <div>
-                          <div className="text-slate-400 font-sans">Valor Pedido</div>
+                          <div className="text-slate-400 font-sans">Parte em Dinheiro</div>
                           <div className="font-bold text-amber-300">
-                            {formatCurrencyBRL(clubResponse.contraproposta.valorBaseBRL, true)}
+                            {clubResponse.contraproposta.valorBaseBRL === 0
+                              ? 'R$ 0 (Troca Pura)'
+                              : formatCurrencyBRL(clubResponse.contraproposta.valorBaseBRL, true)}
                           </div>
                         </div>
                         <div>
@@ -815,19 +940,34 @@ export function TransferNegotiationModal({
                         </div>
                       </div>
 
+                      {clubResponse.contraproposta.jogadoresTrocaIds &&
+                        clubResponse.contraproposta.jogadoresTrocaIds.length > 0 && (
+                          <div className="text-[11px] text-emerald-200 bg-emerald-950/30 border border-emerald-800/40 rounded-lg px-3 py-2 flex flex-wrap items-center gap-1.5">
+                            <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span>
+                              Atletas aceitos na contraproposta:{' '}
+                              <strong>
+                                {clubResponse.contraproposta.jogadoresTrocaIds
+                                  .map((id) => buyerSquad.find((p) => p.id === id)?.nome ?? 'Atleta')
+                                  .join(' e ')}
+                              </strong>
+                            </span>
+                          </div>
+                        )}
+
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           disabled={userClub.orcamentoAtual < clubCounterUpfront}
                           onClick={handleAcceptClubCounter}
-                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
                           Aceitar Contraproposta e Ir para Fase 2
                         </button>
                         <button
                           type="button"
                           onClick={handleLoadCounterIntoClubForm}
-                          className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs cursor-pointer"
+                          className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs whitespace-nowrap cursor-pointer"
                         >
                           Copiar Valores para Ajustar
                         </button>
@@ -860,22 +1000,50 @@ export function TransferNegotiationModal({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Valor de compra baseado em marketValueEUR */}
                   <div className="space-y-2 md:col-span-2">
-                    <div className="flex items-center justify-between text-xs">
+                    <div className="flex items-center justify-between text-xs gap-2">
                       <label className="text-slate-300 font-medium">
-                        Valor da Proposta (baseado em marketValueEUR)
+                        Parte em Dinheiro (baseado em marketValueEUR)
                       </label>
                       <span className="font-mono text-emerald-400 font-bold tabular-nums">
-                        {formatCurrencyEUR(offerValueEUR)} ≈ {formatCurrencyBRL(offerBaseBRL, true)}
+                        {offerBaseBRL === 0 && selectedSwapPlayers.length > 0
+                          ? 'R$ 0 (Troca Pura)'
+                          : `${formatCurrencyEUR(offerValueEUR)} ≈ ${formatCurrencyBRL(offerBaseBRL, true)}`}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <FreeNumericInput
                         value={offerValueEUR}
                         onChange={setOfferValueEUR}
-                        placeholder="Digite o valor em €"
+                        placeholder="0 para troca pura"
                         ariaLabel="Valor da proposta em euros"
                         className="flex-1 min-w-[160px] bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-emerald-500"
                       />
+                      {selectedSwapPlayers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setOfferValueEUR(0)}
+                          className={`px-2.5 py-2 rounded-lg border text-[11px] font-mono whitespace-nowrap cursor-pointer ${
+                            offerValueEUR === 0
+                              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 font-bold'
+                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          Troca Pura (€ 0)
+                        </button>
+                      )}
+                      {selectedSwapPlayers.length > 0 && swapCreditBRL > 0 && initialValuation && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const gapBRL = Math.max(0, initialValuation.valorPedidoBRL - swapCreditBRL);
+                            const gapEUR = Math.round(gapBRL / EUR_TO_BRL_RATE / 25_000) * 25_000;
+                            setOfferValueEUR(Math.max(0, gapEUR));
+                          }}
+                          className="px-2.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-[11px] font-mono text-sky-300 whitespace-nowrap cursor-pointer"
+                        >
+                          Completar Saldo
+                        </button>
+                      )}
                       {[
                         { label: '-15%', mult: 0.85 },
                         { label: 'Mercado', mult: 1.0 },
@@ -890,12 +1058,212 @@ export function TransferNegotiationModal({
                               Math.max(25_000, Math.round((marketValueEUR * preset.mult) / 25_000) * 25_000)
                             )
                           }
-                          className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-slate-200 cursor-pointer"
+                          className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-slate-200 whitespace-nowrap cursor-pointer"
                         >
                           {preset.label}
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  {/* Jogadores Envolvidos na Negociação (até 2 atletas) */}
+                  <div className="md:col-span-2 bg-[#0E131E] border border-slate-800 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ArrowLeftRight className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="text-xs font-semibold text-slate-100">
+                          Envolver Jogadores na Negociação
+                        </span>
+                        <span className="text-xs font-mono text-slate-400 tabular-nums">
+                          {selectedSwapIds.length}/{MAX_SWAP_PLAYERS}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowSwapPicker((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {showSwapPicker ? 'Ocultar Elenco' : 'Incluir Atleta'}
+                      </button>
+                    </div>
+
+                    {selectedSwapPlayers.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">
+                        Opcional: inclua até {MAX_SWAP_PLAYERS} jogadores do seu elenco como parte do pagamento (ou zere o valor em dinheiro para propor troca pura).
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {selectedSwapPlayers.map((sp) => {
+                          const evalItem = swapPackageEval?.items.find(
+                            (ev) => ev.playerId === sp.id
+                          );
+                          return (
+                            <div
+                              key={sp.id}
+                              className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-[#0B0F17] border border-slate-800"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <PlayerAvatar player={sp} club={userClub} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-slate-100 truncate">
+                                    {sp.nome}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono tabular-nums">
+                                    <span className={getPositionTextColor(sp.posicao)}>
+                                      {sp.posicao}
+                                    </span>
+                                    <span className="text-slate-600">·</span>
+                                    <span className={getOverallTextColor(sp.overall)}>
+                                      OVR {sp.overall}
+                                    </span>
+                                    <span className="text-slate-600">·</span>
+                                    <span>{sp.idade}a</span>
+                                    <span className="text-slate-600">·</span>
+                                    <span>Merc. {formatCurrencyBRL(sp.valorMercado, true)}</span>
+                                  </div>
+                                  {evalItem && (
+                                    <div
+                                      className={`text-[11px] mt-0.5 ${
+                                        evalItem.accepted ? 'text-emerald-400' : 'text-rose-400'
+                                      }`}
+                                    >
+                                      {evalItem.accepted
+                                        ? `Aceito (${sellerClub.sigla}) · Crédito ${formatCurrencyBRL(evalItem.creditBRL, true)} · ${evalItem.reason}`
+                                        : `Recusado (${sellerClub.sigla}) · ${evalItem.reason}`}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSwapPlayer(sp)}
+                                aria-label={`Remover ${sp.nome} da troca`}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-rose-300 hover:bg-slate-800 shrink-0 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          );
+                        })}
+
+                        {/* Resumo do Pacote Combinado */}
+                        <div className="grid grid-cols-3 gap-2 px-3 py-2.5 rounded-lg bg-[#0B0F17] border border-slate-800/90 text-[11px] font-mono tabular-nums">
+                          <div>
+                            <div className="text-slate-400 font-sans">Dinheiro</div>
+                            <div className="text-slate-100 font-semibold mt-0.5">
+                              {formatCurrencyBRL(offerBaseBRL, true)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-400 font-sans">Crédito em Atletas</div>
+                            <div
+                              className={`font-semibold mt-0.5 ${
+                                swapCreditBRL > 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {formatCurrencyBRL(swapCreditBRL, true)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-slate-400 font-sans">Pacote Reconhecido</div>
+                            <div className="text-sky-300 font-bold mt-0.5">
+                              {formatCurrencyBRL(offerBaseBRL + swapCreditBRL, true)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Picker de Jogadores do Elenco */}
+                    {showSwapPicker && (
+                      <div className="pt-2 border-t border-slate-800 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="relative flex-1 min-w-[160px]">
+                            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="text"
+                              value={swapSearch}
+                              onChange={(e) => setSwapSearch(e.target.value)}
+                              placeholder="Buscar jogador do elenco..."
+                              className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {(['ALL', 'GOL', 'ZAG', 'LAT', 'MEI', 'ATA'] as const).map(
+                              (pos) => (
+                                <button
+                                  key={pos}
+                                  type="button"
+                                  onClick={() => setSwapPosFilter(pos)}
+                                  className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer ${
+                                    swapPosFilter === pos
+                                      ? 'bg-emerald-500 text-slate-950 font-bold'
+                                      : 'bg-[#0B0F17] text-slate-400 hover:text-slate-200 border border-slate-800'
+                                  }`}
+                                >
+                                  {pos === 'ALL' ? 'Todos' : pos}
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/70 rounded-lg border border-slate-800 bg-[#0B0F17]">
+                          {filteredSwapCandidates.length === 0 ? (
+                            <div className="px-3 py-4 text-center text-xs text-slate-500">
+                              Nenhum atleta elegível encontrado para este filtro.
+                            </div>
+                          ) : (
+                            filteredSwapCandidates.map((cand) => {
+                              const isSelected = selectedSwapIds.includes(cand.id);
+                              const blockReason = getSwapCandidateBlockReason(cand);
+                              return (
+                                <div
+                                  key={cand.id}
+                                  className="flex items-center justify-between gap-2.5 px-3 py-2 hover:bg-slate-900/60"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <PlayerAvatar player={cand} club={userClub} size="sm" />
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-medium text-slate-100 truncate">
+                                        {cand.nome}
+                                      </div>
+                                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono tabular-nums">
+                                        <span className={getPositionTextColor(cand.posicao)}>
+                                          {cand.posicao}
+                                        </span>
+                                        <span className="text-slate-600">·</span>
+                                        <span className={getOverallTextColor(cand.overall)}>
+                                          {cand.overall}
+                                        </span>
+                                        <span className="text-slate-600">·</span>
+                                        <span>{cand.idade}a</span>
+                                        <span className="text-slate-600">·</span>
+                                        <span>{formatCurrencyBRL(cand.valorMercado, true)}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={!isSelected && Boolean(blockReason)}
+                                    title={blockReason ?? undefined}
+                                    onClick={() => handleToggleSwapPlayer(cand)}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                      isSelected
+                                        ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300'
+                                        : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200'
+                                    }`}
+                                  >
+                                    {isSelected ? 'Remover' : 'Incluir'}
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Forma de Pagamento */}
@@ -1031,13 +1399,33 @@ export function TransferNegotiationModal({
               {/* Resumo do Acordo da Fase 1 ou Passe Livre */}
               {clubAgreement && sellerClub ? (
                 <div className="px-4 py-3 rounded-xl bg-emerald-950/25 border border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-emerald-200 inline-flex items-center gap-2">
+                  <span className="text-emerald-200 inline-flex flex-wrap items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     Acordo fechado com <strong>{sellerClub.nome}</strong>:{' '}
-                    <span className="font-mono font-bold">
-                      {formatCurrencyBRL(clubAgreement.valorBaseBRL, true)}
-                    </span>{' '}
-                    ({clubAgreement.formaPagamento === 'A_VISTA' ? 'à vista' : `entrada ${formatCurrencyBRL(clubAgreement.valorEntradaBRL, true)}`})
+                    {clubAgreement.valorBaseBRL === 0 &&
+                    (clubAgreement.jogadoresTrocaIds?.length ?? 0) > 0 ? (
+                      <span className="font-semibold text-emerald-300">Troca pura</span>
+                    ) : (
+                      <>
+                        <span className="font-mono font-bold tabular-nums">
+                          {formatCurrencyBRL(clubAgreement.valorBaseBRL, true)}
+                        </span>{' '}
+                        (
+                        {clubAgreement.formaPagamento === 'A_VISTA'
+                          ? 'à vista'
+                          : `entrada ${formatCurrencyBRL(clubAgreement.valorEntradaBRL, true)}`}
+                        )
+                      </>
+                    )}
+                    {clubAgreement.jogadoresTrocaIds &&
+                      clubAgreement.jogadoresTrocaIds.length > 0 && (
+                        <span className="text-sky-300 font-medium">
+                          · Envolvendo{' '}
+                          {clubAgreement.jogadoresTrocaIds
+                            .map((id) => buyerSquad.find((p) => p.id === id)?.nome ?? 'Atleta')
+                            .join(' e ')}
+                        </span>
+                      )}
                   </span>
                   {clubAgreement.percentualVendaFutura > 0 && (
                     <span className="font-mono text-[11px] text-emerald-300">
@@ -1504,12 +1892,18 @@ export function TransferNegotiationModal({
               clubResponse?.status !== 'RECUSADA_DEFINITIVA' && (
                 <button
                   type="button"
-                  disabled={!canAffordPhase1 || offerValueEUR <= 0}
+                  disabled={!canSubmitClubOffer}
                   onClick={handleSendClubOffer}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Handshake className="w-4 h-4" />
-                  {clubRound === 0 ? 'Enviar Proposta ao Clube' : `Enviar Nova Oferta (${clubRound + 1}/3)`}
+                  {clubRound === 0
+                    ? offerBaseBRL === 0 && selectedSwapPlayers.length > 0
+                      ? 'Enviar Proposta de Troca Pura'
+                      : selectedSwapPlayers.length > 0
+                        ? 'Enviar Proposta com Troca'
+                        : 'Enviar Proposta ao Clube'
+                    : `Enviar Nova Oferta (${clubRound + 1}/3)`}
                 </button>
               )}
 

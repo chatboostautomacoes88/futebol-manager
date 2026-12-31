@@ -639,6 +639,156 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.get('/api/check-image-url', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const checkedAt = new Date().toISOString();
+    if (!rawUrl) {
+      res.status(400).json({
+        ok: false,
+        status: 'broken',
+        reason: 'URL vazia.',
+        checkedAt,
+      });
+      return;
+    }
+
+    const lower = rawUrl.toLowerCase();
+    if (
+      lower.startsWith('data:') ||
+      lower.startsWith('javascript:') ||
+      lower.startsWith('blob:') ||
+      /;base64,/i.test(rawUrl)
+    ) {
+      res.status(400).json({
+        ok: false,
+        status: 'broken',
+        reason: 'Esquema proibido (data:/javascript:/blob: ou base64).',
+        checkedAt,
+      });
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = await assertSafeExternalUrl(rawUrl);
+    } catch (err) {
+      res.status(200).json({
+        ok: true,
+        status: 'broken',
+        httpStatus: null,
+        contentType: null,
+        reason: err instanceof Error ? err.message : 'Domínio inválido ou não encontrado.',
+        checkedAt,
+      });
+      return;
+    }
+
+    const isHttp = parsedUrl.protocol === 'http:';
+    const targetUrl = extractKnownDirectUrl(rawUrl);
+
+    try {
+      // Testa com Referer externo simulando hotlink do jogo para detectar bloqueios 403/401/CORP
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      let response: Response;
+      try {
+        response = await fetch(targetUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.5',
+            Referer: 'https://brazuka-manager.app/',
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const httpStatus = response.status;
+      const contentType = response.headers.get('content-type') || '';
+      const corp = (response.headers.get('cross-origin-resource-policy') || '').toLowerCase();
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancel error
+      }
+
+      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 451) {
+        res.json({
+          ok: true,
+          status: 'hotlink_blocked',
+          httpStatus,
+          contentType: contentType || null,
+          reason: `Site bloqueou exibição externa / hotlink (HTTP ${httpStatus}).`,
+          checkedAt,
+        });
+        return;
+      }
+
+      if (!response.ok) {
+        res.json({
+          ok: true,
+          status: 'broken',
+          httpStatus,
+          contentType: contentType || null,
+          reason: `Link quebrado (HTTP ${httpStatus}).`,
+          checkedAt,
+        });
+        return;
+      }
+
+      const imageMime = getAllowedImageMime(contentType);
+      if (!imageMime) {
+        res.json({
+          ok: true,
+          status: 'broken',
+          httpStatus,
+          contentType: contentType || null,
+          reason: `A URL respondeu "${contentType.split(';')[0] || 'desconhecido'}" em vez de uma imagem.`,
+          checkedAt,
+        });
+        return;
+      }
+
+      if (corp === 'same-origin' || corp === 'same-site') {
+        res.json({
+          ok: true,
+          status: 'hotlink_blocked',
+          httpStatus,
+          contentType: imageMime,
+          reason: `Servidor bloqueia incorporação externa (Cross-Origin-Resource-Policy: ${corp}).`,
+          checkedAt,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        status: isHttp ? 'mixed_http' : 'ok',
+        httpStatus,
+        contentType: imageMime,
+        reason: isHttp
+          ? 'Carregou via HTTP (conteúdo misto — prefira HTTPS).'
+          : 'Imagem carregada com sucesso.',
+        checkedAt,
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      res.json({
+        ok: true,
+        status: 'broken',
+        httpStatus: null,
+        contentType: null,
+        reason: isTimeout
+          ? 'Tempo esgotado ao carregar a imagem.'
+          : 'Falha de rede ou certificado ao acessar a URL.',
+        checkedAt,
+      });
+    }
+  });
+
   app.get('/api/image-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     if (!rawUrl.trim()) {

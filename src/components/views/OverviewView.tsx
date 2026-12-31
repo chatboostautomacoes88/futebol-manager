@@ -2,20 +2,11 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Briefcase,
-  Building2,
-  Calendar,
-  CalendarClock,
   Camera,
   Check,
-  FastForward,
   Loader2,
-  MapPin,
   Newspaper,
-  Shield,
-  TrendingUp,
   Trophy,
-  Users,
   X,
 } from 'lucide-react';
 import { CareerSave, Club, NavSection, Player } from '../../types';
@@ -30,7 +21,7 @@ import {
 } from '../../engine/formatters';
 import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/imageResolver';
 import { buildAllClubsMap } from '../../engine/clubResolver';
-import { syncClubFinancialHealth } from '../../engine/financeEngine';
+import { syncCareerFinancialHealth } from '../../engine/financeEngine';
 import { ensureCareerBoardState, getBoardDifficultyProfile } from '../../engine/boardEngine';
 import { deduplicateNewsFeed } from '../../engine/newsFeed';
 import { ClubBadge } from '../ClubBadge';
@@ -239,74 +230,61 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => onNavigate('squad')}
-              className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-xs font-semibold text-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[42px] inline-flex items-center justify-center px-3.5 sm:px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-xs font-semibold text-slate-100 transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>
-                <span className="sm:hidden">Elenco</span>
-                <span className="hidden sm:inline">Gerenciar Elenco</span>
-              </span>
+              <span className="sm:hidden">Elenco</span>
+              <span className="hidden sm:inline">Gerenciar Elenco</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigate('market')}
-              className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[42px] inline-flex items-center justify-center px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
             >
-              <TrendingUp className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                <span className="sm:hidden">Mercado</span>
-                <span className="hidden sm:inline">Explorar Mercado</span>
-              </span>
+              <span className="sm:hidden">Mercado</span>
+              <span className="hidden sm:inline">Explorar Mercado</span>
             </button>
           </div>
         </div>
 
         {/* Clean Hairline Metadata Strip */}
-        <div className="pt-3.5 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] sm:text-xs">
-          <div className="flex items-center gap-2 text-slate-300 min-w-0">
-            <Building2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span className="truncate">
-              {userClub.estadio}{' '}
-              <span className="text-slate-500 font-mono tabular-nums">
-                ({formatNumberBR(userClub.capacidade)})
-              </span>
+        <div className="pt-3 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] sm:text-xs">
+          <div className="text-slate-300 truncate">
+            <span className="text-slate-500 mr-1.5">Estádio</span>
+            {userClub.estadio}{' '}
+            <span className="text-slate-500 font-mono tabular-nums">
+              ({formatNumberBR(userClub.capacidade)})
             </span>
           </div>
           <button
             type="button"
             onClick={() => onNavigate('board')}
-            className="flex items-center gap-2 text-left text-slate-300 hover:text-emerald-300 transition-colors min-w-0 cursor-pointer"
+            className="text-left text-slate-300 hover:text-emerald-300 transition-colors truncate cursor-pointer"
           >
-            <Shield className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span className="truncate">
-              Meta: {userClub.expectativaDiretoria}{' '}
-              <span
-                className={`font-mono tabular-nums font-semibold ${
-                  boardState.confianca >= 60
-                    ? 'text-emerald-400'
-                    : boardState.confianca > boardProfile.ultimatumThreshold
-                      ? 'text-amber-400'
-                      : 'text-rose-400'
-                }`}
-              >
-                · Confiança {boardState.confianca}%
-              </span>
+            <span className="text-slate-500 mr-1.5">Meta</span>
+            {userClub.expectativaDiretoria}{' '}
+            <span
+              className={`font-mono tabular-nums font-semibold ${
+                boardState.confianca >= 60
+                  ? 'text-emerald-400'
+                  : boardState.confianca > boardProfile.ultimatumThreshold
+                    ? 'text-amber-400'
+                    : 'text-rose-400'
+              }`}
+            >
+              · {boardState.confianca}%
             </span>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('finances')}
-            className="flex items-center gap-2 text-left text-emerald-400 hover:text-emerald-300 transition-colors min-w-0 cursor-pointer"
+            className="text-left text-emerald-400 hover:text-emerald-300 transition-colors truncate font-medium cursor-pointer"
           >
-            <Briefcase className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate font-medium">
-              {activeSponsor && !sponsorExpired
-                ? `${activeSponsor.empresa} · ${formatCurrencyBRL(
-                    activeSponsor.valorAnualBRL,
-                    true
-                  )}/ano`
-                : 'Assinar Patrocínio Master'}
-            </span>
+            {activeSponsor && !sponsorExpired
+              ? `${activeSponsor.empresa} · ${formatCurrencyBRL(
+                  activeSponsor.valorAnualBRL,
+                  true
+                )}/ano`
+              : 'Assinar Patrocínio Master'}
           </button>
         </div>
       </section>
@@ -373,14 +351,12 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* Actionable Alerts (Financial Crisis, Transfer Requests & Better Sponsor Offers) */}
+      {/* Actionable Alerts (Financial Crisis / Transfer Ban, Transfer Requests & Better Sponsor Offers) */}
       {(() => {
-        const finHealth = syncClubFinancialHealth(
-          userClub.orcamentoAtual,
-          career.financasEstado,
-          career.temporada.dataAtual
-        );
-        const hasFinancialAlert = finHealth.nivelCrise !== 'SAUDAVEL';
+        const finHealth = syncCareerFinancialHealth(career, career.temporada.dataAtual);
+        const banActive = Boolean(finHealth.transferBan?.ativo);
+        const hasFinancialAlert = banActive || finHealth.nivelCrise !== 'SAUDAVEL';
+        const isSevereFin = banActive || finHealth.nivelCrise === 'RISCO_DEMISSAO';
         const hasBoardAlert =
           Boolean(boardState.ultimatoAtivo?.ativo) ||
           pendingBoardMeetingsCount > 0 ||
@@ -394,44 +370,37 @@ export function OverviewView({
           return null;
         }
         return (
-          <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <section className="space-y-2">
             {hasBoardAlert && (
               <div
-                className={`rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 md:col-span-2 ${
+                className={`rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 ${
                   boardState.ultimatoAtivo?.ativo ||
                   boardState.confianca <= boardProfile.ultimatumThreshold
-                    ? 'bg-rose-950/35 border border-rose-500/45'
-                    : 'bg-amber-950/25 border border-amber-500/40'
+                    ? 'bg-rose-950/30 border border-rose-500/40'
+                    : 'bg-amber-950/20 border border-amber-500/35'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <AlertTriangle
-                    className={`w-4 h-4 shrink-0 ${
+                    className={`w-3.5 h-3.5 shrink-0 ${
                       boardState.ultimatoAtivo?.ativo ||
                       boardState.confianca <= boardProfile.ultimatumThreshold
                         ? 'text-rose-400'
                         : 'text-amber-400'
                     }`}
                   />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-100 truncate">
-                      {boardState.ultimatoAtivo?.ativo
-                        ? `Ultimato ativo: ${boardState.ultimatoAtivo.pontosObtidos}/${boardState.ultimatoAtivo.pontosAlvo} pts (restam ${boardState.ultimatoAtivo.jogosRestantes} jogo(s))`
-                        : pendingBoardMeetingsCount > 0
-                          ? `Diretoria convocou reunião — Confiança em ${boardState.confianca}%`
-                          : `Diretoria em alerta — Confiança caiu para ${boardState.confianca}%`}
-                    </div>
-                    <div className="text-[11px] text-slate-300/80 truncate">
-                      {pendingBoardMeetingsCount > 0
-                        ? 'Acesse Diretoria para se posicionar e evitar desgaste maior.'
-                        : 'Melhore os resultados e o caixa para recuperar respaldo do conselho.'}
-                    </div>
-                  </div>
+                  <span className="text-xs font-medium text-slate-100 truncate">
+                    {boardState.ultimatoAtivo?.ativo
+                      ? `Ultimato ativo: ${boardState.ultimatoAtivo.pontosObtidos}/${boardState.ultimatoAtivo.pontosAlvo} pts (${boardState.ultimatoAtivo.jogosRestantes}j restantes)`
+                      : pendingBoardMeetingsCount > 0
+                        ? `Diretoria convocou reunião · Confiança ${boardState.confianca}%`
+                        : `Diretoria em alerta · Confiança ${boardState.confianca}%`}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('board')}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Diretoria
                 </button>
@@ -439,76 +408,85 @@ export function OverviewView({
             )}
 
             {hasFinancialAlert && (
-              <div className="bg-rose-950/30 border border-rose-500/45 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 md:col-span-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-rose-200 truncate">
-                      {finHealth.nivelCrise === 'RISCO_DEMISSAO'
-                        ? `Risco de demissão (${finHealth.riscoDemissaoFinanceira}%) — ${finHealth.mesesCaixaNegativoConsecutivos} meses no vermelho`
-                        : 'Caixa negativo — contratações bloqueadas pela diretoria'}
-                    </div>
-                    <div className="text-[11px] text-rose-200/75 truncate">
-                      Regularize o saldo vendendo atletas ou reduzindo a folha salarial.
-                    </div>
-                  </div>
+              <div
+                className={`rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 ${
+                  isSevereFin
+                    ? 'bg-rose-950/30 border border-rose-500/40'
+                    : 'bg-amber-950/20 border border-amber-500/35'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isSevereFin ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <span
+                    className={`text-xs font-medium truncate ${
+                      isSevereFin ? 'text-rose-200' : 'text-amber-200'
+                    }`}
+                  >
+                    {finHealth.nivelCrise === 'RISCO_DEMISSAO'
+                      ? `Insolvência grave — risco de demissão (${finHealth.riscoDemissaoFinanceira}%)`
+                      : banActive
+                        ? `Transfer Ban ativo${
+                            finHealth.transferBan?.dividaPendenteBRL
+                              ? ` · Pendência ${formatCurrencyBRL(finHealth.transferBan.dividaPendenteBRL, true)}`
+                              : ''
+                          }`
+                        : userClub.orcamentoAtual < 0
+                          ? 'Caixa negativo (1º mês sem Transfer Ban)'
+                          : 'Endividamento bancário elevado'}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('finances')}
-                  className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSevereFin
+                      ? 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200'
+                      : 'bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200'
+                  }`}
                 >
                   Finanças
                 </button>
               </div>
             )}
 
-            {pendingTransferRequestsCount > 0 && (
-              <div className="bg-[#121824] border border-rose-500/35 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-rose-200 truncate">
+            {(pendingTransferRequestsCount > 0 || betterSponsorOffer) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {pendingTransferRequestsCount > 0 && (
+                  <div className="bg-[#121824] border border-rose-500/35 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-rose-200 truncate">
                       {pendingTransferRequestsCount === 1
                         ? '1 jogador pediu transferência'
                         : `${pendingTransferRequestsCount} jogadores pediram transferência`}
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      Avalie listar ou negociar renovação.
-                    </div>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('market')}
+                      className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Mercado
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('market')}
-                  className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Mercado
-                </button>
-              </div>
-            )}
+                )}
 
-            {betterSponsorOffer && (
-              <div className="bg-[#121824] border border-emerald-500/35 rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Briefcase className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-emerald-200 truncate">
-                      Oferta: {betterSponsorOffer.empresa} (
+                {betterSponsorOffer && (
+                  <div className="bg-[#121824] border border-emerald-500/35 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium text-emerald-200 truncate">
+                      Proposta: {betterSponsorOffer.empresa} (
                       {formatCurrencyBRL(betterSponsorOffer.valorAnualBRL, true)}/ano)
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      {betterSponsorOffer.setorLabel} · Confira em Finanças.
-                    </div>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('finances')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Finanças
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('finances')}
-                  className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Finanças
-                </button>
+                )}
               </div>
             )}
           </section>
@@ -586,8 +564,7 @@ export function OverviewView({
                         : `Rodada ${nextFixture.rodada}`}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] sm:text-xs text-slate-400 tabular-nums inline-flex items-center gap-1.5 shrink-0">
-                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  <span className="font-mono text-[11px] sm:text-xs text-slate-400 tabular-nums shrink-0">
                     {formatDateBR(nextFixture.data)} às {nextFixture.horario}
                   </span>
                 </div>
@@ -623,9 +600,8 @@ export function OverviewView({
                   </div>
 
                   {/* Dedicated Centered Stadium Line */}
-                  <div className="pt-2.5 border-t border-slate-800/70 flex items-center justify-center gap-1.5 text-[11px] sm:text-xs text-slate-400">
-                    <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span className="truncate">{nextFixture.estadio}</span>
+                  <div className="pt-2.5 border-t border-slate-800/70 text-center text-[11px] sm:text-xs text-slate-400 truncate">
+                    {nextFixture.estadio}
                   </div>
                 </div>
 
@@ -646,24 +622,20 @@ export function OverviewView({
                     <button
                       type="button"
                       onClick={onAdvanceDate}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
+                      className="min-h-[42px] inline-flex items-center justify-center px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <CalendarClock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span>
-                        <span className="sm:hidden">Avançar Data</span>
-                        <span className="hidden sm:inline">
-                          {career.temporada.dataAtual < nextFixture.data
-                            ? 'Avançar Data até Jogo'
-                            : 'Avançar Data'}
-                        </span>
+                      <span className="sm:hidden">Avançar Data</span>
+                      <span className="hidden sm:inline">
+                        {career.temporada.dataAtual < nextFixture.data
+                          ? 'Avançar Data até Jogo'
+                          : 'Avançar Data'}
                       </span>
                     </button>
                     <button
                       type="button"
                       onClick={onSimulateRound}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
+                      className="min-h-[42px] inline-flex items-center justify-center px-3 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-slate-100 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <FastForward className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       Simular Rodada
                     </button>
                     <button
@@ -896,8 +868,7 @@ export function OverviewView({
           {/* Boletim de Notícias & Clube */}
           <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
-              <h3 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2 whitespace-nowrap">
-                <Newspaper className="w-4 h-4 text-emerald-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
                 Boletim de Notícias
               </h3>
               <div

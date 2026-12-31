@@ -1,11 +1,14 @@
 import { Fragment, useMemo, useState } from 'react';
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, MapPin } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import { CareerSave, Club, Competition, Fixture } from '../../types';
 import { buildAllClubsMap } from '../../engine/clubResolver';
 import { formatDateBR, formatDateShortBR } from '../../engine/formatters';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge, CompetitionTrophyIcon } from '../CompetitionBadge';
 import { ScrollableTabs } from '../ScrollableTabs';
+import { usePersistedState } from '../../utils/uiPersistence';
+
+const CALENDAR_MODES = ['club', 'round'] as const;
 
 interface CalendarViewProps {
   career: CareerSave;
@@ -30,7 +33,7 @@ function formatFixtureStageLabel(fixture: Fixture, comp?: Competition): string {
 }
 
 export function CalendarView({ career, userClub }: CalendarViewProps) {
-  const [mode, setMode] = useState<'club' | 'round'>('club');
+  const [mode, setMode] = usePersistedState<'club' | 'round'>('calendar_mode', 'club', CALENDAR_MODES);
   const [venueFilter, setVenueFilter] = useState<'ALL' | 'HOME' | 'AWAY'>('ALL');
   const [compFilter, setCompFilter] = useState<string>('ALL');
   const [expandedFixtureId, setExpandedFixtureId] = useState<string | null>(null);
@@ -113,8 +116,7 @@ export function CalendarView({ career, userClub }: CalendarViewProps) {
       {upcomingTimeline.length > 0 && (
         <section className="bg-[#121824] border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-100 inline-flex items-center gap-2">
-              <CalendarDays className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-slate-100">
               Linha do Tempo — Próximas Partidas do {userClub.nome}
             </h2>
             <span className="text-xs text-slate-400 font-mono tabular-nums">
@@ -412,10 +414,7 @@ export function CalendarView({ career, userClub }: CalendarViewProps) {
                           </div>
                         </td>
                         <td className="py-3 px-2 text-xs text-slate-400 hidden md:table-cell">
-                          <span className="inline-flex items-center gap-1.5">
-                            <MapPin className="w-3 h-3 text-slate-600 shrink-0" />
-                            {fixture.estadio}
-                          </span>
+                          {fixture.estadio}
                         </td>
                         <td className="py-3 pl-2 pr-3.5 sm:pr-5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                           {fixture.status === 'FINALIZADO' ? (
@@ -451,10 +450,7 @@ export function CalendarView({ career, userClub }: CalendarViewProps) {
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
-                              <span className="inline-flex items-center gap-1">
-                                <MapPin className="w-3 h-3 text-slate-500" />
-                                {fixture.estadio}
-                              </span>
+                              <span>{fixture.estadio}</span>
                               <span className="font-mono">
                                 {formatDateBR(fixture.data)} · {fixture.horario}
                               </span>

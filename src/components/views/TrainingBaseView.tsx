@@ -3,29 +3,27 @@ import {
   ArrowDownRight,
   ArrowRightLeft,
   ArrowUpRight,
-  BatteryCharging,
   Check,
   ChevronDown,
   ChevronUp,
-  Compass,
   Dumbbell,
   GraduationCap,
   Minus,
-  RotateCcw,
-  Target,
   Trash2,
-  UserPlus,
   Users,
 } from 'lucide-react';
+import { usePersistedState } from '../../utils/uiPersistence';
 import { CareerSave, Club, Player, TrainingFocus, YouthProspect } from '../../types';
 import {
   TRAINING_FOCUS_ORDER,
   TRAINING_FOCUS_PROFILES,
   getLoanDestinationsForPlayer,
+  getLoanRecallBreakFeeBRL,
   getPlayerDevelopmentTrend,
   getPlayerMinutesPlayed,
   getScoutedPotentialRange,
 } from '../../engine/developmentEngine';
+import { getTransferWindowStatus } from '../../engine/transferWindow';
 import { formatCurrencyBRL, formatDateBR } from '../../engine/formatters';
 import { ScrollableTabs } from '../ScrollableTabs';
 import { EmptyStateCard } from '../EmptyStateCard';
@@ -48,12 +46,7 @@ type TrainingSubTab = 'weekly' | 'evolution' | 'academy';
 type EvolutionFilter = 'ALL' | 'RISING' | 'DECLINING' | 'YOUTH' | 'VETERANS' | 'ACADEMY';
 type EvolutionSort = 'DELTA' | 'OVR' | 'AGE' | 'MINUTES';
 
-const FOCUS_ICONS: Record<TrainingFocus, typeof Dumbbell> = {
-  FISICO: Dumbbell,
-  TECNICO: Target,
-  TATICO: Compass,
-  DESCANSO: BatteryCharging,
-};
+const TRAINING_TABS: readonly TrainingSubTab[] = ['weekly', 'evolution', 'academy'];
 
 function formatSigned(value: number, suffix = ''): string {
   if (value > 0) return `+${value}${suffix}`;
@@ -71,12 +64,22 @@ export function TrainingBaseView({
   onRecallLoanedPlayer,
   onNavigateToSquad,
 }: TrainingBaseViewProps) {
-  const [activeTab, setActiveTab] = useState<TrainingSubTab>('weekly');
+  const [activeTab, setActiveTab] = usePersistedState<TrainingSubTab>(
+    'training_tab',
+    'weekly',
+    TRAINING_TABS
+  );
   const [evolutionFilter, setEvolutionFilter] = useState<EvolutionFilter>('ALL');
   const [evolutionSort, setEvolutionSort] = useState<EvolutionSort>('DELTA');
   const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null);
   const [loanPickerPlayerId, setLoanPickerPlayerId] = useState<string | null>(null);
   const [confirmReleaseId, setConfirmReleaseId] = useState<string | null>(null);
+  const [confirmRecallId, setConfirmRecallId] = useState<string | null>(null);
+
+  const windowStatus = useMemo(
+    () => getTransferWindowStatus(career.temporada.dataAtual),
+    [career.temporada.dataAtual]
+  );
 
   const clubById = useMemo(
     () => new Map(career.clubes.map((c) => [c.id, c])),
@@ -192,11 +195,8 @@ export function TrainingBaseView({
       <div className="bg-[#121824] border border-slate-800/80 rounded-xl p-4 sm:p-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <GraduationCap className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="truncate">
-                Centro de Treinamento & Base · {userClub.nome}
-              </span>
+            <div className="text-xs text-slate-400 truncate">
+              Centro de Treinamento &amp; Base · {userClub.nome}
             </div>
             <h2 className="mt-1 text-lg sm:text-xl font-bold text-white tracking-tight">
               Foco ativo: <span className="text-emerald-400">{activeFocusProfile.label}</span>
@@ -314,7 +314,6 @@ export function TrainingBaseView({
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
               {TRAINING_FOCUS_ORDER.map((focusId) => {
                 const profile = TRAINING_FOCUS_PROFILES[focusId];
-                const Icon = FOCUS_ICONS[focusId];
                 const isSelected = trainingState.focoSemanal === focusId;
 
                 return (
@@ -331,14 +330,7 @@ export function TrainingBaseView({
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Icon
-                            className={`w-4 h-4 ${
-                              isSelected ? 'text-emerald-400' : 'text-slate-400'
-                            }`}
-                          />
-                          <span className="text-sm font-bold text-white">{profile.label}</span>
-                        </div>
+                        <span className="text-sm font-bold text-white">{profile.label}</span>
                         {isSelected && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
                             <Check className="w-3.5 h-3.5" />
@@ -690,10 +682,9 @@ export function TrainingBaseView({
               <button
                 type="button"
                 onClick={onNavigateToSquad}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer self-start sm:self-auto"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer self-start sm:self-auto"
               >
-                <Users className="w-3.5 h-3.5 text-emerald-400" />
-                Escalar em Elenco & Tática
+                Escalar em Elenco &amp; Tática
               </button>
             </div>
 
@@ -761,9 +752,8 @@ export function TrainingBaseView({
                       <button
                         type="button"
                         onClick={() => onPromoteYouthProspect(prospect.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
+                        className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        <UserPlus className="w-3.5 h-3.5" />
                         Promover ao Profissional
                       </button>
 
@@ -831,68 +821,114 @@ export function TrainingBaseView({
                     : null;
                   const delta = player.evolucaoTemporada ?? 0;
                   const minutes = getPlayerMinutesPlayed(player);
+                  const breakFeeBRL = getLoanRecallBreakFeeBRL(player);
+                  const canAffordBreakFee = userClub.orcamentoAtual >= breakFeeBRL;
+                  const isConfirmingRecall = confirmRecallId === player.id;
 
                   return (
-                    <div
-                      key={player.id}
-                      className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <PlayerAvatar player={player} club={destClub ?? userClub} size="sm" />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="text-xs font-mono font-bold text-slate-300">
-                              {player.posicao}
-                            </span>
-                            <span className="text-sm font-semibold text-white truncate">
-                              {player.nome}
-                            </span>
-                            <span className="text-xs text-slate-400 tabular-nums">
-                              {player.idade}a · OVR <strong className="text-white">{player.overall}</strong>
-                              {delta !== 0 && (
-                                <span
-                                  className={`ml-1 font-bold ${
-                                    delta > 0 ? 'text-emerald-400' : 'text-rose-400'
-                                  }`}
-                                >
-                                  ({formatSigned(delta)})
+                    <div key={player.id} className="px-4 sm:px-5 py-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <PlayerAvatar player={player} club={destClub ?? userClub} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="text-xs font-mono font-bold text-slate-300">
+                                {player.posicao}
+                              </span>
+                              <span className="text-sm font-semibold text-white truncate">
+                                {player.nome}
+                              </span>
+                              <span className="text-xs text-slate-400 tabular-nums">
+                                {player.idade}a · OVR <strong className="text-white">{player.overall}</strong>
+                                {delta !== 0 && (
+                                  <span
+                                    className={`ml-1 font-bold ${
+                                      delta > 0 ? 'text-emerald-400' : 'text-rose-400'
+                                    }`}
+                                  >
+                                    ({formatSigned(delta)})
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 tabular-nums">
+                              {destClub && (
+                                <span className="inline-flex items-center gap-1.5 text-slate-200 font-medium">
+                                  <ClubBadge club={destClub} size="xs" />
+                                  {destClub.nome} (Série {destClub.divisao})
                                 </span>
                               )}
-                            </span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 tabular-nums">
-                            {destClub && (
-                              <span className="inline-flex items-center gap-1.5 text-slate-200 font-medium">
-                                <ClubBadge club={destClub} size="xs" />
-                                {destClub.nome} (Série {destClub.divisao})
+                              <span>·</span>
+                              <span>
+                                {player.estatisticas.jogos} jogos ({minutes} min)
                               </span>
-                            )}
-                            <span>·</span>
-                            <span>
-                              {player.estatisticas.jogos} jogos ({minutes} min)
-                            </span>
-                            {player.estatisticas.notaMedia > 0 && (
-                              <>
-                                <span>·</span>
-                                <span>Nota {player.estatisticas.notaMedia.toFixed(2)}</span>
-                              </>
-                            )}
-                            <span>·</span>
-                            <span>
-                              Retorno: fim de {player.emprestimo?.ateTemporada ?? career.temporada.ano}
-                            </span>
+                              {player.estatisticas.notaMedia > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>Nota {player.estatisticas.notaMedia.toFixed(2)}</span>
+                                </>
+                              )}
+                              <span>·</span>
+                              <span>
+                                Retorno: fim de {player.emprestimo?.ateTemporada ?? career.temporada.ano}
+                              </span>
+                            </div>
                           </div>
                         </div>
+
+                        <button
+                          type="button"
+                          disabled={!windowStatus.isMarketOpen}
+                          title={
+                            !windowStatus.isMarketOpen
+                              ? `Retorno antecipado só é permitido durante a janela (${windowStatus.nextWindowLabel}).`
+                              : `Taxa de quebra contratual: ${formatCurrencyBRL(breakFeeBRL, true)}`
+                          }
+                          onClick={() =>
+                            setConfirmRecallId(isConfirmingRecall ? null : player.id)
+                          }
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer self-start sm:self-auto shrink-0"
+                        >
+                          {!windowStatus.isMarketOpen
+                            ? 'Janela Fechada'
+                            : `Chamar de Volta (${formatCurrencyBRL(breakFeeBRL, true)})`}
+                        </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onRecallLoanedPlayer(player.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer self-start sm:self-auto shrink-0"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
-                        Chamar de Volta
-                      </button>
+                      {isConfirmingRecall && (
+                        <div className="rounded-lg bg-[#0B0F17] border border-amber-500/40 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                          <div className="text-slate-300 font-mono text-[11px] tabular-nums">
+                            Taxa de quebra contratual:{' '}
+                            <strong className="text-amber-300">
+                              {formatCurrencyBRL(breakFeeBRL, true)}
+                            </strong>{' '}
+                            para {destClub?.nome ?? 'clube destino'}.
+                            {!canAffordBreakFee && (
+                              <span className="text-rose-400 ml-1">Caixa insuficiente.</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRecallId(null)}
+                              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canAffordBreakFee}
+                              onClick={() => {
+                                onRecallLoanedPlayer(player.id);
+                                setConfirmRecallId(null);
+                              }}
+                              className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer"
+                            >
+                              Confirmar Retorno
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

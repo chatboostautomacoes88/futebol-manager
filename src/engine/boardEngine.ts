@@ -20,7 +20,12 @@ import {
 } from '../types';
 import { formatCurrencyBRL } from './formatters';
 import { upsertNewsItems } from './newsFeed';
-import { createInitialFinancialState, syncClubFinancialHealth } from './financeEngine';
+import {
+  createInitialFinancialState,
+  getClubCreditProfile,
+  syncCareerFinancialHealth,
+  syncClubFinancialHealth,
+} from './financeEngine';
 import { MAX_BENCH_SIZE, selectBestBench, selectBestStartingXI } from './squadGenerator';
 import { generateInitialSponsorOffers } from './sponsorshipEngine';
 import { generateAnnualYouthIntake } from './developmentEngine';
@@ -431,10 +436,12 @@ export function evaluateBoardObjectives(
     .reduce((sum, p) => sum + (p.estatisticas.jogos || 0), 0);
   const promotedCount = board.jovensPromovidosTemporada ?? 0;
 
-  const finState = syncClubFinancialHealth(
-    userClub.orcamentoAtual,
-    career.financasEstado,
-    career.temporada.dataAtual
+  const finState = syncCareerFinancialHealth(career, career.temporada.dataAtual);
+  const creditProfile = getClubCreditProfile(
+    userClub,
+    career.patrocinioAtivo ?? null,
+    career.emprestimosBancarios ?? [],
+    career.obrigacoesTransferencia ?? []
   );
 
   return board.objetivos.map((obj) => {
@@ -515,33 +522,48 @@ export function evaluateBoardObjectives(
       const minCash = obj.metaCaixaMinBRL ?? 0;
       const cash = userClub.orcamentoAtual;
       const redMonths = finState.mesesCaixaNegativoConsecutivos;
+      const banActive = Boolean(finState.transferBan?.ativo);
+      const debtRatio = creditProfile.percentualUtilizado;
       const strongBuffer = Math.max(minCash + 8_000_000, Math.round(userClub.orcamentoInicial * 0.65));
 
       let status: BoardObjectiveStatus;
-      if (cash >= strongBuffer && redMonths === 0) {
-        status = isFinal ? 'SUPERADO' : 'NO_CAMINHO';
-      } else if (cash >= minCash && redMonths <= 1) {
-        status = isFinal ? 'CUMPRIDO' : 'NO_CAMINHO';
-      } else if (cash < 0 && redMonths >= 2) {
+      if (finState.nivelCrise === 'RISCO_DEMISSAO') {
         status = 'FRACASSADO';
+      } else if (banActive) {
+        status = isFinal ? 'FRACASSADO' : 'EM_RISCO';
+      } else if (cash >= strongBuffer && redMonths === 0 && debtRatio <= 20) {
+        status = isFinal ? 'SUPERADO' : 'NO_CAMINHO';
+      } else if (cash >= minCash && redMonths <= 1 && debtRatio <= 60) {
+        status = isFinal ? 'CUMPRIDO' : 'NO_CAMINHO';
+      } else if (cash >= 0 && debtRatio > 60) {
+        status = isFinal ? 'EM_RISCO' : 'NO_CAMINHO';
       } else {
         status = isFinal ? 'FRACASSADO' : 'EM_RISCO';
       }
 
-      const pct =
-        cash >= strongBuffer
+      const pct = banActive
+        ? clamp(28 - finState.transferBan!.mesesCaloteConsecutivos * 8, 5, 28)
+        : cash >= strongBuffer && debtRatio <= 20
           ? 100
-          : cash >= minCash
+          : cash >= minCash && debtRatio <= 60
             ? 82
             : cash >= 0
-              ? 55
-              : clamp(35 - redMonths * 12, 5, 35);
+              ? clamp(62 - Math.round(debtRatio * 0.25), 35, 62)
+              : clamp(32 - redMonths * 8, 8, 32);
+
+      const extras: string[] = [];
+      if (banActive) extras.push('Transfer Ban ativo');
+      if (creditProfile.dividaPrincipalAtivaBRL > 0) {
+        extras.push(`Dívida: ${formatCurrencyBRL(creditProfile.dividaPrincipalAtivaBRL, true)} (${debtRatio}% lim.)`);
+      } else if (redMonths > 0) {
+        extras.push(`${redMonths} mês(es) no vermelho`);
+      }
 
       return {
         ...obj,
         status,
         progressoTexto: `Caixa: ${formatCurrencyBRL(cash, true)} · Mínimo: ${formatCurrencyBRL(minCash, true)}${
-          redMonths > 0 ? ` (${redMonths} mês(es) no vermelho)` : ''
+          extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
         }`,
         progressoPct: pct,
       };
@@ -1145,8 +1167,11 @@ export function processBoardPostMatchTick(
 }
 
 /**
- * Integra o fechamento financeiro mensal à confiança da diretoria (caixa negativo drena confiança
- * e pode levar a reunião financeira ou demissão por insolvência).
+ * Integra o fechamento financeiro mensal à confiança da diretoria (modelo mais tolerante):
+ * - 1º mês no vermelho ou endividamento alto: desgaste leve, sem risco de demissão
+ * - Transfer Ban recuperável: desgaste moderado + piso protetor de 15% na confiança para perdas financeiras
+ * - Calote grave (3+ meses) ou insolvência estrutural (5+ meses no vermelho com crédito esgotado):
+ *   remove o piso protetor e dispara demissão por insolvência financeira
  */
 export function processBoardMonthlyFinanceTick(
   career: CareerSave,
@@ -1161,66 +1186,128 @@ export function processBoardMonthlyFinanceTick(
   if (board.ultimoMesFinanceiroAvaliado === closedMonthKey) return ensured;
 
   const difficulty = ensured.dificuldade ?? 'FACIL';
-  const profile = getBoardDifficultyProfile(difficulty);
-  const finState = syncClubFinancialHealth(
-    userClub.orcamentoAtual,
-    ensured.financasEstado,
-    currentDateISO
+  const finState = syncCareerFinancialHealth(ensured, currentDateISO);
+  const creditProfile = getClubCreditProfile(
+    userClub,
+    ensured.patrocinioAtivo ?? null,
+    ensured.emprestimosBancarios ?? [],
+    ensured.obrigacoesTransferencia ?? []
   );
   const finObj = board.objetivos.find((o) => o.categoria === 'FINANCEIRO');
   const minCash = finObj?.metaCaixaMinBRL ?? 0;
 
+  const banActive = Boolean(finState.transferBan?.ativo);
+  const isSevereInsolvency = finState.nivelCrise === 'RISCO_DEMISSAO';
+  const severeMonths = finState.mesesInsolvenciaGraveConsecutivos ?? 0;
+  const hasUnansweredFinanceMeeting = board.reunioes.some(
+    (m) => m.tipo === 'CRISE_FINANCEIRA' && m.exigeResposta && !m.respondida
+  );
+
   let delta = 0;
   let eventLabel = '';
   let meeting: BoardMeetingRecord | null = null;
+  let applyFinanceProtectionFloor = true;
 
-  if (userClub.orcamentoAtual < 0) {
-    const redMonths = Math.max(1, finState.mesesCaixaNegativoConsecutivos);
-    const basePen = redMonths === 1 ? -5 : redMonths === 2 ? -9 : -14;
-    delta = Math.min(-2, Math.round(basePen * profile.lossMultiplier));
-    eventLabel = `Fechamento mensal no vermelho (${redMonths}º mês)`;
+  if (isSevereInsolvency) {
+    applyFinanceProtectionFloor = false;
+    delta = difficulty === 'DIFICIL' ? -18 : -12;
+    const overdue = creditProfile.dividaTotalAtrasadaBRL;
+    eventLabel =
+      overdue > 0
+        ? `Insolvência grave: calote de ${formatCurrencyBRL(overdue, true)}`
+        : `Insolvência estrutural (${finState.mesesCaixaNegativoConsecutivos} meses no vermelho sem crédito)`;
     meeting = {
-      id: `meet-fin-${closedMonthKey}`,
+      id: `meet-fin-severe-${closedMonthKey}`,
       data: currentDateISO,
       tipo: 'CRISE_FINANCEIRA',
-      titulo: `Cobrança financeira: caixa negativo (${formatCurrencyBRL(userClub.orcamentoAtual, true)})`,
-      mensagem: `O clube fechou ${closedMonthKey} no vermelho (${redMonths} mês(es) seguido(s)). A diretoria reduziu a confiança em ${Math.abs(delta)}% e exige venda de atletas ou corte na folha salarial.`,
+      titulo: `Último aviso: insolvência grave no ${userClub.nome}`,
+      mensagem: `O clube atingiu estado crítico de calote/insolvência (${formatCurrencyBRL(
+        userClub.orcamentoAtual,
+        true
+      )} em caixa${
+        overdue > 0 ? ` e ${formatCurrencyBRL(overdue, true)} em parcelas vencidas` : ''
+      }). A diretoria reduziu a confiança em ${Math.abs(
+        delta
+      )}% e demitirá a comissão técnica se a dívida não for regularizada imediatamente.`,
       deltaConfianca: delta,
       respondida: false,
       exigeResposta: true,
     };
-  } else if (userClub.orcamentoAtual < minCash) {
+  } else if (banActive) {
+    delta = difficulty === 'DIFICIL' ? -6 : -4;
+    eventLabel = `Transfer Ban ativo em ${closedMonthKey}`;
+    if (!hasUnansweredFinanceMeeting) {
+      meeting = {
+        id: `meet-fin-ban-${closedMonthKey}`,
+        data: currentDateISO,
+        tipo: 'CRISE_FINANCEIRA',
+        titulo: `Cobrança da diretoria: Transfer Ban ativo`,
+        mensagem: `${
+          finState.transferBan?.descricao ?? 'O clube está sob restrição de contratações.'
+        } A diretoria mantém respaldo temporário para você reestruturar o elenco via vendas, base ou crédito bancário, mas espera regularização rápida.`,
+        deltaConfianca: delta,
+        respondida: false,
+        exigeResposta: true,
+      };
+    }
+  } else if (userClub.orcamentoAtual < 0) {
+    delta = difficulty === 'DIFICIL' ? -3 : -2;
+    eventLabel = `Alerta financeiro: caixa negativo em ${closedMonthKey}`;
+  } else if (creditProfile.percentualUtilizado > 65) {
     delta = difficulty === 'DIFICIL' ? -3 : -1;
+    eventLabel = `Endividamento bancário elevado (${creditProfile.percentualUtilizado}% do limite)`;
+  } else if (userClub.orcamentoAtual < minCash) {
+    delta = difficulty === 'DIFICIL' ? -2 : -1;
     eventLabel = `Caixa abaixo da reserva mínima (${formatCurrencyBRL(minCash, true)})`;
-  } else if (userClub.orcamentoAtual >= minCash && board.confianca < 82) {
-    delta = 1;
-    eventLabel = `Contas em dia no fechamento de ${closedMonthKey}`;
+  } else if (
+    userClub.orcamentoAtual >= minCash &&
+    creditProfile.percentualUtilizado <= 50 &&
+    board.confianca < 82
+  ) {
+    delta = creditProfile.dividaPrincipalAtivaBRL === 0 ? 2 : 1;
+    eventLabel = `Saúde financeira em dia no fechamento de ${closedMonthKey}`;
   }
 
-  const nextConfidence = clamp(board.confianca + delta, 0, 100);
+  let nextConfidence = clamp(board.confianca + delta, 0, 100);
+  if (applyFinanceProtectionFloor && delta < 0) {
+    // Piso protetor de 15%: desgaste financeiro moderado / Transfer Ban recuperável não demite sozinho
+    const floor = Math.min(board.confianca, 15);
+    nextConfidence = Math.max(floor, nextConfidence);
+  }
+  const actualDelta = nextConfidence - board.confianca;
+
   const nextLog =
-    delta !== 0
+    actualDelta !== 0
       ? [
           ...board.historicoConfianca,
           {
             data: currentDateISO,
             evento: eventLabel,
-            delta,
+            delta: actualDelta,
             confiancaResultante: nextConfidence,
           },
         ].slice(-40)
       : board.historicoConfianca;
 
-  if (nextConfidence <= 0) {
+  const shouldDismissForInsolvency =
+    isSevereInsolvency && (nextConfidence <= 0 || severeMonths >= 2);
+
+  if (shouldDismissForInsolvency) {
+    const overdue = creditProfile.dividaTotalAtrasadaBRL;
+    const reasonText =
+      overdue > 0
+        ? `Calote grave persistente (${formatCurrencyBRL(overdue, true)} em parcelas vencidas) levou o conselho a decretar demissão por insolvência financeira.`
+        : `Insolvência estrutural (${finState.mesesCaixaNegativoConsecutivos} meses no vermelho com limite bancário esgotado) levou à demissão financeira.`;
     const fired = triggerDismissal(
       ensured,
       {
         ...board,
+        confianca: 0,
         ultimoMesFinanceiroAvaliado: closedMonthKey,
         historicoConfianca: nextLog,
       },
       currentDateISO,
-      `Insolvência financeira crônica (${formatCurrencyBRL(userClub.orcamentoAtual, true)}) derrubou a confiança da diretoria a 0%.`
+      reasonText
     );
     return {
       ...ensured,
@@ -1457,6 +1544,8 @@ export function acceptJobOfferAfterDismissal(
     pedidosTransferencia: [],
     patrocinioAtivo: null,
     ofertasPatrocinio: freshSponsorOffers,
+    emprestimosBancarios: [],
+    obrigacoesTransferencia: [],
     financasEstado: initialFinState,
     baseJogadores: generateAnnualYouthIntake(newClub, career.temporada.ano),
     diretoria: nextBoard,

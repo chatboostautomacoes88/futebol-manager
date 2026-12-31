@@ -1,6 +1,7 @@
 import {
   CareerSave,
   Club,
+  FinancialTransaction,
   MarketTransferRecord,
   NewsItem,
   Player,
@@ -22,6 +23,8 @@ import {
   selectBestStartingXI,
 } from './squadGenerator';
 import { upsertNewsItems } from './newsFeed';
+import { formatCurrencyBRL } from './formatters';
+import { getTransferWindowStatus, MIN_USER_SQUAD_SIZE } from './transferWindow';
 
 export interface TrainingFocusProfile {
   id: TrainingFocus;
@@ -950,15 +953,33 @@ export function getLoanDestinationsForPlayer(
 }
 
 /**
- * Empresta um jovem (<= 23 anos) do elenco profissional até o fim da temporada atual
- * para ganhar minutos reais em outro clube brasileiro.
+ * Calcula a taxa de quebra contratual para chamar de volta antecipadamente
+ * um jogador emprestado durante a janela de transferências.
+ */
+export function getLoanRecallBreakFeeBRL(player: Player): number {
+  const loan = player.emprestimo;
+  if (!loan) return 0;
+  const loanFeeRefund = Math.round((loan.taxaEmprestimoBRL ?? 0) * 0.5);
+  const destWageMonthly = Math.round(
+    ((player.salarioMensal || 0) * clampInt(loan.salarioPercentualClubeDestino, 0, 100)) / 100
+  );
+  const raw = loanFeeRefund + destWageMonthly;
+  const floor = Math.max(25_000, Math.round(((player.salarioMensal || 0) * 0.5) / 10_000) * 10_000);
+  return Math.max(floor, Math.round(raw / 10_000) * 10_000);
+}
+
+/**
+ * Empresta um atleta do elenco do usuário (de qualquer idade) até o fim da temporada atual
+ * para outro clube brasileiro, com taxa de empréstimo, divisão salarial e opção de compra opcional.
  */
 export function loanOutPlayer(
   career: CareerSave,
   playerId: string,
   destinationClubId: string,
   wageCoveragePct: number,
-  opcaoCompraBRL: number | null = null
+  opcaoCompraBRL: number | null = null,
+  taxaEmprestimoBRL = 0,
+  options?: { enforceYouthAgeLimit?: boolean }
 ): { career: CareerSave; ok: boolean; message: string } {
   const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario);
   const destClub = career.clubes.find((c) => c.id === destinationClubId);
@@ -969,28 +990,83 @@ export function loanOutPlayer(
   if (!userClub || !destClub || !player) {
     return { career, ok: false, message: 'Não foi possível concluir o empréstimo.' };
   }
-  if (player.idade > 23) {
-    return { career, ok: false, message: 'Empréstimos de desenvolvimento são destinados a atletas de até 23 anos.' };
-  }
-  const currentSquadCount = career.jogadores.filter((p) => p.clubId === userClub.id).length;
-  if (currentSquadCount <= 16) {
-    return { career, ok: false, message: 'Seu elenco está muito enxuto para emprestar mais atletas agora.' };
+  if (destClub.id === userClub.id || destClub.ehClubeAuxiliar) {
+    return { career, ok: false, message: 'Clube destino inválido para empréstimo.' };
   }
 
+  const windowStatus = getTransferWindowStatus(career.temporada.dataAtual);
+  if (!windowStatus.isMarketOpen) {
+    return {
+      career,
+      ok: false,
+      message: `Janela de transferências fechada (${windowStatus.nextWindowLabel}). Empréstimos entre clubes exigem janela aberta.`,
+    };
+  }
+
+  if (options?.enforceYouthAgeLimit && player.idade > 23) {
+    return {
+      career,
+      ok: false,
+      message: 'Empréstimos de desenvolvimento na Base são destinados a atletas de até 23 anos.',
+    };
+  }
+
+  const userSquad = career.jogadores.filter((p) => p.clubId === userClub.id);
+  if (userSquad.length <= MIN_USER_SQUAD_SIZE) {
+    return {
+      career,
+      ok: false,
+      message: `Seu elenco precisa manter pelo menos ${MIN_USER_SQUAD_SIZE} jogadores.`,
+    };
+  }
+  if (player.posicao === 'GOL') {
+    const gkCount = userSquad.filter((p) => p.posicao === 'GOL').length;
+    if (gkCount <= 1) {
+      return {
+        career,
+        ok: false,
+        message: 'Você não pode emprestar seu único goleiro disponível no elenco.',
+      };
+    }
+  }
+
+  const cleanFee = Math.max(0, Math.round(taxaEmprestimoBRL));
+  if (cleanFee > 0 && destClub.orcamentoAtual < cleanFee) {
+    return {
+      career,
+      ok: false,
+      message: `O ${destClub.nome} não possui caixa suficiente (${formatCurrencyBRL(destClub.orcamentoAtual, true)}) para a taxa de ${formatCurrencyBRL(cleanFee, true)}.`,
+    };
+  }
+
+  const cleanOption = opcaoCompraBRL && opcaoCompraBRL > 0 ? Math.round(opcaoCompraBRL) : null;
   const normalizedPct = clampInt(wageCoveragePct, 40, 100);
+
+  const destUsedShirts = new Set(
+    career.jogadores.filter((p) => p.clubId === destClub.id).map((p) => p.numeroCamisa)
+  );
+  let assignedShirt = player.numeroCamisa;
+  if (!assignedShirt || assignedShirt <= 0 || destUsedShirts.has(assignedShirt)) {
+    assignedShirt = 1;
+    while (destUsedShirts.has(assignedShirt) && assignedShirt < 99) assignedShirt++;
+  }
+
   const updatedPlayers = career.jogadores.map((p) =>
     p.id === player.id
       ? {
           ...p,
           clubId: destClub.id,
+          numeroCamisa: assignedShirt,
           listadoTransferencia: false,
+          listadoEmprestimo: false,
           emprestimo: {
             clubeOrigemId: userClub.id,
             clubeDestinoId: destClub.id,
             ateTemporada: career.temporada.ano,
             salarioPercentualClubeDestino: normalizedPct,
             iniciadoEm: career.temporada.dataAtual,
-            opcaoCompraBRL,
+            taxaEmprestimoBRL: cleanFee,
+            opcaoCompraBRL: cleanOption,
           },
         }
       : p
@@ -1020,6 +1096,7 @@ export function loanOutPlayer(
             ];
       return {
         ...c,
+        orcamentoAtual: c.orcamentoAtual + cleanFee,
         tatica: {
           ...c.tatica,
           titularesIds: nextXI,
@@ -1029,7 +1106,6 @@ export function loanOutPlayer(
       };
     }
     if (c.id === destClub.id) {
-      // Garante que o clube destino escale ou relacione o emprestado para que ele ganhe minutos!
       const nextXI = selectBestStartingXI(destSquad, c.tatica.formacao);
       const rawBench = selectBestBench(destSquad, nextXI, MAX_BENCH_SIZE);
       const nextBench =
@@ -1038,6 +1114,7 @@ export function loanOutPlayer(
           : rawBench;
       return {
         ...c,
+        orcamentoAtual: Math.max(0, c.orcamentoAtual - cleanFee),
         tatica: {
           ...c.tatica,
           titularesIds: nextXI,
@@ -1048,18 +1125,31 @@ export function loanOutPlayer(
     return c;
   });
 
+  const newTransactions: FinancialTransaction[] = [];
+  if (cleanFee > 0) {
+    newTransactions.push({
+      id: `tx-loan-out-${Date.now()}-${player.id.slice(-4)}`,
+      data: career.temporada.dataAtual,
+      descricao: `Taxa de empréstimo de ${player.nome} ao ${destClub.sigla} (${normalizedPct}% salário)`,
+      categoria: 'TRANSFERENCIA',
+      valor: cleanFee,
+    });
+  }
+
+  const feeSummary = cleanFee > 0 ? `Taxa de ${formatCurrencyBRL(cleanFee, true)} · ` : '';
+  const optionSummary = cleanOption ? ` · Opção de compra ${formatCurrencyBRL(cleanOption, true)}` : '';
+
   const news: NewsItem = {
     id: `news-loan-out-${player.id}-${Date.now()}`,
     eventKey: `loan:${player.id}:${career.temporada.ano}`,
     data: career.temporada.dataAtual,
-    tipo: 'BASE',
+    tipo: player.idade <= 23 ? 'BASE' : 'VENDA',
     titulo: `${userClub.nome} empresta ${player.nome} ao ${destClub.nome}`,
-    resumo: `Jovem de ${player.idade} anos (Overall ${player.overall}) ficará cedido até o fim de ${career.temporada.ano} (${normalizedPct}% do salário pago pelo destino${
-      opcaoCompraBRL ? ` · opção de compra` : ''
-    }).`,
+    resumo: `${player.posicao} de ${player.idade} anos (OVR ${player.overall}) ficará cedido até o fim de ${career.temporada.ano}. ${feeSummary}${normalizedPct}% do salário pago pelo destino${optionSummary}.`,
     playerId: player.id,
     clubId: destClub.id,
     fromClubId: userClub.id,
+    valor: cleanFee,
   };
 
   const transferRecord: MarketTransferRecord = {
@@ -1075,19 +1165,32 @@ export function loanOutPlayer(
     fromClubNome: userClub.nome,
     toClubId: destClub.id,
     toClubNome: destClub.nome,
-    valorBRL: 0,
-    detalhe: `${normalizedPct}% salário${opcaoCompraBRL ? ` · Opção R$ ${(opcaoCompraBRL / 1_000_000).toFixed(1)}M` : ''}`,
+    valorBRL: cleanFee,
+    detalhe: `${normalizedPct}% salário${cleanOption ? ` · Opção ${formatCurrencyBRL(cleanOption, true)}` : ''}`,
     envolveUsuario: true,
   };
 
+  const remainingOffers = (career.propostasRecebidas ?? []).map((o) =>
+    o.playerId === player.id && o.status === 'PENDENTE'
+      ? { ...o, status: 'RECUSADA' as const }
+      : o
+  );
+
   return {
     ok: true,
-    message: `${player.nome} emprestado ao ${destClub.nome} até o fim de ${career.temporada.ano}!`,
+    message: `${player.nome} emprestado ao ${destClub.nome} até o fim de ${career.temporada.ano}${
+      cleanFee > 0 ? ` (+${formatCurrencyBRL(cleanFee, true)})` : ''
+    }!`,
     career: {
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: updatedClubs,
       jogadores: updatedPlayers,
+      propostasRecebidas: remainingOffers,
+      financasHistorico:
+        newTransactions.length > 0
+          ? [...career.financasHistorico, ...newTransactions]
+          : career.financasHistorico,
       movimentacoesMercado: [transferRecord, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
       noticias: upsertNewsItems(career.noticias, news, 60),
     },
@@ -1095,12 +1198,13 @@ export function loanOutPlayer(
 }
 
 /**
- * Solicita o retorno imediato de um atleta emprestado ao elenco do usuário.
+ * Solicita o retorno antecipado de um atleta emprestado durante a janela de transferências,
+ * mediante pagamento da taxa de quebra contratual ao clube destino.
  */
 export function recallLoanedPlayer(
   career: CareerSave,
   playerId: string
-): { career: CareerSave; ok: boolean; message: string } {
+): { career: CareerSave; ok: boolean; message: string; breakFeeBRL?: number } {
   const userClub = career.clubes.find((c) => c.id === career.clubIdUsuario);
   const player = career.jogadores.find(
     (p) => p.id === playerId && p.emprestimo?.clubeOrigemId === career.clubIdUsuario
@@ -1109,26 +1213,63 @@ export function recallLoanedPlayer(
     return { career, ok: false, message: 'Atleta emprestado não encontrado.' };
   }
 
+  const windowStatus = getTransferWindowStatus(career.temporada.dataAtual);
+  if (!windowStatus.isMarketOpen) {
+    return {
+      career,
+      ok: false,
+      message: `Retorno antecipado só é permitido com a janela de transferências aberta (${windowStatus.nextWindowLabel}).`,
+    };
+  }
+
+  const breakFeeBRL = getLoanRecallBreakFeeBRL(player);
+  if (userClub.orcamentoAtual < breakFeeBRL) {
+    return {
+      career,
+      ok: false,
+      breakFeeBRL,
+      message: `Caixa insuficiente para a taxa de quebra de empréstimo (${formatCurrencyBRL(breakFeeBRL, true)}).`,
+    };
+  }
+
   const destClubId = player.emprestimo.clubeDestinoId;
   const destClub = career.clubes.find((c) => c.id === destClubId);
+
+  const userUsedShirts = new Set(
+    career.jogadores.filter((p) => p.clubId === userClub.id).map((p) => p.numeroCamisa)
+  );
+  let restoredShirt = player.numeroCamisa;
+  if (!restoredShirt || restoredShirt <= 0 || userUsedShirts.has(restoredShirt)) {
+    restoredShirt = 1;
+    while (userUsedShirts.has(restoredShirt) && restoredShirt < 99) restoredShirt++;
+  }
 
   const updatedPlayers = career.jogadores.map((p) =>
     p.id === player.id
       ? {
           ...p,
           clubId: userClub.id,
+          numeroCamisa: restoredShirt,
           emprestimo: null,
+          listadoEmprestimo: false,
         }
       : p
   );
 
   const updatedClubs = career.clubes.map((c) => {
+    if (c.id === userClub.id) {
+      return {
+        ...c,
+        orcamentoAtual: Math.max(0, c.orcamentoAtual - breakFeeBRL),
+      };
+    }
     if (c.id === destClubId) {
       const destSquad = updatedPlayers.filter((p) => p.clubId === destClubId);
       const nextXI = selectBestStartingXI(destSquad, c.tatica.formacao);
       const nextBench = selectBestBench(destSquad, nextXI, MAX_BENCH_SIZE);
       return {
         ...c,
+        orcamentoAtual: c.orcamentoAtual + breakFeeBRL,
         tatica: {
           ...c.tatica,
           titularesIds: nextXI,
@@ -1139,25 +1280,39 @@ export function recallLoanedPlayer(
     return c;
   });
 
+  const breakTx: FinancialTransaction | null =
+    breakFeeBRL > 0
+      ? {
+          id: `tx-loan-recall-${Date.now()}-${player.id.slice(-4)}`,
+          data: career.temporada.dataAtual,
+          descricao: `Taxa de quebra de empréstimo — retorno de ${player.nome} (${destClub?.sigla ?? 'Clube'})`,
+          categoria: 'TRANSFERENCIA',
+          valor: -breakFeeBRL,
+        }
+      : null;
+
   const news: NewsItem = {
     id: `news-loan-recall-${player.id}-${Date.now()}`,
     eventKey: `loan:${player.id}:${career.temporada.ano}`,
     data: career.temporada.dataAtual,
-    tipo: 'BASE',
-    titulo: `${player.nome} retorna de empréstimo ao ${userClub.nome}`,
-    resumo: `Após período no ${destClub?.nome ?? 'clube parceiro'} (${player.estatisticas.jogos} jogos, Overall ${player.overall}), o atleta está reintegrado ao elenco.`,
+    tipo: 'CLUBE',
+    titulo: `${player.nome} retorna antecipadamente ao ${userClub.nome}`,
+    resumo: `Clube acionou cláusula de retorno na janela pagando ${formatCurrencyBRL(breakFeeBRL, true)} ao ${destClub?.nome ?? 'clube parceiro'}. O atleta (${player.estatisticas.jogos} jogos, OVR ${player.overall}) está reintegrado ao elenco.`,
     playerId: player.id,
     clubId: userClub.id,
+    valor: breakFeeBRL,
   };
 
   return {
     ok: true,
-    message: `${player.nome} reintegrado ao elenco do ${userClub.nome}.`,
+    breakFeeBRL,
+    message: `${player.nome} retornou ao ${userClub.nome} (taxa de quebra: ${formatCurrencyBRL(breakFeeBRL, true)}).`,
     career: {
       ...career,
       atualizadoEm: new Date().toISOString(),
       clubes: updatedClubs,
       jogadores: updatedPlayers,
+      financasHistorico: breakTx ? [...career.financasHistorico, breakTx] : career.financasHistorico,
       noticias: upsertNewsItems(career.noticias, news, 60),
     },
   };

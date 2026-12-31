@@ -711,7 +711,13 @@ export function executeDirectSale(
       financasEstado: syncClubFinancialHealth(
         userClub.orcamentoAtual + salePriceBRL,
         career.financasEstado,
-        currentDate
+        currentDate,
+        {
+          club: { ...userClub, orcamentoAtual: userClub.orcamentoAtual + salePriceBRL },
+          activeSponsor: career.patrocinioAtivo ?? null,
+          loans: career.emprestimosBancarios ?? [],
+          obligations: career.obrigacoesTransferencia ?? [],
+        }
       ),
       movimentacoesMercado: [record, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
       financasHistorico: [
@@ -894,7 +900,13 @@ export function executeDirectSale(
     financasEstado: syncClubFinancialHealth(
       userClub.orcamentoAtual + targetPriceBRL,
       career.financasEstado,
-      currentDate
+      currentDate,
+      {
+        club: { ...userClub, orcamentoAtual: userClub.orcamentoAtual + targetPriceBRL },
+        activeSponsor: career.patrocinioAtivo ?? null,
+        loans: career.emprestimosBancarios ?? [],
+        obligations: career.obrigacoesTransferencia ?? [],
+      }
     ),
     movimentacoesMercado: [directSaleRecord, ...(career.movimentacoesMercado ?? [])].slice(0, 120),
     financasHistorico: [
@@ -923,11 +935,59 @@ export function executeDirectSale(
   };
 }
 
+export interface InterestedLoanOutCandidate {
+  club: Club;
+  score: number;
+  needsPosition: boolean;
+  suggestedFeeBRL: number;
+  suggestedWagePct: number;
+  suggestedBuyOptionBRL: number;
+}
+
+/**
+ * Retorna clubes brasileiros genuinamente interessados em receber o atleta por empréstimo,
+ * filtrados por limite de elenco, divisão/reputação e folha salarial sustentável.
+ */
+export function evaluateInterestedLoanOutClubs(
+  career: CareerSave,
+  player: Player
+): InterestedLoanOutCandidate[] {
+  const candidates = evaluateInterestedBuyerClubs(career, player, {
+    forLoan: true,
+    requiredPriceBRL: 0,
+  });
+
+  return candidates.map((c) => {
+    const rawFee = Math.min(
+      c.club.orcamentoAtual * 0.2,
+      Math.max(50_000, player.valorMercado * (c.needsPosition ? 0.08 : 0.05))
+    );
+    const suggestedFeeBRL = c.club.orcamentoAtual >= 100_000 ? roundOfferValue(rawFee) : 0;
+    const suggestedWagePct =
+      c.club.divisao === 'A'
+        ? c.needsPosition
+          ? 85
+          : 75
+        : c.needsPosition
+          ? 70
+          : 55;
+    const suggestedBuyOptionBRL = roundOfferValue(player.valorMercado * (player.idade <= 23 ? 1.2 : 1.08));
+    return {
+      club: c.club,
+      score: c.score,
+      needsPosition: c.needsPosition,
+      suggestedFeeBRL,
+      suggestedWagePct,
+      suggestedBuyOptionBRL,
+    };
+  });
+}
+
 export function createIncomingOffersForListedPlayer(
   career: CareerSave,
   player: Player,
   maxOffers = 2,
-  options?: { allowLoan?: boolean }
+  options?: { allowLoan?: boolean; forceLoan?: boolean }
 ): { offers: IncomingTransferOffer[]; news: NewsItem[] } {
   const existingPending = (career.propostasRecebidas ?? []).filter(
     (o) => o.status === 'PENDENTE' && o.playerId === player.id
@@ -936,7 +996,10 @@ export function createIncomingOffersForListedPlayer(
   const remainingSlots = Math.max(0, maxOffers - existingPending.length);
   if (remainingSlots <= 0) return { offers: [], news: [] };
 
-  const shouldOfferLoan = Boolean(options?.allowLoan && player.idade <= 23 && !player.emprestimo);
+  const shouldOfferLoan = Boolean(
+    !player.emprestimo &&
+      (options?.forceLoan || player.listadoEmprestimo || (options?.allowLoan && player.idade <= 23))
+  );
   const buyers = pickInterestedBuyerClubs(career, player, excludeIds, remainingSlots, shouldOfferLoan);
   if (buyers.length === 0) return { offers: [], news: [] };
 
@@ -949,11 +1012,20 @@ export function createIncomingOffersForListedPlayer(
     const id = `offer-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}-${player.id.slice(-4)}`;
 
     if (shouldOfferLoan) {
-      const loanFee = roundOfferValue(
-        Math.min(buyer.orcamentoAtual * 0.25, Math.max(100_000, player.valorMercado * (0.05 + Math.random() * 0.06)))
-      );
-      const wageSplit = buyer.divisao === 'A' ? 80 : 60;
-      const buyOption = roundOfferValue(player.valorMercado * (1.08 + Math.random() * 0.16));
+      const loanFee =
+        buyer.orcamentoAtual >= 120_000
+          ? roundOfferValue(
+              Math.min(
+                buyer.orcamentoAtual * 0.22,
+                Math.max(75_000, player.valorMercado * (0.045 + Math.random() * 0.055))
+              )
+            )
+          : 0;
+      const wageSplit = buyer.divisao === 'A' ? (Math.random() < 0.5 ? 80 : 90) : Math.random() < 0.5 ? 60 : 70;
+      const includeBuyOption = Math.random() < 0.72;
+      const buyOption = includeBuyOption
+        ? roundOfferValue(player.valorMercado * (1.06 + Math.random() * 0.16))
+        : null;
 
       offers.push({
         id,
@@ -967,10 +1039,11 @@ export function createIncomingOffersForListedPlayer(
         salarioPercentualClubeDestino: wageSplit,
         opcaoCompraBRL: buyOption,
         contrapropostaCount: 0,
-        mensagem: `${buyer.nome} enviou proposta de empréstimo por ${player.nome} (${player.posicao}, OVR ${player.overall}): taxa de ${formatCurrencyBRL(
-          loanFee,
-          true
-        )}, assumindo ${wageSplit}% do salário e opção de compra de ${formatCurrencyBRL(buyOption, true)}.`,
+        mensagem: `${buyer.nome} enviou proposta de empréstimo por ${player.nome} (${player.posicao}, OVR ${player.overall}): ${
+          loanFee > 0 ? `taxa de ${formatCurrencyBRL(loanFee, true)}` : 'sem taxa'
+        }, assumindo ${wageSplit}% do salário${
+          buyOption ? ` e opção de compra de ${formatCurrencyBRL(buyOption, true)}` : ' (sem opção de compra)'
+        }.`,
       });
 
       news.push({
@@ -978,10 +1051,9 @@ export function createIncomingOffersForListedPlayer(
         eventKey: `transfer-lifecycle:${player.id}`,
         data: career.temporada.dataAtual,
         titulo: `${buyer.nome} propõe empréstimo por ${player.nome}`,
-        resumo: `Taxa de ${formatCurrencyBRL(loanFee, true)}, divisão salarial de ${wageSplit}% e opção de compra de ${formatCurrencyBRL(
-          buyOption,
-          true
-        )}. Responda na aba Propostas do Mercado.`,
+        resumo: `${loanFee > 0 ? `Taxa de ${formatCurrencyBRL(loanFee, true)}, ` : ''}divisão salarial de ${wageSplit}%${
+          buyOption ? ` e opção de compra de ${formatCurrencyBRL(buyOption, true)}` : ''
+        }. Responda na aba Propostas do Mercado.`,
         tipo: 'PROPOSTA',
         playerId: player.id,
         clubId: buyer.id,
@@ -1651,7 +1723,7 @@ export function processMarketInterestTick(career: CareerSave, currentDate: strin
     const listedPlayers = career.jogadores.filter(
       (p) =>
         p.clubId === career.clubIdUsuario &&
-        p.listadoTransferencia &&
+        (p.listadoTransferencia || p.listadoEmprestimo) &&
         !p.emprestimo &&
         p.clubId !== FREE_AGENT_CLUB_ID
     );
@@ -1662,9 +1734,10 @@ export function processMarketInterestTick(career: CareerSave, currentDate: strin
       ).length;
       if (pendingCount >= 2) continue;
 
-      const chance = pendingCount === 0 ? 0.65 : 0.3;
+      const chance = pendingCount === 0 ? 0.68 : 0.32;
       if (Math.random() > chance) continue;
 
+      const isLoanListed = Boolean(player.listadoEmprestimo);
       const generated = createIncomingOffersForListedPlayer(
         {
           ...career,
@@ -1672,7 +1745,8 @@ export function processMarketInterestTick(career: CareerSave, currentDate: strin
           propostasRecebidas: [...validExisting, ...newOffers],
         },
         player,
-        2
+        2,
+        isLoanListed ? { allowLoan: true, forceLoan: true } : undefined
       );
       newOffers.push(...generated.offers);
       newNews.push(...generated.news);
@@ -1687,6 +1761,7 @@ export function processMarketInterestTick(career: CareerSave, currentDate: strin
         (p) =>
           p.clubId === career.clubIdUsuario &&
           !p.listadoTransferencia &&
+          !p.listadoEmprestimo &&
           !p.emprestimo &&
           p.overall >= 65 &&
           ![...validExisting, ...newOffers].some((o) => o.status === 'PENDENTE' && o.playerId === p.id)

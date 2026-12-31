@@ -1497,7 +1497,13 @@ export function executeSeasonRollover(
   const nextFinancialState = syncClubFinancialHealth(
     rolloverUserClub?.orcamentoAtual ?? 0,
     settledCareer.financasEstado,
-    nextSeasonState.dataAtual
+    nextSeasonState.dataAtual,
+    {
+      club: rolloverUserClub,
+      activeSponsor: settledCareer.patrocinioAtivo ?? null,
+      loans: settledCareer.emprestimosBancarios ?? [],
+      obligations: settledCareer.obrigacoesTransferencia ?? [],
+    }
   );
 
   const currentManagerRep =

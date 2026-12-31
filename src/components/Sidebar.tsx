@@ -2,8 +2,6 @@ import React from 'react';
 import {
   ArrowLeftRight,
   CalendarDays,
-  Cloud,
-  Compass,
   Database,
   GraduationCap,
   HardDrive,
@@ -11,7 +9,6 @@ import {
   LayoutDashboard,
   LogOut,
   Play,
-  PlusCircle,
   Save,
   Trophy,
   Users,
@@ -21,6 +18,7 @@ import {
 import { Club, NavSection } from '../types';
 import { CloudUser } from '../services/cloudSync';
 import { ClubBadge } from './ClubBadge';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   club: Club;
@@ -224,12 +222,12 @@ export function Sidebar({
               onCloseMobile();
               onOpenAuth();
             }}
-            className="min-h-[44px] lg:min-h-[38px] w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-sky-500/12 hover:bg-sky-500/20 border border-sky-500/30 text-xs font-semibold text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] lg:min-h-[38px] w-full flex items-center justify-center px-3 py-2 rounded-lg bg-sky-500/12 hover:bg-sky-500/20 border border-sky-500/30 text-xs font-semibold text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
           >
-            <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
             Entrar na Nuvem
           </button>
         )}
+        <PWAInstallButton variant="sidebar" onAfterAction={onCloseMobile} />
         <button
           type="button"
           onClick={onQuickSave}
@@ -246,20 +244,18 @@ export function Sidebar({
                 onCloseMobile();
                 onRestartTutorial();
               }}
-              className="min-h-[44px] lg:min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[44px] lg:min-h-[36px] flex items-center justify-center px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
               Guia
             </button>
           )}
           <button
             type="button"
             onClick={onRequestNewGame}
-            className={`min-h-[44px] lg:min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[44px] lg:min-h-[36px] flex items-center justify-center px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors whitespace-nowrap cursor-pointer ${
               onRestartTutorial ? '' : 'col-span-2'
             }`}
           >
-            <PlusCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             Novo Jogo
           </button>
         </div>

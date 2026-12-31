@@ -2,16 +2,9 @@ import { useMemo } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Award,
   CheckCircle2,
-  GraduationCap,
   Landmark,
   MessageSquareWarning,
-  Shield,
-  TrendingDown,
-  TrendingUp,
-  Trophy,
-  Wallet,
 } from 'lucide-react';
 import {
   BoardMeetingRecord,
@@ -105,12 +98,6 @@ function getConfidenceDescriptor(
   return { label: 'Risco Iminente de Demissão', textClass: 'text-rose-400', barClass: 'bg-rose-500' };
 }
 
-function getObjectiveIcon(categoria: BoardObjective['categoria']) {
-  if (categoria === 'LIGA') return Trophy;
-  if (categoria === 'COPAS') return Award;
-  if (categoria === 'FINANCEIRO') return Wallet;
-  return GraduationCap;
-}
 
 function getObjectiveActionTarget(
   categoria: BoardObjective['categoria']
@@ -263,24 +250,24 @@ export function BoardView({
 
       {/* Active Ultimatum Banner */}
       {board.ultimatoAtivo && board.ultimatoAtivo.ativo && (
-        <section className="bg-rose-950/35 border border-rose-500/45 rounded-2xl p-4 sm:p-5 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+        <section className="bg-rose-950/30 border border-rose-500/40 rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs font-semibold text-rose-300">
-                  Ultimato em andamento · Iniciado em {formatDateBR(board.ultimatoAtivo.criadoEm)}
+                  Ultimato ativo · Desde {formatDateBR(board.ultimatoAtivo.criadoEm)}
                 </div>
-                <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                <h3 className="text-sm font-bold text-slate-100 mt-0.5">
                   Somar {board.ultimatoAtivo.pontosAlvo} pontos nos próximos {board.ultimatoAtivo.jogosTotal} jogos
                 </h3>
-                <p className="text-xs text-rose-200/85 mt-1 leading-relaxed">
-                  {board.ultimatoAtivo.motivo}. Se não atingir a pontuação exigida no prazo, a confiança sofrerá punição severa com risco direto de demissão.
+                <p className="text-xs text-rose-200/80 mt-0.5 leading-snug">
+                  {board.ultimatoAtivo.motivo}.
                 </p>
               </div>
             </div>
             <div className="sm:text-right shrink-0 font-mono tabular-nums">
-              <div className="text-xl font-bold text-slate-100">
+              <div className="text-lg font-bold text-slate-100">
                 {board.ultimatoAtivo.pontosObtidos} / {board.ultimatoAtivo.pontosAlvo} pts
               </div>
               <div className="text-xs text-rose-300">
@@ -288,7 +275,7 @@ export function BoardView({
               </div>
             </div>
           </div>
-          <div className="h-2 bg-rose-950/80 rounded-full overflow-hidden border border-rose-500/30">
+          <div className="h-1.5 bg-rose-950/80 rounded-full overflow-hidden border border-rose-500/30">
             <div
               className="h-full bg-rose-400 transition-all duration-300"
               style={{
@@ -307,19 +294,19 @@ export function BoardView({
 
       {/* Season-Complete Evaluation Preview Banner */}
       {seasonPreview && (
-        <section className="bg-emerald-950/25 border border-emerald-500/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
+        <section className="bg-emerald-950/20 border border-emerald-500/35 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
             <div className="text-xs font-semibold text-emerald-400">
               Avaliação de Fim de Temporada {seasonPreview.ano} · Nota {seasonPreview.nota}
             </div>
-            <h3 className="text-base font-bold text-slate-100">{seasonPreview.titulo}</h3>
-            <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
+            <h3 className="text-sm sm:text-base font-bold text-slate-100">{seasonPreview.titulo}</h3>
+            <p className="text-xs text-slate-300 leading-snug max-w-2xl">
               {seasonPreview.resumo}
             </p>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums pt-1">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums pt-0.5">
               {seasonPreview.bonusOrcamentoBRL > 0 && (
                 <span className="text-emerald-400">
-                  Bônus de orçamento: +{formatCurrencyBRL(seasonPreview.bonusOrcamentoBRL, true)}
+                  Bônus: +{formatCurrencyBRL(seasonPreview.bonusOrcamentoBRL, true)}
                 </span>
               )}
               <span
@@ -327,7 +314,7 @@ export function BoardView({
                   seasonPreview.deltaReputacaoTecnico >= 0 ? 'text-sky-400' : 'text-rose-400'
                 }
               >
-                Reputação do técnico:{' '}
+                Reputação:{' '}
                 {seasonPreview.deltaReputacaoTecnico >= 0
                   ? `+${seasonPreview.deltaReputacaoTecnico}`
                   : seasonPreview.deltaReputacaoTecnico}
@@ -337,10 +324,10 @@ export function BoardView({
           <button
             type="button"
             onClick={onOpenSeasonSummary}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>Abrir Resumo &amp; Virada</span>
-            <ArrowRight className="w-4 h-4 shrink-0" />
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
           </button>
         </section>
       )}
@@ -351,42 +338,42 @@ export function BoardView({
           {pendingMeetings.map((meeting) => (
             <div
               key={meeting.id}
-              className="bg-amber-950/25 border border-amber-500/45 rounded-2xl p-4 sm:p-5 space-y-4"
+              className="bg-amber-950/20 border border-amber-500/40 rounded-xl p-4 space-y-3"
             >
-              <div className="flex items-start gap-3">
-                <MessageSquareWarning className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2.5">
+                <MessageSquareWarning className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-x-2 text-xs text-amber-300">
-                    <span>Reunião Convocada pela Diretoria</span>
+                    <span>Reunião da Diretoria</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{formatDateBR(meeting.data)}</span>
                   </div>
-                  <h3 className="text-base font-bold text-slate-100 mt-0.5">{meeting.titulo}</h3>
-                  <p className="text-xs sm:text-sm text-slate-200/90 mt-1.5 leading-relaxed">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-100 mt-0.5">{meeting.titulo}</h3>
+                  <p className="text-xs text-slate-200/90 mt-1 leading-relaxed">
                     {meeting.mensagem}
                   </p>
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-amber-500/20 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+              <div className="pt-2.5 border-t border-amber-500/20 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
                 <button
                   type="button"
                   onClick={() => onRespondMeeting(meeting.id, 'PROMETER_RECUPERACAO')}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer text-left sm:text-center"
+                  className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer text-left sm:text-center"
                 >
                   Assumir meta imediata ({profile.ultimatumPointsTarget} pts em {profile.ultimatumGames} jogos) · +{difficulty === 'DIFICIL' ? 5 : 7}%
                 </button>
                 <button
                   type="button"
                   onClick={() => onRespondMeeting(meeting.id, 'PEDIR_PACIENCIA')}
-                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors cursor-pointer text-left sm:text-center"
+                  className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors cursor-pointer text-left sm:text-center"
                 >
                   Pedir paciência pelo projeto
                 </button>
                 <button
                   type="button"
                   onClick={() => onRespondMeeting(meeting.id, 'AJUSTAR_TATICA')}
-                  className="px-4 py-2.5 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-medium text-xs transition-colors cursor-pointer text-left sm:text-center"
+                  className="px-3.5 py-2 rounded-lg bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 text-slate-200 font-medium text-xs transition-colors cursor-pointer text-left sm:text-center"
                 >
                   Reconhecer momento e prometer ajustes
                 </button>
@@ -414,7 +401,6 @@ export function BoardView({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {board.objetivos.map((obj) => {
             const statusMeta = STATUS_META[obj.status];
-            const Icon = getObjectiveIcon(obj.categoria);
             const actionTarget = getObjectiveActionTarget(obj.categoria);
 
             return (
@@ -425,7 +411,6 @@ export function BoardView({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs text-slate-400 min-w-0">
-                      <Icon className="w-4 h-4 text-slate-400 shrink-0" />
                       <span className="font-medium text-slate-300">{CATEGORY_LABEL[obj.categoria]}</span>
                       <span aria-hidden="true">·</span>
                       <span>{IMPORTANCE_LABEL[obj.importancia]}</span>
@@ -474,10 +459,7 @@ export function BoardView({
         {/* Meetings & Communications */}
         <section className="lg:col-span-7 bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
           <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Landmark className="w-4 h-4 text-slate-400 shrink-0" />
-              <h3 className="text-sm font-bold text-slate-100">Comunicados &amp; Reuniões</h3>
-            </div>
+            <h3 className="text-sm font-bold text-slate-100">Comunicados &amp; Reuniões</h3>
             <span className="text-xs text-slate-400 font-mono tabular-nums">
               {board.reunioes.length} registro(s)
             </span>
@@ -558,10 +540,7 @@ export function BoardView({
           {/* Confidence Log */}
           <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-slate-400 shrink-0" />
-                <h3 className="text-sm font-bold text-slate-100">Variação da Confiança</h3>
-              </div>
+              <h3 className="text-sm font-bold text-slate-100">Variação da Confiança</h3>
               <span className="text-xs text-slate-500">Últimos eventos</span>
             </div>
 
@@ -579,7 +558,7 @@ export function BoardView({
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0 font-mono tabular-nums">
                     <span
-                      className={`inline-flex items-center gap-0.5 font-semibold ${
+                      className={`font-semibold ${
                         entry.delta > 0
                           ? 'text-emerald-400'
                           : entry.delta < 0
@@ -587,11 +566,6 @@ export function BoardView({
                             : 'text-slate-500'
                       }`}
                     >
-                      {entry.delta > 0 ? (
-                        <TrendingUp className="w-3 h-3" />
-                      ) : entry.delta < 0 ? (
-                        <TrendingDown className="w-3 h-3" />
-                      ) : null}
                       {entry.delta > 0 ? `+${entry.delta}%` : `${entry.delta}%`}
                     </span>
                     <span className="text-slate-300 w-9 text-right">{entry.confiancaResultante}%</span>
@@ -604,10 +578,7 @@ export function BoardView({
           {/* Past Season Evaluations */}
           <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Trophy className="w-4 h-4 text-slate-400 shrink-0" />
-                <h3 className="text-sm font-bold text-slate-100">Avaliações de Temporadas</h3>
-              </div>
+              <h3 className="text-sm font-bold text-slate-100">Avaliações de Temporadas</h3>
               <span className="text-xs text-slate-500 font-mono tabular-nums">
                 {(board.avaliacoesPassadas ?? []).length} ano(s)
               </span>

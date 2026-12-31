@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
-import { ArrowRight, LogIn, Trophy } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { INITIAL_CLUBS } from '../data/clubs';
 import { DEFAULT_CLUB_LOGOS } from '../data/defaultClubLogos';
 import { Club } from '../types';
 import { ClubBadge } from './ClubBadge';
+import { PWAInstallButton } from './PWAInstallButton';
 import heroStadiumImg from '../assets/images/hero_stadium_night_1798495236000.jpg';
 import touchlineImg from '../assets/images/feature_touchline_matchday_1798495237115.jpg';
 import tunnelImg from '../assets/images/feature_stadium_tunnel_1798495241529.jpg';
@@ -132,13 +133,13 @@ export function WelcomeScreen({
             </a>
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="compact" />
             <button
               type="button"
               onClick={onOpenSignIn}
-              className="min-h-[42px] sm:min-h-[40px] inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[42px] sm:min-h-[40px] inline-flex items-center px-3.5 sm:px-4 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <LogIn className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
               Entrar
             </button>
           </div>
@@ -498,11 +499,15 @@ export function WelcomeScreen({
                 </p>
               </div>
 
-              <div className="relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm font-medium text-slate-200">
-                {COMPETITIONS_LIST.map((comp) => (
-                  <span key={comp} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Trophy className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+              <div className="relative z-10 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs sm:text-sm font-medium text-slate-200">
+                {COMPETITIONS_LIST.map((comp, idx) => (
+                  <span key={comp} className="inline-flex items-center gap-3 whitespace-nowrap">
                     <span>{comp}</span>
+                    {idx < COMPETITIONS_LIST.length - 1 && (
+                      <span aria-hidden="true" className="text-slate-600">
+                        ·
+                      </span>
+                    )}
                   </span>
                 ))}
               </div>

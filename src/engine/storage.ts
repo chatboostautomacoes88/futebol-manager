@@ -212,6 +212,9 @@ export function parseCareerJson(rawJson: string): CareerSave {
       obrigacoesTransferencia: Array.isArray(candidate.obrigacoesTransferencia)
         ? candidate.obrigacoesTransferencia
         : [],
+      emprestimosBancarios: Array.isArray(candidate.emprestimosBancarios)
+        ? candidate.emprestimosBancarios
+        : [],
       movimentacoesMercado: Array.isArray(candidate.movimentacoesMercado)
         ? candidate.movimentacoesMercado
         : [],
