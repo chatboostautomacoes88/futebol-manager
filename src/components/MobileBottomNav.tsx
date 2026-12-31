@@ -108,10 +108,81 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const isMoreSectionActive = MORE_SECTION_IDS.has(activeSection);
   const moreHasAlert = alerts.board > 0;
 
+  // Floating tab bar visibility: hides smoothly on scroll down, reappears on scroll up
+  const [barVisible, setBarVisible] = useState(true);
+  const lastScrollYRef = useRef<number>(0);
+  const directionAnchorYRef = useRef<number>(0);
+  const lastDirectionRef = useRef<'up' | 'down' | null>(null);
+  const suppressHideUntilRef = useRef<number>(0);
+
   // Swipe-down gesture state for bottom sheet dismissal (uses Tailwind translate classes, no inline styles)
   const dragStartYRef = useRef<number | null>(null);
   const [dragStage, setDragStage] = useState<0 | 1 | 2>(0);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Always reveal the floating dock when switching sections or opening the "Mais" sheet
+  useEffect(() => {
+    setBarVisible(true);
+    suppressHideUntilRef.current = Date.now() + 200;
+    if (typeof window !== 'undefined') {
+      const y = Math.max(0, window.scrollY);
+      lastScrollYRef.current = y;
+      directionAnchorYRef.current = y;
+      lastDirectionRef.current = null;
+    }
+  }, [activeSection, moreOpen]);
+
+  // Listen to vertical scroll to hide on downward swipe and reveal on upward scroll
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const initialY = Math.max(0, window.scrollY);
+    lastScrollYRef.current = initialY;
+    directionAnchorYRef.current = initialY;
+
+    const handleScroll = () => {
+      if (moreOpen) {
+        setBarVisible(true);
+        return;
+      }
+      const currentY = Math.max(0, window.scrollY);
+      if (Date.now() < suppressHideUntilRef.current) {
+        lastScrollYRef.current = currentY;
+        directionAnchorYRef.current = currentY;
+        lastDirectionRef.current = null;
+        return;
+      }
+      if (currentY <= 24) {
+        setBarVisible(true);
+        lastScrollYRef.current = currentY;
+        directionAnchorYRef.current = currentY;
+        lastDirectionRef.current = null;
+        return;
+      }
+
+      const diff = currentY - lastScrollYRef.current;
+      if (Math.abs(diff) < 1) return;
+
+      const dir: 'down' | 'up' = diff > 0 ? 'down' : 'up';
+      if (dir !== lastDirectionRef.current) {
+        lastDirectionRef.current = dir;
+        directionAnchorYRef.current = lastScrollYRef.current;
+      }
+
+      const travel = Math.abs(currentY - directionAnchorYRef.current);
+      if (dir === 'down' && currentY > 64 && travel >= 14) {
+        setBarVisible(false);
+        directionAnchorYRef.current = currentY;
+      } else if (dir === 'up' && travel >= 10) {
+        setBarVisible(true);
+        directionAnchorYRef.current = currentY;
+      }
+
+      lastScrollYRef.current = currentY;
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [moreOpen]);
 
   useEffect(() => {
     if (!moreOpen) {
@@ -187,11 +258,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         ? 'translate-y-5 opacity-95'
         : 'translate-y-0 opacity-100';
 
+  const isDockShown = barVisible || moreOpen;
+
   return (
     <>
-      {/* Contextual Floating Action above bottom bar (mobile only, hidden when screen already features primary CTA or sheet is open) */}
+      {/* Contextual Floating Action above floating tab bar (glides smoothly when dock hides) */}
       {contextualAction && !moreOpen && (
-        <div className="md:hidden fixed right-3.5 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 pointer-events-none">
+        <div
+          className={`md:hidden fixed right-3.5 z-30 pointer-events-none transition-all duration-300 ease-out ${
+            isDockShown
+              ? 'bottom-[calc(5.85rem+env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
+          }`}
+        >
           <button
             type="button"
             onClick={contextualAction.onClick}
@@ -215,12 +294,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         </div>
       )}
 
-      {/* Fixed Bottom Navigation Bar — Mobile (< md) */}
+      {/* Floating Bottom Navigation Dock — Mobile (< md), hides on scroll down and reveals on scroll up */}
       <nav
         aria-label="Navegação principal"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0E131E]/96 backdrop-blur-xl border-t border-slate-800/90 shadow-[0_-8px_28px_rgba(0,0,0,0.45)] pb-[env(safe-area-inset-bottom)]"
+        onFocus={() => setBarVisible(true)}
+        className={`md:hidden fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-40 transition-all duration-300 ease-out will-change-transform ${
+          isDockShown
+            ? 'translate-y-0 opacity-100 pointer-events-auto'
+            : 'translate-y-[calc(100%+2.5rem+env(safe-area-inset-bottom))] opacity-0 pointer-events-none'
+        }`}
       >
-        <div className="grid grid-cols-5 items-end max-w-lg mx-auto px-1 pt-1 pb-1.5">
+        <div className="grid grid-cols-5 items-end max-w-md mx-auto rounded-2xl bg-[#0E131E]/92 backdrop-blur-xl border border-slate-700/80 shadow-[0_14px_34px_rgba(0,0,0,0.62)] ring-1 ring-white/[0.04] px-1.5 pt-1 pb-1.5">
           {/* 1. Início */}
           <button
             type="button"
