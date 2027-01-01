@@ -2,8 +2,12 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { MatchEvent } from '../../types/game.ts';
 import type {
   OnlineChallengeStatus,
+  OnlineClubSnapshot,
+  OnlineInvitePrivacy,
+  OnlineInviteStatus,
   OnlineMatchHistoryEntry,
   OnlineProfileStats,
+  OnlineRoomVisibility,
   OnlineSpeedPreset,
   OnlineTeamSnapshot,
 } from '../../types/online.ts';
@@ -36,6 +40,7 @@ function createServerWriteClient(userClient?: SupabaseClient | null): SupabaseCl
 export interface PersistedChallengePatch {
   id: string;
   code: string;
+  visibility?: OnlineRoomVisibility;
   hostUserId: string;
   guestUserId: string | null;
   status: OnlineChallengeStatus;
@@ -47,6 +52,12 @@ export interface PersistedChallengePatch {
   expiresAt: string;
   matchId: string | null;
   rematchOfMatchId: string | null;
+}
+
+export interface PersistedChallengeRecord extends PersistedChallengePatch {
+  visibility: OnlineRoomVisibility;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PersistedMatchPayload {
@@ -72,9 +83,170 @@ export interface PersistedMatchPayload {
   finishedAt: string | null;
 }
 
+export interface PersistedMatchRecord extends PersistedMatchPayload {
+  updatedAt: string;
+}
+
+export interface PersistedDirectInvite {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  fromManagerName: string;
+  fromClub: OnlineClubSnapshot | null;
+  fromOverallXI: number | null;
+  toManagerName: string;
+  toClub: OnlineClubSnapshot | null;
+  toOverallXI: number | null;
+  speedPreset: OnlineSpeedPreset;
+  isRematch: boolean;
+  roomCode: string | null;
+  status: OnlineInviteStatus;
+  createdAt: string;
+  expiresAt: string;
+  respondedAt: string | null;
+}
+
+export interface PersistedOnlineProfileRecord {
+  userId: string;
+  managerName: string;
+  activeClubId: string | null;
+  activeClubName: string | null;
+  activeClubSnapshot: OnlineClubSnapshot | null;
+  overallXI: number | null;
+  invitePrivacy: OnlineInvitePrivacy;
+  updatedAt: string;
+}
+
+function mapChallengeRow(row: Record<string, unknown>): PersistedChallengeRecord {
+  return {
+    id: String(row.id),
+    code: String(row.code || '').toUpperCase(),
+    visibility: row.visibility === 'public' ? 'public' : 'private',
+    hostUserId: String(row.host_user_id),
+    guestUserId: row.guest_user_id ? String(row.guest_user_id) : null,
+    status: (row.status as OnlineChallengeStatus) || 'waiting',
+    speedPreset:
+      row.speed_preset === 'rapido' || row.speed_preset === 'classico'
+        ? row.speed_preset
+        : 'normal',
+    hostSnapshot:
+      row.host_snapshot && typeof row.host_snapshot === 'object'
+        ? (row.host_snapshot as OnlineTeamSnapshot)
+        : null,
+    guestSnapshot:
+      row.guest_snapshot && typeof row.guest_snapshot === 'object'
+        ? (row.guest_snapshot as OnlineTeamSnapshot)
+        : null,
+    hostReady: Boolean(row.host_ready),
+    guestReady: Boolean(row.guest_ready),
+    expiresAt: String(row.expires_at || new Date(Date.now() + 30 * 60_000).toISOString()),
+    matchId: row.match_id ? String(row.match_id) : null,
+    rematchOfMatchId: row.rematch_of_match_id ? String(row.rematch_of_match_id) : null,
+    createdAt: String(row.created_at || new Date().toISOString()),
+    updatedAt: String(row.updated_at || row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapMatchRow(row: Record<string, unknown>): PersistedMatchRecord {
+  return {
+    id: String(row.id),
+    challengeId: String(row.challenge_id),
+    seed: String(row.seed || ''),
+    hostUserId: String(row.host_user_id),
+    guestUserId: String(row.guest_user_id),
+    hostClubId: String(row.host_club_id || ''),
+    hostClubName: String(row.host_club_name || ''),
+    guestClubId: String(row.guest_club_id || ''),
+    guestClubName: String(row.guest_club_name || ''),
+    status:
+      row.status === 'halftime' || row.status === 'finished' || row.status === 'abandoned'
+        ? row.status
+        : 'live',
+    currentMinute: Number(row.current_minute) || 0,
+    homeGoals: Number(row.home_goals) || 0,
+    awayGoals: Number(row.away_goals) || 0,
+    winnerUserId: row.winner_user_id ? String(row.winner_user_id) : null,
+    abandonedByUserId: row.abandoned_by_user_id ? String(row.abandoned_by_user_id) : null,
+    outcomeType:
+      row.outcome_type === 'normal' || row.outcome_type === 'abandonment'
+        ? row.outcome_type
+        : null,
+    stateJson: row.state_json ?? null,
+    statsJson: row.stats_json ?? null,
+    startedAt: String(row.started_at || new Date().toISOString()),
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    updatedAt: String(row.updated_at || row.started_at || new Date().toISOString()),
+  };
+}
+
+function mapInviteRow(row: Record<string, unknown>): PersistedDirectInvite {
+  const rawStatus = String(row.status || 'pending');
+  const status: OnlineInviteStatus =
+    rawStatus === 'accepted' ||
+    rawStatus === 'declined' ||
+    rawStatus === 'expired' ||
+    rawStatus === 'cancelled'
+      ? rawStatus
+      : 'pending';
+  return {
+    id: String(row.id),
+    fromUserId: String(row.from_user_id),
+    toUserId: String(row.to_user_id),
+    fromManagerName: String(row.from_manager_name || 'Treinador'),
+    fromClub:
+      row.from_club_snapshot && typeof row.from_club_snapshot === 'object'
+        ? (row.from_club_snapshot as OnlineClubSnapshot)
+        : null,
+    fromOverallXI:
+      row.from_overall_xi !== null && row.from_overall_xi !== undefined
+        ? Number(row.from_overall_xi)
+        : null,
+    toManagerName: String(row.to_manager_name || 'Treinador'),
+    toClub:
+      row.to_club_snapshot && typeof row.to_club_snapshot === 'object'
+        ? (row.to_club_snapshot as OnlineClubSnapshot)
+        : null,
+    toOverallXI:
+      row.to_overall_xi !== null && row.to_overall_xi !== undefined
+        ? Number(row.to_overall_xi)
+        : null,
+    speedPreset:
+      row.speed_preset === 'rapido' || row.speed_preset === 'classico'
+        ? row.speed_preset
+        : 'normal',
+    isRematch: Boolean(row.is_rematch),
+    roomCode: row.room_code ? String(row.room_code).toUpperCase() : null,
+    status,
+    createdAt: String(row.created_at || new Date().toISOString()),
+    expiresAt: String(row.expires_at || new Date(Date.now() + 120_000).toISOString()),
+    respondedAt: row.responded_at ? String(row.responded_at) : null,
+  };
+}
+
+function mapProfileRow(row: Record<string, unknown>): PersistedOnlineProfileRecord {
+  const privacyRaw = String(row.invite_privacy || 'everyone');
+  const invitePrivacy: OnlineInvitePrivacy =
+    privacyRaw === 'friends' || privacyRaw === 'nobody' ? privacyRaw : 'everyone';
+  return {
+    userId: String(row.user_id),
+    managerName: String(row.manager_name || 'Treinador'),
+    activeClubId: row.active_club_id ? String(row.active_club_id) : null,
+    activeClubName: row.active_club_name ? String(row.active_club_name) : null,
+    activeClubSnapshot:
+      row.active_club_snapshot && typeof row.active_club_snapshot === 'object'
+        ? (row.active_club_snapshot as OnlineClubSnapshot)
+        : null,
+    overallXI:
+      row.overall_xi !== null && row.overall_xi !== undefined ? Number(row.overall_xi) : null,
+    invitePrivacy,
+    updatedAt: String(row.updated_at || row.created_at || new Date().toISOString()),
+  };
+}
+
 /**
  * Repositório híbrido (Supabase + memória autoritativa do servidor).
- * - Quando o Supabase está configurado e as tabelas existem, sincroniza tudo no PostgreSQL com RLS.
+ * - Quando o Supabase está configurado e as tabelas existem, sincroniza perfis, convites,
+ *   salas, partidas e histórico no PostgreSQL com RLS (compatível com serverless / multi-instância).
  * - Garante idempotência absoluta no histórico (cada partida é gravada UMA ÚNICA vez).
  * - Nunca modifica a tabela `careers`.
  */
@@ -82,6 +254,14 @@ export class OnlinePersistenceStore {
   private profiles = new Map<string, OnlineProfileStats>();
   private history: OnlineMatchHistoryEntry[] = [];
   private recordedMatchIds = new Set<string>();
+
+  public hasDatabaseConfigured(): boolean {
+    return getSupabaseEnv() !== null;
+  }
+
+  public hasServiceRoleKey(): boolean {
+    return Boolean(getSupabaseEnv()?.serviceRoleKey);
+  }
 
   private ensureMemoryProfile(
     userId: string,
@@ -119,7 +299,12 @@ export class OnlinePersistenceStore {
     managerName: string,
     clubId: string | null,
     clubName: string | null,
-    userClient?: SupabaseClient | null
+    userClient?: SupabaseClient | null,
+    extras?: {
+      clubSnapshot?: OnlineClubSnapshot | null;
+      overallXI?: number | null;
+      invitePrivacy?: OnlineInvitePrivacy;
+    }
   ): Promise<OnlineProfileStats> {
     const mem = this.ensureMemoryProfile(userId, managerName, clubId, clubName);
     const db = createServerWriteClient(userClient);
@@ -131,6 +316,17 @@ export class OnlinePersistenceStore {
         .select('*')
         .eq('user_id', userId)
         .maybeSingle();
+
+      const extraFields: Record<string, unknown> = {};
+      if (extras?.clubSnapshot !== undefined) {
+        extraFields.active_club_snapshot = extras.clubSnapshot;
+      }
+      if (extras?.overallXI !== undefined) {
+        extraFields.overall_xi = extras.overallXI;
+      }
+      if (extras?.invitePrivacy !== undefined) {
+        extraFields.invite_privacy = extras.invitePrivacy;
+      }
 
       if (existing) {
         const merged: OnlineProfileStats = {
@@ -144,36 +340,284 @@ export class OnlinePersistenceStore {
           goalsFor: Math.max(mem.goalsFor, Number(existing.goals_for) || 0),
           goalsAgainst: Math.max(mem.goalsAgainst, Number(existing.goals_against) || 0),
           matchesPlayed: Math.max(mem.matchesPlayed, Number(existing.matches_played) || 0),
+          invitePrivacy:
+            extras?.invitePrivacy ??
+            (existing.invite_privacy === 'friends' || existing.invite_privacy === 'nobody'
+              ? existing.invite_privacy
+              : 'everyone'),
           ratingElo: typeof existing.rating_elo === 'number' ? existing.rating_elo : null,
           divisionTier: typeof existing.division_tier === 'string' ? existing.division_tier : null,
         };
         this.profiles.set(userId, merged);
 
-        await db
+        const { error: updErr } = await db
           .from('online_profiles')
           .update({
             manager_name: merged.managerName,
             active_club_id: merged.activeClubId,
             active_club_name: merged.activeClubName,
+            ...extraFields,
           })
           .eq('user_id', userId);
+
+        if (updErr && Object.keys(extraFields).length > 0) {
+          await db
+            .from('online_profiles')
+            .update({
+              manager_name: merged.managerName,
+              active_club_id: merged.activeClubId,
+              active_club_name: merged.activeClubName,
+            })
+            .eq('user_id', userId);
+        }
 
         return { ...merged };
       }
 
-      await db.from('online_profiles').upsert(
+      const { error: insErr } = await db.from('online_profiles').upsert(
         {
           user_id: userId,
           manager_name: mem.managerName,
           active_club_id: mem.activeClubId,
           active_club_name: mem.activeClubName,
+          ...extraFields,
         },
         { onConflict: 'user_id' }
       );
+      if (insErr && Object.keys(extraFields).length > 0) {
+        await db.from('online_profiles').upsert(
+          {
+            user_id: userId,
+            manager_name: mem.managerName,
+            active_club_id: mem.activeClubId,
+            active_club_name: mem.activeClubName,
+          },
+          { onConflict: 'user_id' }
+        );
+      }
     } catch {
       // Fallback gracioso caso o schema online ainda não tenha sido aplicado no Supabase
     }
     return { ...mem };
+  }
+
+  async loadOnlineProfile(
+    userId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedOnlineProfileRecord | null> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return null;
+    try {
+      const { data } = await db
+        .from('online_profiles')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (data && typeof data === 'object') {
+        return mapProfileRow(data as Record<string, unknown>);
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async listRecentOnlineProfiles(
+    limit = 60,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedOnlineProfileRecord[]> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return [];
+    try {
+      const { data } = await db
+        .from('online_profiles')
+        .select('*')
+        .order('updated_at', { ascending: false })
+        .limit(limit);
+      if (Array.isArray(data)) {
+        return data.map((row) => mapProfileRow(row as Record<string, unknown>));
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  async loadUserSocialState(
+    userId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<{ friendIds: string[]; blockedIds: string[]; invitePrivacy?: OnlineInvitePrivacy }> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return { friendIds: [], blockedIds: [] };
+    try {
+      const [friendsRes, blocksRes, profRes] = await Promise.all([
+        db.from('online_friends').select('friend_user_id').eq('user_id', userId),
+        db.from('online_blocks').select('blocked_user_id').eq('blocker_user_id', userId),
+        db.from('online_profiles').select('invite_privacy').eq('user_id', userId).maybeSingle(),
+      ]);
+      const friendIds = Array.isArray(friendsRes.data)
+        ? friendsRes.data.map((r) => String((r as Record<string, unknown>).friend_user_id))
+        : [];
+      const blockedIds = Array.isArray(blocksRes.data)
+        ? blocksRes.data.map((r) => String((r as Record<string, unknown>).blocked_user_id))
+        : [];
+      const rawPriv = profRes.data ? String((profRes.data as Record<string, unknown>).invite_privacy || '') : '';
+      const invitePrivacy: OnlineInvitePrivacy | undefined =
+        rawPriv === 'everyone' || rawPriv === 'friends' || rawPriv === 'nobody'
+          ? rawPriv
+          : undefined;
+      return { friendIds, blockedIds, invitePrivacy };
+    } catch {
+      return { friendIds: [], blockedIds: [] };
+    }
+  }
+
+  async setFriendRelation(
+    userId: string,
+    friendUserId: string,
+    add: boolean,
+    userClient?: SupabaseClient | null
+  ): Promise<void> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return;
+    try {
+      if (add) {
+        await db
+          .from('online_friends')
+          .upsert({ user_id: userId, friend_user_id: friendUserId }, { onConflict: 'user_id,friend_user_id' });
+      } else {
+        await db
+          .from('online_friends')
+          .delete()
+          .eq('user_id', userId)
+          .eq('friend_user_id', friendUserId);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async setBlockRelation(
+    userId: string,
+    blockedUserId: string,
+    block: boolean,
+    userClient?: SupabaseClient | null
+  ): Promise<void> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return;
+    try {
+      if (block) {
+        await db
+          .from('online_blocks')
+          .upsert(
+            { blocker_user_id: userId, blocked_user_id: blockedUserId },
+            { onConflict: 'blocker_user_id,blocked_user_id' }
+          );
+      } else {
+        await db
+          .from('online_blocks')
+          .delete()
+          .eq('blocker_user_id', userId)
+          .eq('blocked_user_id', blockedUserId);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async insertDirectInvite(
+    invite: PersistedDirectInvite,
+    userClient?: SupabaseClient | null
+  ): Promise<boolean> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return false;
+    try {
+      const { error } = await db.from('online_direct_invites').insert({
+        id: invite.id,
+        from_user_id: invite.fromUserId,
+        to_user_id: invite.toUserId,
+        from_manager_name: invite.fromManagerName,
+        from_club_snapshot: invite.fromClub,
+        from_overall_xi: invite.fromOverallXI,
+        to_manager_name: invite.toManagerName,
+        to_club_snapshot: invite.toClub,
+        to_overall_xi: invite.toOverallXI,
+        speed_preset: invite.speedPreset,
+        is_rematch: invite.isRematch,
+        room_code: invite.roomCode,
+        status: invite.status,
+        expires_at: invite.expiresAt,
+        responded_at: invite.respondedAt,
+        created_at: invite.createdAt,
+      });
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  async updateDirectInviteStatus(
+    inviteId: string,
+    patch: { status: OnlineInviteStatus; roomCode?: string | null; respondedAt?: string | null },
+    userClient?: SupabaseClient | null
+  ): Promise<boolean> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return false;
+    try {
+      const updateObj: Record<string, unknown> = { status: patch.status };
+      if (patch.roomCode !== undefined) updateObj.room_code = patch.roomCode;
+      if (patch.respondedAt !== undefined) updateObj.responded_at = patch.respondedAt;
+      const { error } = await db
+        .from('online_direct_invites')
+        .update(updateObj)
+        .eq('id', inviteId);
+      return !error;
+    } catch {
+      return false;
+    }
+  }
+
+  async getDirectInviteById(
+    inviteId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedDirectInvite | null> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return null;
+    try {
+      const { data } = await db
+        .from('online_direct_invites')
+        .select('*')
+        .eq('id', inviteId)
+        .maybeSingle();
+      if (data && typeof data === 'object') {
+        return mapInviteRow(data as Record<string, unknown>);
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async listDirectInvitesForUser(
+    userId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedDirectInvite[]> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return [];
+    try {
+      const { data } = await db
+        .from('online_direct_invites')
+        .select('*')
+        .or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (Array.isArray(data)) {
+        return data.map((row) => mapInviteRow(row as Record<string, unknown>));
+      }
+    } catch {
+      // ignore
+    }
+    return [];
   }
 
   async getProfileAndHistory(
@@ -235,43 +679,161 @@ export class OnlinePersistenceStore {
 
   async upsertChallenge(
     challenge: PersistedChallengePatch,
-    userClient?: SupabaseClient | null
-  ): Promise<void> {
+    userClient?: SupabaseClient | null,
+    mode: 'upsert' | 'update' = 'upsert'
+  ): Promise<boolean> {
     const db = createServerWriteClient(userClient);
-    if (!db) return;
+    if (!db) return false;
+
+    const fullRow = {
+      id: challenge.id,
+      code: challenge.code,
+      mode: 'friendly',
+      visibility: challenge.visibility ?? 'private',
+      host_user_id: challenge.hostUserId,
+      guest_user_id: challenge.guestUserId,
+      status: challenge.status,
+      speed_preset: challenge.speedPreset,
+      host_snapshot: challenge.hostSnapshot,
+      guest_snapshot: challenge.guestSnapshot,
+      host_ready: challenge.hostReady,
+      guest_ready: challenge.guestReady,
+      expires_at: challenge.expiresAt,
+      match_id: challenge.matchId,
+      rematch_of_match_id: challenge.rematchOfMatchId,
+    };
+
     try {
-      await db.from('online_challenges').upsert(
-        {
-          id: challenge.id,
-          code: challenge.code,
-          mode: 'friendly',
-          host_user_id: challenge.hostUserId,
-          guest_user_id: challenge.guestUserId,
-          status: challenge.status,
-          speed_preset: challenge.speedPreset,
-          host_snapshot: challenge.hostSnapshot,
-          guest_snapshot: challenge.guestSnapshot,
-          host_ready: challenge.hostReady,
-          guest_ready: challenge.guestReady,
-          expires_at: challenge.expiresAt,
-          match_id: challenge.matchId,
-          rematch_of_match_id: challenge.rematchOfMatchId,
-        },
-        { onConflict: 'id' }
-      );
+      if (mode === 'update') {
+        const { error: updErr } = await db
+          .from('online_challenges')
+          .update({
+            visibility: fullRow.visibility,
+            guest_user_id: fullRow.guest_user_id,
+            status: fullRow.status,
+            speed_preset: fullRow.speed_preset,
+            host_snapshot: fullRow.host_snapshot,
+            guest_snapshot: fullRow.guest_snapshot,
+            host_ready: fullRow.host_ready,
+            guest_ready: fullRow.guest_ready,
+            expires_at: fullRow.expires_at,
+            match_id: fullRow.match_id,
+            rematch_of_match_id: fullRow.rematch_of_match_id,
+          })
+          .eq('id', challenge.id);
+        if (!updErr) return true;
+        // Fallback caso a coluna visibility ainda não exista no banco do usuário
+        const { error: updFallbackErr } = await db
+          .from('online_challenges')
+          .update({
+            guest_user_id: fullRow.guest_user_id,
+            status: fullRow.status,
+            speed_preset: fullRow.speed_preset,
+            host_snapshot: fullRow.host_snapshot,
+            guest_snapshot: fullRow.guest_snapshot,
+            host_ready: fullRow.host_ready,
+            guest_ready: fullRow.guest_ready,
+            expires_at: fullRow.expires_at,
+            match_id: fullRow.match_id,
+            rematch_of_match_id: fullRow.rematch_of_match_id,
+          })
+          .eq('id', challenge.id);
+        return !updFallbackErr;
+      }
+
+      const { error } = await db
+        .from('online_challenges')
+        .upsert(fullRow, { onConflict: 'id' });
+      if (!error) return true;
+
+      // Fallback caso a coluna visibility ainda não exista no banco do usuário
+      const { visibility: _omit, ...legacyRow } = fullRow;
+      const { error: fallbackErr } = await db
+        .from('online_challenges')
+        .upsert(legacyRow, { onConflict: 'id' });
+      return !fallbackErr;
     } catch {
-      // Silencioso para não interromper partida ao vivo caso a tabela ainda não exista no Supabase
+      return false;
     }
+  }
+
+  async loadChallengeByCode(
+    code: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedChallengeRecord | null> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return null;
+    try {
+      const { data } = await db
+        .from('online_challenges')
+        .select('*')
+        .eq('code', code.toUpperCase())
+        .maybeSingle();
+      if (data && typeof data === 'object') {
+        return mapChallengeRow(data as Record<string, unknown>);
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async listPublicWaitingChallenges(
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedChallengeRecord[]> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return [];
+    try {
+      const nowIso = new Date().toISOString();
+      const { data } = await db
+        .from('online_challenges')
+        .select('*')
+        .eq('visibility', 'public')
+        .eq('status', 'waiting')
+        .is('guest_user_id', null)
+        .gt('expires_at', nowIso)
+        .order('created_at', { ascending: true })
+        .limit(30);
+      if (Array.isArray(data)) {
+        return data.map((row) => mapChallengeRow(row as Record<string, unknown>));
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  async listActiveChallengesForUser(
+    userId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedChallengeRecord[]> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return [];
+    try {
+      const { data } = await db
+        .from('online_challenges')
+        .select('*')
+        .or(`host_user_id.eq.${userId},guest_user_id.eq.${userId}`)
+        .in('status', ['waiting', 'ready_check', 'live', 'halftime'])
+        .order('created_at', { ascending: false })
+        .limit(15);
+      if (Array.isArray(data)) {
+        return data.map((row) => mapChallengeRow(row as Record<string, unknown>));
+      }
+    } catch {
+      // ignore
+    }
+    return [];
   }
 
   async upsertMatch(
     match: PersistedMatchPayload,
     userClient?: SupabaseClient | null
-  ): Promise<void> {
+  ): Promise<boolean> {
     const db = createServerWriteClient(userClient);
-    if (!db) return;
+    if (!db) return false;
     try {
-      await db.from('online_matches').upsert(
+      const { error } = await db.from('online_matches').upsert(
         {
           id: match.id,
           challenge_id: match.challengeId,
@@ -296,9 +858,52 @@ export class OnlinePersistenceStore {
         },
         { onConflict: 'id' }
       );
+      return !error;
     } catch {
-      // Silencioso
+      return false;
     }
+  }
+
+  async loadMatchById(
+    matchId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedMatchRecord | null> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return null;
+    try {
+      const { data } = await db
+        .from('online_matches')
+        .select('*')
+        .eq('id', matchId)
+        .maybeSingle();
+      if (data && typeof data === 'object') {
+        return mapMatchRow(data as Record<string, unknown>);
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async loadMatchByChallengeId(
+    challengeId: string,
+    userClient?: SupabaseClient | null
+  ): Promise<PersistedMatchRecord | null> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return null;
+    try {
+      const { data } = await db
+        .from('online_matches')
+        .select('*')
+        .eq('challenge_id', challengeId)
+        .maybeSingle();
+      if (data && typeof data === 'object') {
+        return mapMatchRow(data as Record<string, unknown>);
+      }
+    } catch {
+      // ignore
+    }
+    return null;
   }
 
   async appendMatchEvents(

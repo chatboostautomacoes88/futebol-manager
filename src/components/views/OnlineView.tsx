@@ -453,6 +453,55 @@ export function OnlineView({
     };
   }, [activeRoomCode, cloudUserId, getAccessToken, onShowToast]);
 
+  // Fallback HTTP para sincronizar a sala e a partida ao vivo quando o WebSocket não conectar (ex.: Vercel Serverless)
+  const activeRoomStatus = room?.status ?? null;
+  useEffect(() => {
+    if (!activeRoomCode || !cloudUserId || connectionStatus === 'connected') return;
+    if (
+      activeRoomStatus !== 'waiting' &&
+      activeRoomStatus !== 'ready_check' &&
+      activeRoomStatus !== 'live' &&
+      activeRoomStatus !== 'halftime'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+    const intervalMs =
+      activeRoomStatus === 'live' || activeRoomStatus === 'halftime' ? 1600 : 2500;
+
+    const pollRoom = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const token = await getAccessToken();
+        if (!token || cancelled) return;
+        const res = await apiGetOnlineRoom(token, activeRoomCode);
+        if (cancelled) return;
+        if (res.ok && res.data?.room && res.data.room.code === activeRoomCode) {
+          setRoom(res.data.room);
+          setServerOffsetMs(res.data.room.serverTimeMs - Date.now());
+        } else if (res.status === 404) {
+          onShowToast(res.error ?? 'A sala foi encerrada ou expirou.', 'warning');
+          setRoom(null);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      void pollRoom();
+    }, intervalMs);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeRoomCode, activeRoomStatus, cloudUserId, connectionStatus, getAccessToken, onShowToast]);
+
   const enterRoomByCode = useCallback(
     async (rawCode: string) => {
       const code = rawCode.trim().toUpperCase();

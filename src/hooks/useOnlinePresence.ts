@@ -15,9 +15,11 @@ import {
   apiCancelDirectInvite,
   apiDeclineDirectInvite,
   apiGetDirectInvites,
+  apiGetOnlineRoom,
   apiGetOpenRooms,
   apiJoinMatchmakingQueue,
   apiLeaveMatchmakingQueue,
+  apiSendPresenceHeartbeat,
   buildPresencePayloadFromCareer,
   buildTeamSnapshotFromCareer,
 } from '../services/onlineClient';
@@ -109,6 +111,10 @@ export function useOnlinePresence({
   onToastRef.current = onShowToast;
   const cloudUserId = cloudUser?.id ?? null;
   const hadUserRef = useRef(false);
+  const autoOpenedInviteIdsRef = useRef<Set<string>>(new Set());
+  const sentStatusByIdRef = useRef<Map<string, string>>(new Map());
+  const hasSeededInvitesRef = useRef(false);
+  const lastHttpHeartbeatAtRef = useRef(0);
 
   const presencePayload = useMemo(
     () =>
@@ -133,6 +139,9 @@ export function useOnlinePresence({
       }
       if (hadUserRef.current) {
         hadUserRef.current = false;
+        hasSeededInvitesRef.current = false;
+        autoOpenedInviteIdsRef.current.clear();
+        sentStatusByIdRef.current.clear();
         setConnected(false);
         setOnlineCount(0);
         setOpenRooms([]);
@@ -202,6 +211,7 @@ export function useOnlinePresence({
           onToastRef.current?.(message, tone);
         }
         if (room && invite.status === 'accepted') {
+          autoOpenedInviteIdsRef.current.add(invite.id);
           onMatchedRef.current?.(room);
         }
       },
@@ -221,21 +231,50 @@ export function useOnlinePresence({
     };
   }, [cloudUserId]);
 
-  // Atualiza presença quando o técnico muda de clube, escalação ou carreira ativa
-  useEffect(() => {
-    if (!cloudUserId) return;
-    socketRef.current?.updatePresence(presencePayload);
-  }, [
-    cloudUserId,
-    presencePayload.managerName,
-    presencePayload.club?.id,
-    presencePayload.club?.nome,
-    presencePayload.overallXI,
-  ]);
+  const applyPolledSentInvites = useCallback(
+    async (nextSent: OnlineDirectInvite[], token: string) => {
+      setSentInvites(nextSent);
+      const prevStatuses = sentStatusByIdRef.current;
+
+      if (!hasSeededInvitesRef.current) {
+        hasSeededInvitesRef.current = true;
+        for (const inv of nextSent) {
+          prevStatuses.set(inv.id, inv.status);
+          if (inv.status === 'accepted') {
+            autoOpenedInviteIdsRef.current.add(inv.id);
+          }
+        }
+        return;
+      }
+
+      for (const inv of nextSent) {
+        const prevStatus = prevStatuses.get(inv.id);
+        prevStatuses.set(inv.id, inv.status);
+        if (
+          inv.status === 'accepted' &&
+          inv.roomCode &&
+          !autoOpenedInviteIdsRef.current.has(inv.id) &&
+          (prevStatus === 'pending' ||
+            (inv.respondedAt && Date.now() - Date.parse(inv.respondedAt) < 120_000))
+        ) {
+          autoOpenedInviteIdsRef.current.add(inv.id);
+          const roomRes = await apiGetOnlineRoom(token, inv.roomCode);
+          if (roomRes.ok && roomRes.data?.room) {
+            onToastRef.current?.(
+              `${inv.toManagerName} aceitou seu desafio! Entrando na sala #${inv.roomCode}.`,
+              'success'
+            );
+            onMatchedRef.current?.(roomRes.data.room);
+          }
+        }
+      }
+    },
+    []
+  );
 
   const refreshOpenRoomsAndInvites = useCallback(async () => {
-    if (!cloudUser) return;
-    const token = await getAccessToken();
+    if (!cloudUserId) return;
+    const token = await getAccessTokenRef.current();
     if (!token) return;
     const [roomsRes, invitesRes] = await Promise.all([
       apiGetOpenRooms(token),
@@ -247,9 +286,67 @@ export function useOnlinePresence({
     }
     if (invitesRes.ok && invitesRes.data) {
       setReceivedInvites(invitesRes.data.received);
-      setSentInvites(invitesRes.data.sent);
+      await applyPolledSentInvites(invitesRes.data.sent, token);
     }
-  }, [cloudUser, getAccessToken]);
+  }, [cloudUserId, applyPolledSentInvites]);
+
+  // Atualiza presença quando o técnico muda de clube, escalação ou carreira ativa
+  useEffect(() => {
+    if (!cloudUserId) return;
+    if (connected) {
+      socketRef.current?.updatePresence(presencePayload);
+      return;
+    }
+    // Sem WebSocket (ex.: deploy serverless), sincroniza presença via HTTP
+    let cancelled = false;
+    void (async () => {
+      const token = await getAccessTokenRef.current();
+      if (!token || cancelled) return;
+      lastHttpHeartbeatAtRef.current = Date.now();
+      await apiSendPresenceHeartbeat(token, presencePayload);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    cloudUserId,
+    connected,
+    presencePayload.managerName,
+    presencePayload.club?.id,
+    presencePayload.club?.nome,
+    presencePayload.overallXI,
+  ]);
+
+  // Fallback HTTP automático quando o WebSocket não está conectado (serverless/multi-instância)
+  useEffect(() => {
+    if (!cloudUserId || connected) return;
+    let cancelled = false;
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const token = await getAccessTokenRef.current();
+      if (!token || cancelled) return;
+
+      const now = Date.now();
+      if (now - lastHttpHeartbeatAtRef.current >= 12_000) {
+        lastHttpHeartbeatAtRef.current = now;
+        await apiSendPresenceHeartbeat(token, presencePayloadRef.current);
+      }
+      if (cancelled) return;
+      await refreshOpenRoomsAndInvites();
+    };
+
+    void pollOnce();
+    const timer = setInterval(() => {
+      void pollOnce();
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [cloudUserId, connected, refreshOpenRoomsAndInvites]);
 
   const joinQueue = useCallback(
     async (
@@ -303,9 +400,14 @@ export function useOnlinePresence({
           (careerRef.current ? buildTeamSnapshotFromCareer(careerRef.current) : null);
         const res = await apiAcceptDirectInvite(token, inviteId, snap);
         if (!res.ok || !res.data) {
+          if (res.status === 404 || res.status === 409) {
+            setReceivedInvites((prev) => prev.filter((item) => item.id !== inviteId));
+            void refreshOpenRoomsAndInvites();
+          }
           onToastRef.current?.(res.error ?? 'Não foi possível aceitar o convite.', 'warning');
           return { ok: false, error: res.error };
         }
+        autoOpenedInviteIdsRef.current.add(inviteId);
         setReceivedInvites((prev) => upsertInvite(prev, res.data!.invite));
         onMatchedRef.current?.(res.data.room);
         return { ok: true, room: res.data.room };
@@ -313,7 +415,7 @@ export function useOnlinePresence({
         setInviteActionBusyId(null);
       }
     },
-    [getAccessToken]
+    [getAccessToken, refreshOpenRoomsAndInvites]
   );
 
   const declineInvite = useCallback(
@@ -324,6 +426,10 @@ export function useOnlinePresence({
       try {
         const res = await apiDeclineDirectInvite(token, inviteId);
         if (!res.ok || !res.data) {
+          if (res.status === 404 || res.status === 409) {
+            setReceivedInvites((prev) => prev.filter((item) => item.id !== inviteId));
+            void refreshOpenRoomsAndInvites();
+          }
           onToastRef.current?.(res.error ?? 'Não foi possível recusar o convite.', 'warning');
           return { ok: false, error: res.error };
         }
@@ -333,7 +439,7 @@ export function useOnlinePresence({
         setInviteActionBusyId(null);
       }
     },
-    [getAccessToken]
+    [getAccessToken, refreshOpenRoomsAndInvites]
   );
 
   const cancelInvite = useCallback(
@@ -344,6 +450,10 @@ export function useOnlinePresence({
       try {
         const res = await apiCancelDirectInvite(token, inviteId);
         if (!res.ok || !res.data) {
+          if (res.status === 404 || res.status === 409) {
+            setSentInvites((prev) => prev.filter((item) => item.id !== inviteId));
+            void refreshOpenRoomsAndInvites();
+          }
           onToastRef.current?.(res.error ?? 'Não foi possível cancelar o convite.', 'warning');
           return { ok: false, error: res.error };
         }
@@ -353,7 +463,7 @@ export function useOnlinePresence({
         setInviteActionBusyId(null);
       }
     },
-    [getAccessToken]
+    [getAccessToken, refreshOpenRoomsAndInvites]
   );
 
   const pendingReceivedInvites = useMemo(

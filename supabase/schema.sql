@@ -707,6 +707,26 @@ create policy "online_challenges_select_public_waiting"
     and expires_at > timezone('utc', now())
   );
 
+-- Permite leitura de perfis online públicos (apenas dados públicos de técnico/clube/OVR) para busca de desafios
+drop policy if exists "online_profiles_select_directory" on public.online_profiles;
+create policy "online_profiles_select_directory"
+  on public.online_profiles for select
+  using (auth.role() = 'authenticated');
+
+-- Permite que um técnico autenticado entre em uma sala pública/aberta aguardando oponente
+drop policy if exists "online_challenges_join_waiting" on public.online_challenges;
+create policy "online_challenges_join_waiting"
+  on public.online_challenges for update
+  using (
+    status = 'waiting'
+    and guest_user_id is null
+    and expires_at > timezone('utc', now())
+  )
+  with check (
+    auth.uid() = guest_user_id
+    or auth.uid() = host_user_id
+  );
+
 grant select, insert, delete on public.online_friends to authenticated;
 grant select, insert, delete on public.online_blocks to authenticated;
 grant select, insert, update on public.online_direct_invites to authenticated;

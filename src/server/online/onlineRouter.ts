@@ -150,269 +150,416 @@ async function requireOnlineAuth(
   next();
 }
 
+function wrapAsync(
+  fn: (req: AuthedOnlineRequest, res: Response, next: NextFunction) => Promise<void>
+): express.RequestHandler {
+  return (req, res, next) => {
+    void fn(req as AuthedOnlineRequest, res, next).catch((err) => {
+      console.error('[online] Unhandled route error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: 'Erro interno no servidor online.' });
+      }
+    });
+  };
+}
+
 export function createOnlineRouter(
   manager: OnlineMatchManager = sharedOnlineMatchManager
 ): express.Router {
   const router = express.Router();
-  router.use(express.json({ limit: '2mb' }));
+  const jsonParser = express.json({ limit: '2mb' });
+
+  // Compatível com Vercel Serverless (onde req.body pode já vir pré-parseado como objeto, string ou Buffer)
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.body !== undefined) {
+      if (typeof req.body === 'string') {
+        try {
+          req.body = req.body.trim() ? JSON.parse(req.body) : {};
+        } catch {
+          res.status(400).json({ ok: false, error: 'Corpo JSON inválido.' });
+          return;
+        }
+      } else if (Buffer.isBuffer(req.body)) {
+        try {
+          const text = req.body.toString('utf8');
+          req.body = text.trim() ? JSON.parse(text) : {};
+        } catch {
+          res.status(400).json({ ok: false, error: 'Corpo JSON inválido.' });
+          return;
+        }
+      }
+      next();
+      return;
+    }
+    jsonParser(req, res, (err) => {
+      if (err) {
+        res.status(400).json({ ok: false, error: 'Corpo JSON inválido.' });
+        return;
+      }
+      next();
+    });
+  });
 
   // Perfil online, histórico de amistosos e salas ativas do usuário
-  router.get('/me', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    try {
+  router.get(
+    '/me',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
       const overview = await manager.getProfileAndOverview(req.onlineUser!);
       res.json({ ok: true, ...overview });
-    } catch {
-      res.status(500).json({ ok: false, error: 'Erro ao carregar perfil online.' });
-    }
-  });
+    })
+  );
 
   // Criar desafio (gera código curto + sala de espera)
-  router.post('/challenges', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.createChallenge(req.onlineUser!, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.status(result.statusCode ?? 201).json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.createChallenge(req.onlineUser!, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(result.statusCode ?? 201).json({ ok: true, room: result.data });
+    })
+  );
 
   // Ler estado atual de uma sala (apenas participantes)
-  router.get('/challenges/:code', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.getRoomForUser(req.onlineUser!, req.params.code);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.get(
+    '/challenges/:code',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.getRoomForUser(req.onlineUser!, req.params.code);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Entrar em um desafio por código/link
-  router.post('/challenges/:code/join', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.joinChallenge(req.onlineUser!, req.params.code, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges/:code/join',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.joinChallenge(req.onlineUser!, req.params.code, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Selecionar/atualizar time da carreira antes de marcar Pronto
-  router.put('/challenges/:code/team', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.selectTeamSnapshot(req.onlineUser!, req.params.code, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.put(
+    '/challenges/:code/team',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.selectTeamSnapshot(req.onlineUser!, req.params.code, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Marcar / desmarcar Pronto (congela snapshot imutável no servidor)
-  router.post('/challenges/:code/ready', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.setReady(req.onlineUser!, req.params.code, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges/:code/ready',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.setReady(req.onlineUser!, req.params.code, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Intenção: ajuste tático em tempo real
-  router.post('/challenges/:code/intents/tactics', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const forbidden = detectForbiddenMatchFields(req.body);
-    if (forbidden) {
-      res.status(400).json({ ok: false, error: forbidden });
-      return;
-    }
-    const result = manager.applyTacticsIntent(req.onlineUser!, req.params.code, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges/:code/intents/tactics',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const forbidden = detectForbiddenMatchFields(req.body);
+      if (forbidden) {
+        res.status(400).json({ ok: false, error: forbidden });
+        return;
+      }
+      const result = await manager.applyTacticsIntent(req.onlineUser!, req.params.code, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Intenção: substituição em tempo real
-  router.post('/challenges/:code/intents/sub', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.applySubstitutionIntent(req.onlineUser!, req.params.code, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges/:code/intents/sub',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.applySubstitutionIntent(req.onlineUser!, req.params.code, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Intenção: confirmar pronto no intervalo
-  router.post('/challenges/:code/intents/halftime-ready', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.markHalftimeReady(req.onlineUser!, req.params.code);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges/:code/intents/halftime-ready',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.markHalftimeReady(req.onlineUser!, req.params.code);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, room: result.data });
+    })
+  );
 
   // Intenção: reação rápida pré-definida
-  router.post('/challenges/:code/intents/reaction', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const reactionId = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>).reactionId : null;
-    const result = manager.sendReaction(req.onlineUser!, req.params.code, reactionId);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, reaction: result.data });
-  });
+  router.post(
+    '/challenges/:code/intents/reaction',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const reactionId =
+        req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, unknown>).reactionId
+          : null;
+      const result = await manager.sendReaction(req.onlineUser!, req.params.code, reactionId);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, reaction: result.data });
+    })
+  );
 
   // Revanche (cria/entra em nova sala com os mesmos dois técnicos)
-  router.post('/challenges/:code/rematch', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.requestRematch(req.onlineUser!, req.params.code);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.status(result.statusCode ?? 200).json({ ok: true, room: result.data });
-  });
+  router.post(
+    '/challenges/:code/rematch',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.requestRematch(req.onlineUser!, req.params.code);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(result.statusCode ?? 200).json({ ok: true, room: result.data });
+    })
+  );
 
   // Cancelar sala (anfitrião) ou sair da espera (convidado)
-  router.delete('/challenges/:code', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.cancelOrLeaveRoom(req.onlineUser!, req.params.code);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, ...result.data });
-  });
+  router.delete(
+    '/challenges/:code',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.cancelOrLeaveRoom(req.onlineUser!, req.params.code);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, ...result.data });
+    })
+  );
 
   // --- Descoberta Interna, Presença, Fila Honesta, Salas Abertas, Convites e Privacidade ---
 
-  router.post('/presence', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.updatePresenceHeartbeat(req.onlineUser!, req.body);
-    res.json(result);
-  });
+  router.post(
+    '/presence',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.updatePresenceHeartbeat(req.onlineUser!, req.body);
+      res.json(result);
+    })
+  );
 
-  router.get('/rooms/open', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const rooms = manager.getOpenRoomsForUser(req.onlineUser!.id);
-    res.json({ ok: true, rooms, onlineCount: manager.countOnlineUsers() });
-  });
+  router.get(
+    '/rooms/open',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const rooms = await manager.getOpenRoomsForUserAsync(req.onlineUser!);
+      res.json({ ok: true, rooms, onlineCount: manager.countOnlineUsers() });
+    })
+  );
 
   router.get('/queue', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
     const queue = manager.getQueueStatusForUser(req.onlineUser!.id);
     res.json({ ok: true, queue });
   });
 
-  router.post('/queue/join', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.joinMatchmakingQueue(req.onlineUser!, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, ...result.data });
-  });
+  router.post(
+    '/queue/join',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.joinMatchmakingQueue(req.onlineUser!, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, ...result.data });
+    })
+  );
 
   router.post('/queue/leave', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
     const queue = manager.leaveMatchmakingQueue(req.onlineUser!.id);
     res.json({ ok: true, queue });
   });
 
-  router.get('/users/search', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    try {
+  router.get(
+    '/users/search',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const users = await manager.searchUsers(req.onlineUser!, q);
       res.json({ ok: true, users });
-    } catch {
-      res.status(500).json({ ok: false, error: 'Erro ao buscar técnicos.' });
-    }
-  });
+    })
+  );
 
-  router.get('/invites', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const data = manager.listInvitesForUser(req.onlineUser!.id);
-    res.json({ ok: true, ...data });
-  });
+  router.get(
+    '/invites',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const data = await manager.listInvitesForUserAsync(req.onlineUser!);
+      res.json({ ok: true, ...data });
+    })
+  );
 
-  router.post('/invites', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.sendDirectInvite(req.onlineUser!, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.status(result.statusCode ?? 201).json({ ok: true, invite: result.data });
-  });
+  router.post(
+    '/invites',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.sendDirectInvite(req.onlineUser!, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(result.statusCode ?? 201).json({ ok: true, invite: result.data });
+    })
+  );
 
-  router.post('/invites/:id/accept', requireOnlineAuth, async (req: AuthedOnlineRequest, res) => {
-    const result = await manager.acceptDirectInvite(req.onlineUser!, req.params.id, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, ...result.data });
-  });
+  router.post(
+    '/invites/:id/accept',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.acceptDirectInvite(req.onlineUser!, req.params.id, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, ...result.data });
+    })
+  );
 
-  router.post('/invites/:id/decline', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.declineDirectInvite(req.onlineUser!, req.params.id);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, invite: result.data });
-  });
+  router.post(
+    '/invites/:id/decline',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.declineDirectInvite(req.onlineUser!, req.params.id);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, invite: result.data });
+    })
+  );
 
-  router.post('/invites/:id/cancel', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.cancelDirectInvite(req.onlineUser!, req.params.id);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, invite: result.data });
-  });
+  router.post(
+    '/invites/:id/cancel',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.cancelDirectInvite(req.onlineUser!, req.params.id);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, invite: result.data });
+    })
+  );
 
-  router.get('/privacy', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const settings = manager.getPrivacySettings(req.onlineUser!);
-    res.json({ ok: true, settings });
-  });
+  router.get(
+    '/privacy',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const settings = await manager.getPrivacySettings(req.onlineUser!);
+      res.json({ ok: true, settings });
+    })
+  );
 
-  router.put('/privacy', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.updatePrivacySettings(req.onlineUser!, req.body);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, settings: result.data });
-  });
+  router.put(
+    '/privacy',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.updatePrivacySettings(req.onlineUser!, req.body);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, settings: result.data });
+    })
+  );
 
-  router.post('/friends/:targetUserId', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.setFriendStatus(req.onlineUser!, req.params.targetUserId, true);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, settings: result.data });
-  });
+  router.post(
+    '/friends/:targetUserId',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.setFriendStatus(req.onlineUser!, req.params.targetUserId, true);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, settings: result.data });
+    })
+  );
 
-  router.delete('/friends/:targetUserId', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.setFriendStatus(req.onlineUser!, req.params.targetUserId, false);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, settings: result.data });
-  });
+  router.delete(
+    '/friends/:targetUserId',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.setFriendStatus(req.onlineUser!, req.params.targetUserId, false);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, settings: result.data });
+    })
+  );
 
-  router.post('/blocks/:targetUserId', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.setBlockStatus(req.onlineUser!, req.params.targetUserId, true);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, settings: result.data });
-  });
+  router.post(
+    '/blocks/:targetUserId',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.setBlockStatus(req.onlineUser!, req.params.targetUserId, true);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, settings: result.data });
+    })
+  );
 
-  router.delete('/blocks/:targetUserId', requireOnlineAuth, (req: AuthedOnlineRequest, res) => {
-    const result = manager.setBlockStatus(req.onlineUser!, req.params.targetUserId, false);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
-      return;
-    }
-    res.json({ ok: true, settings: result.data });
-  });
+  router.delete(
+    '/blocks/:targetUserId',
+    requireOnlineAuth,
+    wrapAsync(async (req, res) => {
+      const result = await manager.setBlockStatus(req.onlineUser!, req.params.targetUserId, false);
+      if (!result.ok) {
+        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, settings: result.data });
+    })
+  );
 
   return router;
 }
@@ -524,7 +671,7 @@ export function attachOnlineWebSocketServer(
           }
           authedUser = authRes.user;
           clearTimeout(authTimeout);
-          const init = manager.handleGlobalSocketAttach(
+          const init = await manager.handleGlobalSocketAttach(
             authedUser,
             ws,
             msg.presence && typeof msg.presence === 'object'
@@ -555,7 +702,7 @@ export function attachOnlineWebSocketServer(
           manager.handleSocketDetach(authedUser.id, joinedRoomCode, ws);
         }
 
-        const attached = manager.handleSocketAttach(authRes.user, roomCode, ws);
+        const attached = await manager.handleSocketAttach(authRes.user, roomCode, ws);
         if (!attached.ok || !attached.data) {
           sendWs(ws, { type: 'auth:error', error: attached.error || 'Não foi possível entrar na sala.' });
           return;
@@ -574,7 +721,7 @@ export function attachOnlineWebSocketServer(
       }
 
       if (msg.type === 'presence:update') {
-        manager.updatePresenceHeartbeat(authedUser, {
+        await manager.updatePresenceHeartbeat(authedUser, {
           managerName: msg.managerName,
           club: msg.club,
           overallXI: msg.overallXI,
@@ -596,7 +743,7 @@ export function attachOnlineWebSocketServer(
       }
 
       if (msg.type === 'intent:tactics') {
-        const res = manager.applyTacticsIntent(authedUser, joinedRoomCode, msg.patch);
+        const res = await manager.applyTacticsIntent(authedUser, joinedRoomCode, msg.patch);
         if (!res.ok) {
           sendWs(ws, {
             type: 'intent:rejected',
@@ -608,7 +755,7 @@ export function attachOnlineWebSocketServer(
       }
 
       if (msg.type === 'intent:sub') {
-        const res = manager.applySubstitutionIntent(authedUser, joinedRoomCode, {
+        const res = await manager.applySubstitutionIntent(authedUser, joinedRoomCode, {
           outPlayerId: msg.outPlayerId,
           inPlayerId: msg.inPlayerId,
         });
@@ -623,7 +770,7 @@ export function attachOnlineWebSocketServer(
       }
 
       if (msg.type === 'intent:halftime_ready') {
-        const res = manager.markHalftimeReady(authedUser, joinedRoomCode);
+        const res = await manager.markHalftimeReady(authedUser, joinedRoomCode);
         if (!res.ok) {
           sendWs(ws, {
             type: 'intent:rejected',
@@ -635,7 +782,7 @@ export function attachOnlineWebSocketServer(
       }
 
       if (msg.type === 'intent:reaction') {
-        const res = manager.sendReaction(authedUser, joinedRoomCode, msg.reactionId);
+        const res = await manager.sendReaction(authedUser, joinedRoomCode, msg.reactionId);
         if (!res.ok) {
           sendWs(ws, {
             type: 'intent:rejected',
