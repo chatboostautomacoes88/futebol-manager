@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarDays,
   Database,
+  Globe,
   GraduationCap,
   HardDrive,
   Landmark,
@@ -31,6 +32,7 @@ interface SidebarProps {
   pendingOffersCount?: number;
   squadAlertCount?: number;
   boardAlertCount?: number;
+  onlineInviteCount?: number;
   boardConfidence?: number;
   difficulty?: 'FACIL' | 'DIFICIL';
   onSelectSection: (section: NavSection) => void;
@@ -56,6 +58,7 @@ const NAV_ITEMS: Array<{
   { id: 'market', label: 'Mercado', shortLabel: 'Mercado', icon: ArrowLeftRight },
   { id: 'finances', label: 'Finanças', shortLabel: 'Finanças', icon: Wallet },
   { id: 'board', label: 'Diretoria', shortLabel: 'Diretoria', icon: Landmark },
+  { id: 'online', label: 'Online', shortLabel: 'Online', icon: Globe },
   { id: 'editor', label: 'Editor de Dados', shortLabel: 'Editor', icon: Database },
   { id: 'save', label: 'Salvar / Carregar', shortLabel: 'Salvar', icon: HardDrive },
 ];
@@ -69,6 +72,7 @@ export function Sidebar({
   pendingOffersCount = 0,
   squadAlertCount = 0,
   boardAlertCount = 0,
+  onlineInviteCount = 0,
   boardConfidence,
   difficulty,
   onSelectSection,
@@ -184,6 +188,14 @@ export function Sidebar({
                         {boardConfidence}%
                       </span>
                     ) : null)}
+                  {item.id === 'online' && onlineInviteCount > 0 && (
+                    <span
+                      aria-label={`${onlineInviteCount} convite(s) online pendente(s)`}
+                      className="px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 font-mono text-[11px] font-bold leading-none shrink-0"
+                    >
+                      {onlineInviteCount > 9 ? '9+' : onlineInviteCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -285,7 +297,9 @@ export function Sidebar({
                   ? squadAlertCount
                   : item.id === 'board'
                     ? boardAlertCount
-                    : 0;
+                    : item.id === 'online'
+                      ? onlineInviteCount
+                      : 0;
             const isDanger = item.id === 'board' && boardAlertCount > 0;
 
             return (

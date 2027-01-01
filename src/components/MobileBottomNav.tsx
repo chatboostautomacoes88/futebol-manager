@@ -7,6 +7,7 @@ import {
   Check,
   Database,
   Dumbbell,
+  Globe,
   LayoutDashboard,
   LayoutGrid,
   Loader2,
@@ -32,6 +33,7 @@ export interface NavAlertCounts {
   market: number;
   squad: number;
   board: number;
+  online?: number;
 }
 
 export type SaveSyncStatus = 'saved' | 'saving' | 'error';
@@ -64,6 +66,7 @@ const MORE_SECTIONS: {
   subtitle: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
+  { id: 'online', label: 'Online', subtitle: 'Amistoso ao vivo', icon: Globe },
   { id: 'training', label: 'Treino & Base', subtitle: 'Evolução e sub-20', icon: Dumbbell },
   { id: 'calendar', label: 'Calendário', subtitle: 'Agenda da temporada', icon: Calendar },
   { id: 'competitions', label: 'Competições', subtitle: 'Tabelas e copas', icon: Trophy },
@@ -97,7 +100,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onVisibilityChange,
 }) => {
   const isMoreSectionActive = MORE_SECTION_IDS.has(activeSection);
-  const moreHasAlert = alerts.board > 0;
+  const onlineAlertCount = alerts.online ?? 0;
+  const moreHasAlert = alerts.board > 0 || onlineAlertCount > 0;
 
   // Floating tab bar visibility: hides smoothly on scroll down, reappears on scroll up
   const [barVisible, setBarVisible] = useState(true);
@@ -399,7 +403,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             aria-expanded={moreOpen}
             aria-haspopup="dialog"
             aria-controls="mobile-more-sheet"
-            aria-label={moreHasAlert ? 'Mais opções, há aviso da Diretoria' : 'Mais opções'}
+            aria-label={
+              onlineAlertCount > 0
+                ? `Mais opções, ${onlineAlertCount} convite${onlineAlertCount > 1 ? 's' : ''} online`
+                : moreHasAlert
+                  ? 'Mais opções, há aviso da Diretoria'
+                  : 'Mais opções'
+            }
             className={`relative min-h-[52px] flex flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-emerald-400 ${
               moreOpen || isMoreSectionActive
                 ? 'text-emerald-400'
@@ -414,12 +424,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             )}
             <span className="relative inline-flex">
               <LayoutGrid className="w-5 h-5 shrink-0" aria-hidden="true" />
-              {moreHasAlert && (
+              {onlineAlertCount > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-emerald-400 text-slate-950 font-mono text-[10px] font-bold flex items-center justify-center leading-none ring-2 ring-[#0E131E]"
+                >
+                  {onlineAlertCount > 9 ? '9+' : onlineAlertCount}
+                </span>
+              ) : moreHasAlert ? (
                 <span
                   aria-hidden="true"
                   className="absolute -top-1 -right-1.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-[#0E131E]"
                 />
-              )}
+              ) : null}
             </span>
             <span className="text-[11px] font-medium leading-none truncate max-w-full">Mais</span>
           </button>
@@ -496,6 +513,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     const Icon = item.icon;
                     const isActive = activeSection === item.id;
                     const showBoardAlert = item.id === 'board' && alerts.board > 0;
+                    const showOnlineAlert = item.id === 'online' && onlineAlertCount > 0;
                     const lowConfidence =
                       item.id === 'board' &&
                       typeof boardConfidence === 'number' &&
@@ -519,7 +537,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : showBoardAlert
                                 ? 'bg-rose-500/15 text-rose-400'
-                                : 'bg-slate-800/90 text-slate-300'
+                                : showOnlineAlert
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-slate-800/90 text-slate-300'
                           }`}
                         >
                           <Icon className="w-4 h-4" aria-hidden="true" />
@@ -531,7 +551,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                           <div className="text-[10px] text-slate-400 truncate mt-0.5">
                             {item.id === 'board' && typeof boardConfidence === 'number'
                               ? `Confiança ${boardConfidence}%`
-                              : item.subtitle}
+                              : showOnlineAlert
+                                ? `${onlineAlertCount} convite${onlineAlertCount > 1 ? 's' : ''} recebido${onlineAlertCount > 1 ? 's' : ''}`
+                                : item.subtitle}
                           </div>
                         </div>
                         {showBoardAlert && (
@@ -542,7 +564,15 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                             {alerts.board}
                           </span>
                         )}
-                        {!showBoardAlert && lowConfidence && (
+                        {showOnlineAlert && (
+                          <span
+                            aria-label={`${onlineAlertCount} convite(s) online`}
+                            className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-400 text-slate-950 font-mono text-[10px] font-bold flex items-center justify-center"
+                          >
+                            {onlineAlertCount > 9 ? '9+' : onlineAlertCount}
+                          </span>
+                        )}
+                        {!showBoardAlert && !showOnlineAlert && lowConfidence && (
                           <span
                             aria-hidden="true"
                             className="shrink-0 w-2 h-2 rounded-full bg-amber-400"

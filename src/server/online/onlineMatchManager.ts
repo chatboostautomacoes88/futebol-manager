@@ -1,0 +1,2880 @@
+import crypto from 'node:crypto';
+import { SupabaseClient } from '@supabase/supabase-js';
+import type { WebSocket } from 'ws';
+import {
+  canMakeLiveSubstitution,
+  createOnlineFriendlyLiveMatchState,
+  LiveMatchState,
+  makeLiveSubstitution,
+  simulateNextMinute,
+  updateLiveTactics,
+} from '../../engine/matchEngine.ts';
+import { createSeededRng } from '../../engine/deterministicRng.ts';
+import {
+  ONLINE_REACTIONS,
+  ONLINE_SPEED_CONFIG,
+  OnlineActiveRoomSummary,
+  OnlineBlockedUserSummary,
+  OnlineChallengeStatus,
+  OnlineClubSnapshot,
+  OnlineDirectInvite,
+  OnlineInvitePrivacy,
+  OnlineKitColors,
+  OnlineLiveMatchView,
+  OnlineMatchHistoryEntry,
+  OnlineOpenRoomEntry,
+  OnlineParticipantPresence,
+  OnlineParticipantView,
+  OnlinePrivacySettings,
+  OnlineProfileStats,
+  OnlineQueueStatus,
+  OnlineReactionBroadcast,
+  OnlineReactionId,
+  OnlineRoomView,
+  OnlineRoomVisibility,
+  OnlineServerWsMessage,
+  OnlineSide,
+  OnlineSpeedPreset,
+  OnlineTeamSnapshot,
+  OnlineUserDirectoryEntry,
+  OnlineUserPresenceStatus,
+} from '../../types/online.ts';
+import { OnlinePersistenceStore } from './supabaseOnlineStore.ts';
+import {
+  computeOverallXI,
+  detectForbiddenMatchFields,
+  resolveAwayKitConflict,
+  sanitizeRoomCode,
+  sanitizeSpeedPreset,
+  validateAndFreezeTeamSnapshot,
+  validateReactionId,
+  validateTacticsPatch,
+} from './validation.ts';
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_ACTIVE_CHALLENGES_PER_USER = 3;
+const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 minutos
+const FINISHED_ROOM_RETENTION_MS = 2 * 60 * 60 * 1000; // 2 horas
+const REACTION_COOLDOWN_MS = 1400;
+
+export interface OnlineAuthUser {
+  id: string;
+  displayName: string;
+  email?: string;
+  supabaseClient?: SupabaseClient | null;
+}
+
+export interface ManagerTimingConfig {
+  msPerMinuteOverride?: number;
+  halftimeMsOverride?: number;
+  disconnectGraceMs?: number;
+  challengeTtlMs?: number;
+}
+
+interface InternalParticipant {
+  userId: string;
+  managerName: string;
+  side: OnlineSide;
+  draftSnapshot: OnlineTeamSnapshot | null;
+  frozenSnapshot: OnlineTeamSnapshot | null;
+  ready: boolean;
+  halftimeReady: boolean;
+  connected: boolean;
+  aiTakeover: boolean;
+  disconnectedAtMs: number | null;
+  abandonDeadlineAtMs: number | null;
+  abandonTimer: ReturnType<typeof setTimeout> | null;
+  lastReactionAtMs: number;
+  sockets: Set<WebSocket>;
+  supabaseClient?: SupabaseClient | null;
+}
+
+interface InternalMatchRuntime {
+  matchId: string;
+  seed: string;
+  rng: () => number;
+  status: 'live' | 'halftime' | 'finished' | 'abandoned';
+  liveState: LiveMatchState;
+  homeClubSnapshot: OnlineTeamSnapshot['club'];
+  awayClubSnapshot: OnlineTeamSnapshot['club'];
+  awayKitOverride: OnlineKitColors | null;
+  startedAt: string;
+  finishedAt: string | null;
+  halftimeEndsAtMs: number | null;
+  winnerSide: OnlineSide | 'draw' | null;
+  winnerUserId: string | null;
+  abandonedBySide: OnlineSide | null;
+  outcomeType: 'normal' | 'abandonment' | null;
+  tickTimer: ReturnType<typeof setInterval> | null;
+  halftimeTimer: ReturnType<typeof setTimeout> | null;
+  persistedEventCount: number;
+}
+
+const MAX_PENDING_SENT_INVITES = 5;
+const DEFAULT_INVITE_COOLDOWN_MS = 60_000;
+const DEFAULT_INVITE_ONLINE_TTL_MS = 2 * 60 * 1000; // 2 minutos quando online
+const DEFAULT_INVITE_OFFLINE_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas quando offline
+const DEFAULT_QUEUE_WIDEN_MS = 30_000; // amplia faixa após ~30s
+const DEFAULT_QUEUE_TIMEOUT_MS = 45_000; // aviso honesto após ~45s
+const PRESENCE_HEARTBEAT_TTL_MS = 45_000;
+
+interface InternalUserDirectoryRecord {
+  userId: string;
+  managerName: string;
+  club: OnlineClubSnapshot | null;
+  overallXI: number | null;
+  lastSnapshot: OnlineTeamSnapshot | null;
+  globalSockets: Set<WebSocket>;
+  lastSeenAtMs: number;
+  invitePrivacy: OnlineInvitePrivacy;
+  friends: Set<string>;
+  blocked: Map<string, OnlineBlockedUserSummary>;
+}
+
+interface InternalQueueEntry {
+  userId: string;
+  managerName: string;
+  teamSnapshot: OnlineTeamSnapshot;
+  overallXI: number;
+  speedPreset: OnlineSpeedPreset;
+  joinedAtMs: number;
+  timedOutNotified: boolean;
+  supabaseClient?: SupabaseClient | null;
+}
+
+interface InternalDirectInvite {
+  id: string;
+  fromUserId: string;
+  fromManagerName: string;
+  fromClub: OnlineClubSnapshot | null;
+  fromOverallXI: number | null;
+  fromSnapshot: OnlineTeamSnapshot | null;
+  toUserId: string;
+  toManagerName: string;
+  toClub: OnlineClubSnapshot | null;
+  toOverallXI: number | null;
+  speedPreset: OnlineSpeedPreset;
+  isRematch: boolean;
+  roomCode: string | null;
+  status: 'pending' | 'accepted' | 'declined' | 'expired' | 'cancelled';
+  createdAtMs: number;
+  expiresAtMs: number;
+  respondedAtMs: number | null;
+}
+
+interface InternalRoom {
+  roomId: string;
+  code: string;
+  visibility: OnlineRoomVisibility;
+  status: OnlineChallengeStatus;
+  speedPreset: OnlineSpeedPreset;
+  createdAtMs: number;
+  expiresAtMs: number;
+  finishedAtMs: number | null;
+  host: InternalParticipant;
+  guest: InternalParticipant | null;
+  match: InternalMatchRuntime | null;
+  rematchOfMatchId: string | null;
+  rematchRoomCode: string | null;
+  rematchRequestedBy: Set<OnlineSide>;
+}
+
+export interface ActionResult<T = OnlineRoomView> {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  data?: T;
+}
+
+export class OnlineMatchManager {
+  private roomsByCode = new Map<string, InternalRoom>();
+  private usersDirectory = new Map<string, InternalUserDirectoryRecord>();
+  private queueEntries = new Map<string, InternalQueueEntry>();
+  private invitesById = new Map<string, InternalDirectInvite>();
+  private lastInviteByPair = new Map<string, number>();
+  private store: OnlinePersistenceStore;
+  private timing: ManagerTimingConfig;
+  private cleanupInterval: ReturnType<typeof setInterval>;
+  private queueInterval: ReturnType<typeof setInterval>;
+
+  constructor(store?: OnlinePersistenceStore, timing?: ManagerTimingConfig) {
+    this.store = store ?? new OnlinePersistenceStore();
+    this.timing = timing ?? {};
+    this.cleanupInterval = setInterval(() => {
+      this.sweepExpiredRooms();
+      this.sweepExpiredInvites();
+    }, 15_000);
+    this.cleanupInterval.unref?.();
+
+    const queueTickMs =
+      Number(process.env.ONLINE_QUEUE_TICK_MS) >= 50
+        ? Number(process.env.ONLINE_QUEUE_TICK_MS)
+        : 1000;
+    this.queueInterval = setInterval(() => {
+      if (this.queueEntries.size > 0) {
+        this.processMatchmakingQueue();
+      }
+    }, queueTickMs);
+    this.queueInterval.unref?.();
+  }
+
+  public dispose(): void {
+    clearInterval(this.cleanupInterval);
+    clearInterval(this.queueInterval);
+    for (const room of this.roomsByCode.values()) {
+      this.clearRoomTimers(room);
+    }
+    this.roomsByCode.clear();
+    this.queueEntries.clear();
+  }
+
+  private getDisconnectGraceMs(): number {
+    if (typeof this.timing.disconnectGraceMs === 'number' && this.timing.disconnectGraceMs > 0) {
+      return this.timing.disconnectGraceMs;
+    }
+    const envVal = Number(process.env.ONLINE_DISCONNECT_GRACE_MS);
+    if (Number.isFinite(envVal) && envVal >= 200) {
+      return envVal;
+    }
+    return 120_000; // 2 minutos padrão
+  }
+
+  private getTickMs(speedPreset: OnlineSpeedPreset): number {
+    if (typeof this.timing.msPerMinuteOverride === 'number' && this.timing.msPerMinuteOverride > 0) {
+      return this.timing.msPerMinuteOverride;
+    }
+    const envVal = Number(process.env.ONLINE_TICK_MS);
+    if (Number.isFinite(envVal) && envVal >= 25) {
+      return envVal;
+    }
+    return ONLINE_SPEED_CONFIG[speedPreset].msPerMinute;
+  }
+
+  private getHalftimeMs(speedPreset: OnlineSpeedPreset): number {
+    if (typeof this.timing.halftimeMsOverride === 'number' && this.timing.halftimeMsOverride > 0) {
+      return this.timing.halftimeMsOverride;
+    }
+    const envVal = Number(process.env.ONLINE_HALFTIME_MS);
+    if (Number.isFinite(envVal) && envVal >= 100) {
+      return envVal;
+    }
+    return ONLINE_SPEED_CONFIG[speedPreset].halftimeMs;
+  }
+
+  private generateUniqueCode(): string {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const bytes = crypto.randomBytes(6);
+      let code = '';
+      for (let i = 0; i < 6; i++) {
+        code += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+      }
+      if (!this.roomsByCode.has(code)) {
+        return code;
+      }
+    }
+    return crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 8);
+  }
+
+  private createParticipant(user: OnlineAuthUser, side: OnlineSide): InternalParticipant {
+    return {
+      userId: user.id,
+      managerName: user.displayName || 'Treinador',
+      side,
+      draftSnapshot: null,
+      frozenSnapshot: null,
+      ready: false,
+      halftimeReady: false,
+      connected: false,
+      aiTakeover: false,
+      disconnectedAtMs: null,
+      abandonDeadlineAtMs: null,
+      abandonTimer: null,
+      lastReactionAtMs: 0,
+      sockets: new Set<WebSocket>(),
+      supabaseClient: user.supabaseClient ?? null,
+    };
+  }
+
+  private getParticipantByUserId(room: InternalRoom, userId: string): InternalParticipant | null {
+    if (room.host.userId === userId) return room.host;
+    if (room.guest && room.guest.userId === userId) return room.guest;
+    return null;
+  }
+
+  private getOpponent(room: InternalRoom, side: OnlineSide): InternalParticipant | null {
+    return side === 'home' ? room.guest : room.host;
+  }
+
+  private countUserActiveRooms(userId: string): number {
+    let count = 0;
+    const now = Date.now();
+    for (const room of this.roomsByCode.values()) {
+      const isActiveStatus =
+        room.status === 'waiting' ||
+        room.status === 'ready_check' ||
+        room.status === 'live' ||
+        room.status === 'halftime';
+      if (!isActiveStatus) continue;
+      if ((room.status === 'waiting' || room.status === 'ready_check') && room.expiresAtMs <= now) {
+        continue;
+      }
+      if (room.host.userId === userId || room.guest?.userId === userId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private clearRoomTimers(room: InternalRoom): void {
+    if (room.match?.tickTimer) {
+      clearInterval(room.match.tickTimer);
+      room.match.tickTimer = null;
+    }
+    if (room.match?.halftimeTimer) {
+      clearTimeout(room.match.halftimeTimer);
+      room.match.halftimeTimer = null;
+    }
+    if (room.host.abandonTimer) {
+      clearTimeout(room.host.abandonTimer);
+      room.host.abandonTimer = null;
+    }
+    if (room.guest?.abandonTimer) {
+      clearTimeout(room.guest.abandonTimer);
+      room.guest.abandonTimer = null;
+    }
+  }
+
+  private sweepExpiredRooms(): void {
+    const now = Date.now();
+    let openRoomsChanged = false;
+    for (const [code, room] of this.roomsByCode.entries()) {
+      if ((room.status === 'waiting' || room.status === 'ready_check') && room.expiresAtMs <= now) {
+        if (room.visibility === 'public' && room.status === 'waiting') {
+          openRoomsChanged = true;
+        }
+        room.status = 'expired';
+        room.finishedAtMs = now;
+        this.clearRoomTimers(room);
+        this.broadcastRoomState(room);
+        this.broadcastNotice(room, 'O desafio expirou sem iniciar a partida.', 'warning');
+        void this.persistChallenge(room);
+      } else if (
+        room.finishedAtMs &&
+        now - room.finishedAtMs > FINISHED_ROOM_RETENTION_MS &&
+        room.host.sockets.size === 0 &&
+        (!room.guest || room.guest.sockets.size === 0)
+      ) {
+        this.clearRoomTimers(room);
+        this.roomsByCode.delete(code);
+      }
+    }
+    if (openRoomsChanged) {
+      this.broadcastOpenRooms();
+    }
+  }
+
+  private buildParticipantView(
+    p: InternalParticipant,
+    roomStatus: OnlineChallengeStatus
+  ): OnlineParticipantView {
+    const snap = p.frozenSnapshot ?? p.draftSnapshot;
+    let status: OnlineParticipantPresence = 'waiting';
+    if (roomStatus === 'live' || roomStatus === 'halftime') {
+      status = p.connected ? 'playing' : 'disconnected';
+    } else if (p.ready && p.frozenSnapshot) {
+      status = 'ready';
+    } else if (snap) {
+      status = 'selecting';
+    }
+    return {
+      userId: p.userId,
+      managerName: snap?.managerName || p.managerName,
+      side: p.side,
+      careerId: snap?.careerId ?? null,
+      club: snap?.club ?? null,
+      formation: snap?.tatica.formacao ?? null,
+      overallXI: snap ? computeOverallXI(snap) : null,
+      ready: p.ready,
+      halftimeReady: p.halftimeReady,
+      connected: p.connected,
+      aiTakeover: p.aiTakeover,
+      disconnectedAt: p.disconnectedAtMs ? new Date(p.disconnectedAtMs).toISOString() : null,
+      abandonDeadlineAt: p.abandonDeadlineAtMs
+        ? new Date(p.abandonDeadlineAtMs).toISOString()
+        : null,
+      status,
+    };
+  }
+
+  private buildLiveMatchView(room: InternalRoom): OnlineLiveMatchView | null {
+    const m = room.match;
+    if (!m) return null;
+    const s = m.liveState;
+    return {
+      matchId: m.matchId,
+      seed: m.seed,
+      estadio: s.estadio,
+      status: m.status,
+      minuto: s.minuto,
+      serverTimeMs: Date.now(),
+      halftimeEndsAtMs: m.halftimeEndsAtMs,
+      homeGols: s.homeGols,
+      awayGols: s.awayGols,
+      home: {
+        side: 'home',
+        clubId: s.home.clubId,
+        displayClubId: m.homeClubSnapshot.id,
+        clubNome: s.home.clubNome,
+        clubSigla: s.home.clubSigla,
+        club: m.homeClubSnapshot,
+        kitOverride: null,
+        tatica: { ...s.home.tatica },
+        onPitchIds: [...s.home.onPitchIds],
+        benchIds: [...s.home.benchIds],
+        subbedOutIds: [...s.home.subbedOutIds],
+        sentOffIds: [...s.home.sentOffIds],
+        injuredIds: { ...s.home.injuredIds },
+        yellowCards: { ...s.home.yellowCards },
+        substitutionsUsed: s.home.substitutionsUsed,
+        subWindowsUsed: s.home.subWindowsUsed,
+        lastSubWindowMinute: s.home.lastSubWindowMinute,
+      },
+      away: {
+        side: 'away',
+        clubId: s.away.clubId,
+        displayClubId: m.awayClubSnapshot.id,
+        clubNome: s.away.clubNome,
+        clubSigla: s.away.clubSigla,
+        club: m.awayClubSnapshot,
+        kitOverride: m.awayKitOverride,
+        tatica: { ...s.away.tatica },
+        onPitchIds: [...s.away.onPitchIds],
+        benchIds: [...s.away.benchIds],
+        subbedOutIds: [...s.away.subbedOutIds],
+        sentOffIds: [...s.away.sentOffIds],
+        injuredIds: { ...s.away.injuredIds },
+        yellowCards: { ...s.away.yellowCards },
+        substitutionsUsed: s.away.substitutionsUsed,
+        subWindowsUsed: s.away.subWindowsUsed,
+        lastSubWindowMinute: s.away.lastSubWindowMinute,
+      },
+      playersById: s.playersById,
+      liveEnergy: s.liveEnergy,
+      ratings: s.ratings,
+      stats: { ...s.stats },
+      eventos: s.eventos,
+      lastEventSeq: s.eventos.length,
+      winnerSide: m.winnerSide,
+      winnerUserId: m.winnerUserId,
+      abandonedBySide: m.abandonedBySide,
+      outcomeType: m.outcomeType,
+      startedAt: m.startedAt,
+      finishedAt: m.finishedAt,
+    };
+  }
+
+  public buildRoomView(room: InternalRoom, viewerUserId: string): OnlineRoomView {
+    const yourSide: OnlineSide | null =
+      room.host.userId === viewerUserId
+        ? 'home'
+        : room.guest?.userId === viewerUserId
+          ? 'away'
+          : null;
+
+    return {
+      roomId: room.roomId,
+      code: room.code,
+      mode: 'friendly',
+      visibility: room.visibility,
+      status: room.status,
+      speedPreset: room.speedPreset,
+      expiresAt: new Date(room.expiresAtMs).toISOString(),
+      createdAt: new Date(room.createdAtMs).toISOString(),
+      serverTimeMs: Date.now(),
+      host: this.buildParticipantView(room.host, room.status),
+      guest: room.guest ? this.buildParticipantView(room.guest, room.status) : null,
+      yourSide,
+      match: this.buildLiveMatchView(room),
+      rematchRoomCode: room.rematchRoomCode,
+      rematchRequestedBy: Array.from(room.rematchRequestedBy),
+    };
+  }
+
+  private sendToParticipant(participant: InternalParticipant | null, msg: OnlineServerWsMessage): void {
+    if (!participant || participant.sockets.size === 0) return;
+    const serialized = JSON.stringify(msg);
+    for (const sock of participant.sockets) {
+      if (sock.readyState === sock.OPEN) {
+        try {
+          sock.send(serialized);
+        } catch {
+          // ignore broken pipe; close event handles cleanup
+        }
+      }
+    }
+  }
+
+  private broadcastRoomState(room: InternalRoom): void {
+    this.sendToParticipant(room.host, {
+      type: 'room:state',
+      room: this.buildRoomView(room, room.host.userId),
+    });
+    if (room.guest) {
+      this.sendToParticipant(room.guest, {
+        type: 'room:state',
+        room: this.buildRoomView(room, room.guest.userId),
+      });
+    }
+  }
+
+  private broadcastNotice(
+    room: InternalRoom,
+    message: string,
+    tone: 'info' | 'warning' | 'success' = 'info',
+    onlySide?: OnlineSide
+  ): void {
+    const payload: OnlineServerWsMessage = { type: 'notice', message, tone };
+    if (!onlySide || onlySide === 'home') {
+      this.sendToParticipant(room.host, payload);
+    }
+    if ((!onlySide || onlySide === 'away') && room.guest) {
+      this.sendToParticipant(room.guest, payload);
+    }
+  }
+
+  private async persistChallenge(room: InternalRoom): Promise<void> {
+    const client = room.host.supabaseClient ?? room.guest?.supabaseClient ?? null;
+    await this.store.upsertChallenge(
+      {
+        id: room.roomId,
+        code: room.code,
+        hostUserId: room.host.userId,
+        guestUserId: room.guest?.userId ?? null,
+        status: room.status,
+        speedPreset: room.speedPreset,
+        hostSnapshot: room.host.frozenSnapshot ?? room.host.draftSnapshot,
+        guestSnapshot: room.guest?.frozenSnapshot ?? room.guest?.draftSnapshot ?? null,
+        hostReady: room.host.ready,
+        guestReady: room.guest?.ready ?? false,
+        expiresAt: new Date(room.expiresAtMs).toISOString(),
+        matchId: room.match?.matchId ?? null,
+        rematchOfMatchId: room.rematchOfMatchId,
+      },
+      client
+    );
+  }
+
+  private async persistMatchSnapshot(room: InternalRoom): Promise<void> {
+    if (!room.match || !room.guest) return;
+    const m = room.match;
+    const client = room.host.supabaseClient ?? room.guest.supabaseClient ?? null;
+    await this.store.upsertMatch(
+      {
+        id: m.matchId,
+        challengeId: room.roomId,
+        seed: m.seed,
+        hostUserId: room.host.userId,
+        guestUserId: room.guest.userId,
+        hostClubId: m.homeClubSnapshot.id,
+        hostClubName: m.homeClubSnapshot.nome,
+        guestClubId: m.awayClubSnapshot.id,
+        guestClubName: m.awayClubSnapshot.nome,
+        status: m.status,
+        currentMinute: m.liveState.minuto,
+        homeGoals: m.liveState.homeGols,
+        awayGoals: m.liveState.awayGols,
+        winnerUserId: m.winnerUserId,
+        abandonedByUserId:
+          m.abandonedBySide === 'home'
+            ? room.host.userId
+            : m.abandonedBySide === 'away'
+              ? room.guest.userId
+              : null,
+        outcomeType: m.outcomeType,
+        stateJson: {
+          minuto: m.liveState.minuto,
+          homeTatica: m.liveState.home.tatica,
+          awayTatica: m.liveState.away.tatica,
+          homeSubs: m.liveState.home.substitutionsUsed,
+          awaySubs: m.liveState.away.substitutionsUsed,
+        },
+        statsJson: m.liveState.stats,
+        startedAt: m.startedAt,
+        finishedAt: m.finishedAt,
+      },
+      client
+    );
+
+    const newEvents = m.liveState.eventos.slice(m.persistedEventCount);
+    if (newEvents.length > 0) {
+      const startSeq = m.persistedEventCount;
+      m.persistedEventCount = m.liveState.eventos.length;
+      await this.store.appendMatchEvents(
+        m.matchId,
+        newEvents.map((ev, idx) => ({ seq: startSeq + idx, event: ev })),
+        client
+      );
+    }
+  }
+
+  public async getProfileAndOverview(user: OnlineAuthUser): Promise<{
+    profile: OnlineProfileStats;
+    history: OnlineMatchHistoryEntry[];
+    activeRooms: OnlineActiveRoomSummary[];
+  }> {
+    this.sweepExpiredRooms();
+    const { profile, history } = await this.store.getProfileAndHistory(
+      user.id,
+      user.displayName,
+      user.supabaseClient
+    );
+
+    const activeRooms: OnlineActiveRoomSummary[] = [];
+    for (const room of this.roomsByCode.values()) {
+      const isParticipant = room.host.userId === user.id || room.guest?.userId === user.id;
+      if (!isParticipant) continue;
+      if (
+        room.status === 'waiting' ||
+        room.status === 'ready_check' ||
+        room.status === 'live' ||
+        room.status === 'halftime'
+      ) {
+        activeRooms.push({
+          code: room.code,
+          visibility: room.visibility,
+          status: room.status,
+          speedPreset: room.speedPreset,
+          hostManagerName:
+            room.host.frozenSnapshot?.managerName ??
+            room.host.draftSnapshot?.managerName ??
+            room.host.managerName,
+          hostClubName:
+            room.host.frozenSnapshot?.club.nome ?? room.host.draftSnapshot?.club.nome ?? null,
+          guestManagerName: room.guest
+            ? room.guest.frozenSnapshot?.managerName ??
+              room.guest.draftSnapshot?.managerName ??
+              room.guest.managerName
+            : null,
+          guestClubName: room.guest
+            ? room.guest.frozenSnapshot?.club.nome ?? room.guest.draftSnapshot?.club.nome ?? null
+            : null,
+          expiresAt: new Date(room.expiresAtMs).toISOString(),
+          createdAt: new Date(room.createdAtMs).toISOString(),
+        });
+      }
+    }
+    activeRooms.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const dir = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    profile.invitePrivacy = dir.invitePrivacy;
+
+    return { profile, history, activeRooms };
+  }
+
+  public async createChallenge(
+    user: OnlineAuthUser,
+    body: unknown
+  ): Promise<ActionResult<OnlineRoomView>> {
+    this.sweepExpiredRooms();
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) {
+      return { ok: false, statusCode: 400, error: forbidden };
+    }
+
+    if (this.countUserActiveRooms(user.id) >= MAX_ACTIVE_CHALLENGES_PER_USER) {
+      return {
+        ok: false,
+        statusCode: 429,
+        error: `Você já tem ${MAX_ACTIVE_CHALLENGES_PER_USER} desafios ativos. Cancele ou conclua uma sala antes de criar outra.`,
+      };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const speedPreset = sanitizeSpeedPreset(payload.speedPreset);
+    const visibility: OnlineRoomVisibility =
+      payload.visibility === 'public' ? 'public' : 'private';
+
+    let initialSnapshot: OnlineTeamSnapshot | null = null;
+    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
+      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+      if (!checked.ok) {
+        return { ok: false, statusCode: 400, error: checked.error };
+      }
+      initialSnapshot = checked.data!;
+    }
+
+    // Remove da fila de pareamento caso o usuário abra uma sala manualmente
+    this.queueEntries.delete(user.id);
+
+    const now = Date.now();
+    const ttlMs = this.timing.challengeTtlMs ?? CHALLENGE_TTL_MS;
+    const roomId = crypto.randomUUID();
+    const code = this.generateUniqueCode();
+    const host = this.createParticipant(user, 'home');
+    host.draftSnapshot = initialSnapshot;
+
+    const room: InternalRoom = {
+      roomId,
+      code,
+      visibility,
+      status: 'waiting',
+      speedPreset,
+      createdAtMs: now,
+      expiresAtMs: now + ttlMs,
+      finishedAtMs: null,
+      host,
+      guest: null,
+      match: null,
+      rematchOfMatchId: null,
+      rematchRoomCode: null,
+      rematchRequestedBy: new Set<OnlineSide>(),
+    };
+
+    this.roomsByCode.set(code, room);
+    this.updateUserDirectoryFromSnapshot(user.id, user.displayName, initialSnapshot);
+    void this.store.syncProfileIdentity(
+      user.id,
+      initialSnapshot?.managerName || user.displayName,
+      initialSnapshot?.club.id ?? null,
+      initialSnapshot?.club.nome ?? null,
+      user.supabaseClient
+    );
+    void this.persistChallenge(room);
+    if (visibility === 'public') {
+      this.broadcastOpenRooms();
+    }
+
+    return { ok: true, statusCode: 201, data: this.buildRoomView(room, user.id) };
+  }
+
+  public async joinChallenge(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    body?: unknown
+  ): Promise<ActionResult<OnlineRoomView>> {
+    this.sweepExpiredRooms();
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) {
+      return { ok: false, statusCode: 400, error: forbidden };
+    }
+
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) {
+      return { ok: false, statusCode: 400, error: 'Código de desafio inválido.' };
+    }
+
+    const room = this.roomsByCode.get(code);
+    if (!room) {
+      return {
+        ok: false,
+        statusCode: 404,
+        error: 'Sala não encontrada ou já expirada. Peça um novo código ao seu amigo.',
+      };
+    }
+
+    if (room.status === 'expired' || room.status === 'cancelled') {
+      return {
+        ok: false,
+        statusCode: 410,
+        error:
+          room.status === 'expired'
+            ? 'Este desafio expirou. Crie uma nova sala para jogar.'
+            : 'Este desafio foi cancelado pelo anfitrião.',
+      };
+    }
+
+    const existingParticipant = this.getParticipantByUserId(room, user.id);
+    if (existingParticipant) {
+      existingParticipant.supabaseClient = user.supabaseClient ?? existingParticipant.supabaseClient;
+      return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+    }
+
+    if (room.guest) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Esta sala já está lotada com dois treinadores.',
+      };
+    }
+
+    if (room.status !== 'waiting' && room.status !== 'ready_check') {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Esta partida já foi iniciada ou encerrada.',
+      };
+    }
+
+    if (this.countUserActiveRooms(user.id) >= MAX_ACTIVE_CHALLENGES_PER_USER) {
+      return {
+        ok: false,
+        statusCode: 429,
+        error: `Você já tem ${MAX_ACTIVE_CHALLENGES_PER_USER} salas ativas. Encerre uma antes de aceitar outro desafio.`,
+      };
+    }
+
+    if (this.isBlockedBetween(room.host.userId, user.id)) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Esta sala não está disponível para sua conta.',
+      };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    let initialSnapshot: OnlineTeamSnapshot | null = null;
+    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
+      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+      if (!checked.ok) {
+        return { ok: false, statusCode: 400, error: checked.error };
+      }
+      initialSnapshot = checked.data!;
+    }
+
+    this.queueEntries.delete(user.id);
+    const guest = this.createParticipant(user, 'away');
+    guest.draftSnapshot = initialSnapshot;
+    room.guest = guest;
+    room.status = 'ready_check';
+
+    this.updateUserDirectoryFromSnapshot(user.id, user.displayName, initialSnapshot);
+    void this.store.syncProfileIdentity(
+      user.id,
+      initialSnapshot?.managerName || user.displayName,
+      initialSnapshot?.club.id ?? null,
+      initialSnapshot?.club.nome ?? null,
+      user.supabaseClient
+    );
+    void this.persistChallenge(room);
+    this.broadcastRoomState(room);
+    this.broadcastNotice(room, `${guest.managerName} entrou na sala do amistoso!`, 'success');
+    if (room.visibility === 'public') {
+      this.broadcastOpenRooms();
+    }
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  public getRoomForUser(user: OnlineAuthUser, rawCode: unknown): ActionResult<OnlineRoomView> {
+    this.sweepExpiredRooms();
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) {
+      return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    }
+    const room = this.roomsByCode.get(code);
+    if (!room) {
+      return { ok: false, statusCode: 404, error: 'Sala não encontrada ou expirada.' };
+    }
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Você não participa desta sala. Entre pelo convite para participar.',
+      };
+    }
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  /**
+   * Seleciona/atualiza o time escolhido da carreira antes de marcar "Pronto".
+   */
+  public async selectTeamSnapshot(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    body: unknown
+  ): Promise<ActionResult<OnlineRoomView>> {
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) {
+      return { ok: false, statusCode: 400, error: forbidden };
+    }
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Apenas participantes podem escolher time nesta sala.' };
+    }
+    if (room.status !== 'waiting' && room.status !== 'ready_check') {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'A foto do time já foi congelada para a partida.',
+      };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const validated = validateAndFreezeTeamSnapshot(
+      payload.teamSnapshot ?? payload,
+      user.displayName
+    );
+    if (!validated.ok || !validated.data) {
+      return { ok: false, statusCode: 400, error: validated.error };
+    }
+
+    // Se a carreira existir no Supabase, confirma integridade básica dos IDs do clube/jogadores
+    const authoritativeCareer = await this.store.loadAuthoritativeCareerSave(
+      user.id,
+      validated.data.careerId,
+      user.supabaseClient
+    );
+    if (authoritativeCareer) {
+      const integrityError = this.verifySnapshotAgainstCloudCareer(
+        validated.data,
+        authoritativeCareer
+      );
+      if (integrityError) {
+        return { ok: false, statusCode: 400, error: integrityError };
+      }
+    }
+
+    participant.draftSnapshot = validated.data;
+    participant.managerName = validated.data.managerName;
+    // Ao alterar time/escalação, desmarca pronto para o adversário ver a atualização
+    participant.ready = false;
+    participant.frozenSnapshot = null;
+
+    void this.store.syncProfileIdentity(
+      user.id,
+      validated.data.managerName,
+      validated.data.club.id,
+      validated.data.club.nome,
+      user.supabaseClient
+    );
+    void this.persistChallenge(room);
+    this.broadcastRoomState(room);
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  /**
+   * Anti-trapaça contra manipulação do snapshot: quando a carreira existe salva no Supabase,
+   * valida que o clube e os jogadores realmente pertencem ao elenco da carreira salva do usuário.
+   */
+  private verifySnapshotAgainstCloudCareer(
+    snapshot: OnlineTeamSnapshot,
+    careerSave: Record<string, unknown>
+  ): string | null {
+    const clubIdUsuario = careerSave.clubIdUsuario;
+    if (typeof clubIdUsuario === 'string' && clubIdUsuario !== snapshot.club.id) {
+      return 'O clube enviado não corresponde ao clube comandado na carreira selecionada.';
+    }
+    const jogadores = careerSave.jogadores;
+    if (Array.isArray(jogadores) && jogadores.length >= 11) {
+      const validClubPlayers = new Map<string, number>();
+      for (const raw of jogadores) {
+        if (!raw || typeof raw !== 'object') continue;
+        const p = raw as Record<string, unknown>;
+        if (p.clubId === snapshot.club.id && typeof p.id === 'string') {
+          validClubPlayers.set(p.id, Number(p.overall) || 70);
+        }
+      }
+      if (validClubPlayers.size >= 11) {
+        for (const player of snapshot.players) {
+          const officialOvr = validClubPlayers.get(player.id);
+          if (officialOvr === undefined) {
+            return `Jogador inválido detectado (${player.nome}): não pertence ao elenco da carreira salva.`;
+          }
+          // Bloqueia inflação artificial de atributos (tolerância de 3 pts por treino recente não salvo)
+          if (player.overall > officialOvr + 3) {
+            return `Overall adulterado detectado para ${player.nome}. Salve sua carreira antes de iniciar o amistoso.`;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Marca ou desmarca "Pronto". Ao marcar Pronto, congela uma foto imutável do time no servidor.
+   * Quando os dois técnicos estiverem Prontos, o servidor inicia o jogo imediatamente!
+   */
+  public async setReady(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    body: unknown
+  ): Promise<ActionResult<OnlineRoomView>> {
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) {
+      return { ok: false, statusCode: 400, error: forbidden };
+    }
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
+    }
+    if (room.status !== 'waiting' && room.status !== 'ready_check') {
+      return { ok: false, statusCode: 409, error: 'A partida já foi iniciada.' };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const wantReady = Boolean(payload.ready);
+
+    if (!wantReady) {
+      participant.ready = false;
+      participant.frozenSnapshot = null;
+      void this.persistChallenge(room);
+      this.broadcastRoomState(room);
+      return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+    }
+
+    // Se enviou teamSnapshot junto com ready=true, valida e congela agora
+    let snapshotToFreeze = participant.draftSnapshot;
+    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
+      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+      if (!checked.ok || !checked.data) {
+        return { ok: false, statusCode: 400, error: checked.error };
+      }
+      const authoritativeCareer = await this.store.loadAuthoritativeCareerSave(
+        user.id,
+        checked.data.careerId,
+        user.supabaseClient
+      );
+      if (authoritativeCareer) {
+        const integrityError = this.verifySnapshotAgainstCloudCareer(
+          checked.data,
+          authoritativeCareer
+        );
+        if (integrityError) {
+          return { ok: false, statusCode: 400, error: integrityError };
+        }
+      }
+      snapshotToFreeze = checked.data;
+      participant.draftSnapshot = checked.data;
+    }
+
+    if (!snapshotToFreeze) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Selecione o time da sua carreira antes de marcar Pronto.',
+      };
+    }
+
+    // Congela cópia profunda imutável no servidor
+    participant.frozenSnapshot = structuredClone({
+      ...snapshotToFreeze,
+      frozenAt: new Date().toISOString(),
+    });
+    participant.managerName = participant.frozenSnapshot.managerName;
+    participant.ready = true;
+
+    // Se os dois técnicos estiverem prontos, apita o início da partida!
+    if (
+      room.guest &&
+      room.host.ready &&
+      room.host.frozenSnapshot &&
+      room.guest.ready &&
+      room.guest.frozenSnapshot
+    ) {
+      this.startAuthoritativeMatch(room);
+    } else {
+      void this.persistChallenge(room);
+      this.broadcastRoomState(room);
+      this.broadcastNotice(
+        room,
+        `${participant.frozenSnapshot.club.nome} está pronto!`,
+        'info'
+      );
+    }
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  private startAuthoritativeMatch(room: InternalRoom): void {
+    if (!room.guest || !room.host.frozenSnapshot || !room.guest.frozenSnapshot) return;
+    if (room.match) return;
+
+    const matchId = crypto.randomUUID();
+    const seed = `${matchId}:${crypto.randomBytes(8).toString('hex')}`;
+    const rng = createSeededRng(seed);
+    const liveState = createOnlineFriendlyLiveMatchState(
+      matchId,
+      room.host.frozenSnapshot,
+      room.guest.frozenSnapshot
+    );
+    const awayKitOverride = resolveAwayKitConflict(
+      room.host.frozenSnapshot.club,
+      room.guest.frozenSnapshot.club
+    );
+
+    room.host.halftimeReady = false;
+    room.guest.halftimeReady = false;
+    room.host.aiTakeover = !room.host.connected;
+    room.guest.aiTakeover = !room.guest.connected;
+
+    room.match = {
+      matchId,
+      seed,
+      rng,
+      status: 'live',
+      liveState,
+      homeClubSnapshot: room.host.frozenSnapshot.club,
+      awayClubSnapshot: room.guest.frozenSnapshot.club,
+      awayKitOverride,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      halftimeEndsAtMs: null,
+      winnerSide: null,
+      winnerUserId: null,
+      abandonedBySide: null,
+      outcomeType: null,
+      tickTimer: null,
+      halftimeTimer: null,
+      persistedEventCount: 0,
+    };
+    room.status = 'live';
+
+    void this.persistChallenge(room);
+    void this.persistMatchSnapshot(room);
+    this.broadcastRoomState(room);
+    this.broadcastNotice(
+      room,
+      `Bola rolando! ${liveState.home.clubNome} x ${liveState.away.clubNome}`,
+      'success'
+    );
+
+    this.startMatchTicker(room);
+  }
+
+  private startMatchTicker(room: InternalRoom): void {
+    const m = room.match;
+    if (!m || m.status !== 'live') return;
+    if (m.tickTimer) {
+      clearInterval(m.tickTimer);
+      m.tickTimer = null;
+    }
+
+    const tickMs = this.getTickMs(room.speedPreset);
+    m.tickTimer = setInterval(() => {
+      this.runServerMatchTick(room);
+    }, tickMs);
+    m.tickTimer.unref?.();
+  }
+
+  private runServerMatchTick(room: InternalRoom): void {
+    const m = room.match;
+    if (!m || m.status !== 'live' || !room.guest) return;
+
+    const homeRep = m.homeClubSnapshot.reputacao;
+    const awayRep = m.awayClubSnapshot.reputacao;
+
+    m.liveState = simulateNextMinute(m.liveState, homeRep, awayRep, undefined, {
+      rng: m.rng,
+      aiControlledSides: {
+        home: room.host.aiTakeover,
+        away: room.guest.aiTakeover,
+      },
+      isOnlineFriendly: true,
+    });
+
+    // Intervalo aos 45' com pausa curta configurável
+    if (m.liveState.minuto === 45 && !m.liveState.finalizado) {
+      if (m.tickTimer) {
+        clearInterval(m.tickTimer);
+        m.tickTimer = null;
+      }
+      const halftimeMs = this.getHalftimeMs(room.speedPreset);
+      m.status = 'halftime';
+      room.status = 'halftime';
+      room.host.halftimeReady = false;
+      room.guest.halftimeReady = false;
+      m.halftimeEndsAtMs = Date.now() + halftimeMs;
+
+      m.halftimeTimer = setTimeout(() => {
+        this.resumeSecondHalf(room, 'Intervalo encerrado — bola rolando no 2º tempo!');
+      }, halftimeMs);
+      m.halftimeTimer.unref?.();
+
+      void this.persistMatchSnapshot(room);
+      this.broadcastRoomState(room);
+      return;
+    }
+
+    // Fim de jogo aos 90'
+    if (m.liveState.finalizado || m.liveState.minuto >= 90) {
+      this.finalizeMatch(room, 'normal', null);
+      return;
+    }
+
+    // Persiste a cada 5 minutos ou quando houve novo evento importante
+    if (m.liveState.eventos.length > m.persistedEventCount || m.liveState.minuto % 5 === 0) {
+      void this.persistMatchSnapshot(room);
+    }
+
+    this.broadcastRoomState(room);
+  }
+
+  private resumeSecondHalf(room: InternalRoom, noticeText: string): void {
+    const m = room.match;
+    if (!m || m.status !== 'halftime') return;
+    if (m.halftimeTimer) {
+      clearTimeout(m.halftimeTimer);
+      m.halftimeTimer = null;
+    }
+    m.status = 'live';
+    room.status = 'live';
+    m.halftimeEndsAtMs = null;
+    room.host.halftimeReady = false;
+    room.guest && (room.guest.halftimeReady = false);
+
+    this.broadcastRoomState(room);
+    this.broadcastNotice(room, noticeText, 'info');
+    this.startMatchTicker(room);
+  }
+
+  private finalizeMatch(
+    room: InternalRoom,
+    outcomeType: 'normal' | 'abandonment',
+    abandonedBySide: OnlineSide | null
+  ): void {
+    const m = room.match;
+    if (!m || !room.guest) return;
+    if (m.status === 'finished' || m.status === 'abandoned') return;
+
+    this.clearRoomTimers(room);
+    m.liveState.finalizado = true;
+    m.finishedAt = new Date().toISOString();
+    m.halftimeEndsAtMs = null;
+    m.outcomeType = outcomeType;
+    m.abandonedBySide = abandonedBySide;
+
+    if (outcomeType === 'abandonment' && abandonedBySide) {
+      m.status = 'abandoned';
+      room.status = 'abandoned';
+      const winnerSide: OnlineSide = abandonedBySide === 'home' ? 'away' : 'home';
+      m.winnerSide = winnerSide;
+      m.winnerUserId = winnerSide === 'home' ? room.host.userId : room.guest.userId;
+      const abandonedTeam = abandonedBySide === 'home' ? m.liveState.home : m.liveState.away;
+      const winnerTeam = winnerSide === 'home' ? m.liveState.home : m.liveState.away;
+
+      m.liveState.eventos = [
+        ...m.liveState.eventos,
+        {
+          id: `ev-abandon-${m.liveState.minuto}-${m.liveState.eventos.length}`,
+          minuto: Math.max(1, m.liveState.minuto),
+          tipo: 'MARCO',
+          clubId: winnerTeam.clubId,
+          playerId: winnerTeam.clubId,
+          playerNome: winnerTeam.clubNome,
+          descricao: `Partida encerrada por abandono: ${abandonedTeam.clubNome} não reconectou dentro do prazo. Vitória declarada para ${winnerTeam.clubNome}!`,
+        },
+      ];
+    } else {
+      m.status = 'finished';
+      room.status = 'finished';
+      if (m.liveState.homeGols > m.liveState.awayGols) {
+        m.winnerSide = 'home';
+        m.winnerUserId = room.host.userId;
+      } else if (m.liveState.awayGols > m.liveState.homeGols) {
+        m.winnerSide = 'away';
+        m.winnerUserId = room.guest.userId;
+      } else {
+        m.winnerSide = 'draw';
+        m.winnerUserId = null;
+      }
+    }
+
+    room.finishedAtMs = Date.now();
+
+    const historyEntry: OnlineMatchHistoryEntry = {
+      id: crypto.randomUUID(),
+      matchId: m.matchId,
+      hostUserId: room.host.userId,
+      guestUserId: room.guest.userId,
+      hostManagerName: room.host.frozenSnapshot?.managerName || room.host.managerName,
+      guestManagerName: room.guest.frozenSnapshot?.managerName || room.guest.managerName,
+      hostClubId: m.homeClubSnapshot.id,
+      hostClubName: m.homeClubSnapshot.nome,
+      guestClubId: m.awayClubSnapshot.id,
+      guestClubName: m.awayClubSnapshot.nome,
+      homeGoals: m.liveState.homeGols,
+      awayGoals: m.liveState.awayGols,
+      winnerUserId: m.winnerUserId,
+      outcomeType,
+      playedAt: m.finishedAt,
+    };
+
+    void this.persistChallenge(room);
+    void this.persistMatchSnapshot(room);
+    void this.store.recordMatchResultOnce(
+      historyEntry,
+      room.host.supabaseClient ?? room.guest.supabaseClient ?? null
+    );
+
+    this.broadcastRoomState(room);
+  }
+
+  /**
+   * Intenção do cliente: ajuste tático (formação, mentalidade, passe, marcação).
+   * Validado no servidor e aplicado imediatamente para o próximo lance.
+   */
+  public applyTacticsIntent(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    rawPatch: unknown
+  ): ActionResult<OnlineRoomView> {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Apenas participantes podem alterar a tática.' };
+    }
+    const m = room.match;
+    if (!m || (m.status !== 'live' && m.status !== 'halftime')) {
+      return { ok: false, statusCode: 409, error: 'A partida não está em andamento.' };
+    }
+
+    const validated = validateTacticsPatch(rawPatch);
+    if (!validated.ok || !validated.data) {
+      return { ok: false, statusCode: 400, error: validated.error };
+    }
+
+    const prevEventsLen = m.liveState.eventos.length;
+    m.liveState = updateLiveTactics(m.liveState, participant.side, validated.data);
+
+    if (m.liveState.eventos.length > prevEventsLen || m.liveState.minuto === 0) {
+      void this.persistMatchSnapshot(room);
+      this.broadcastRoomState(room);
+      const teamName = m.liveState[participant.side].clubNome;
+      const t = m.liveState[participant.side].tatica;
+      this.broadcastNotice(
+        room,
+        `${teamName} mudou a tática: ${t.formacao} · ${t.mentalidade}`,
+        'info'
+      );
+    }
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  /**
+   * Intenção do cliente: substituição durante a partida.
+   * Valida jogador em campo, reserva disponível, limite de 5 trocas e 3 janelas (intervalo livre).
+   */
+  public applySubstitutionIntent(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    body: unknown
+  ): ActionResult<OnlineRoomView> {
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) {
+      return { ok: false, statusCode: 400, error: forbidden };
+    }
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Apenas participantes podem substituir.' };
+    }
+    const m = room.match;
+    if (!m || (m.status !== 'live' && m.status !== 'halftime')) {
+      return { ok: false, statusCode: 409, error: 'A partida não está em andamento.' };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const outPlayerId = typeof payload.outPlayerId === 'string' ? payload.outPlayerId.trim() : '';
+    const inPlayerId = typeof payload.inPlayerId === 'string' ? payload.inPlayerId.trim() : '';
+    if (!outPlayerId || !inPlayerId) {
+      return { ok: false, statusCode: 400, error: 'Selecione quem sai e quem entra.' };
+    }
+
+    const availability = canMakeLiveSubstitution(m.liveState, participant.side);
+    if (!availability.allowed) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: availability.reason || 'Substituição não permitida.',
+      };
+    }
+
+    const team = m.liveState[participant.side];
+    if (!team.onPitchIds.includes(outPlayerId)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'O jogador escolhido para sair não está em campo no seu time.',
+      };
+    }
+    if (!team.benchIds.includes(inPlayerId)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'O jogador escolhido para entrar não está disponível no seu banco.',
+      };
+    }
+
+    const outName = m.liveState.playersById[outPlayerId]?.nome ?? 'Jogador';
+    const inName = m.liveState.playersById[inPlayerId]?.nome ?? 'Reserva';
+
+    m.liveState = makeLiveSubstitution(m.liveState, participant.side, outPlayerId, inPlayerId);
+    void this.persistMatchSnapshot(room);
+    this.broadcastRoomState(room);
+    this.broadcastNotice(
+      room,
+      `${team.clubNome} substitui: sai ${outName}, entra ${inName}.`,
+      'info'
+    );
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  /**
+   * Intenção do cliente: marcar "Pronto" no intervalo para retomar o 2º tempo antes do fim da pausa.
+   */
+  public markHalftimeReady(user: OnlineAuthUser, rawCode: unknown): ActionResult<OnlineRoomView> {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
+    }
+    const m = room.match;
+    if (!m || m.status !== 'halftime') {
+      return { ok: false, statusCode: 409, error: 'A partida não está no intervalo.' };
+    }
+
+    participant.halftimeReady = true;
+    const hostReady = room.host.halftimeReady || room.host.aiTakeover;
+    const guestReady = Boolean(room.guest && (room.guest.halftimeReady || room.guest.aiTakeover));
+
+    if (hostReady && guestReady) {
+      this.resumeSecondHalf(room, 'Os dois técnicos confirmaram — bola rolando no 2º tempo!');
+    } else {
+      this.broadcastRoomState(room);
+    }
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  /**
+   * Reações rápidas pré-definidas (sem chat livre nesta versão).
+   */
+  public sendReaction(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    rawReactionId: unknown
+  ): ActionResult<OnlineReactionBroadcast> {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
+    }
+
+    const reactionId = validateReactionId(rawReactionId);
+    if (!reactionId) {
+      return { ok: false, statusCode: 400, error: 'Reação inválida.' };
+    }
+
+    const now = Date.now();
+    if (now - participant.lastReactionAtMs < REACTION_COOLDOWN_MS) {
+      return { ok: false, statusCode: 429, error: 'Aguarde um instante antes de reagir novamente.' };
+    }
+    participant.lastReactionAtMs = now;
+
+    const meta = ONLINE_REACTIONS.find((r) => r.id === reactionId)!;
+    const broadcast: OnlineReactionBroadcast = {
+      id: `react-${now}-${participant.side}`,
+      roomCode: room.code,
+      side: participant.side,
+      userId: participant.userId,
+      managerName: participant.frozenSnapshot?.managerName || participant.managerName,
+      reactionId,
+      emoji: meta.emoji,
+      label: meta.label,
+      sentAt: new Date(now).toISOString(),
+    };
+
+    const msg: OnlineServerWsMessage = { type: 'match:reaction', reaction: broadcast };
+    this.sendToParticipant(room.host, msg);
+    this.sendToParticipant(room.guest, msg);
+
+    return { ok: true, statusCode: 200, data: broadcast };
+  }
+
+  /**
+   * Cria ou acessa uma sala de Revanche vinculada aos mesmos dois jogadores.
+   */
+  public async requestRematch(
+    user: OnlineAuthUser,
+    rawCode: unknown
+  ): Promise<ActionResult<OnlineRoomView>> {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room || !room.guest) return { ok: false, statusCode: 404, error: 'Sala não encontrada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Apenas participantes podem pedir revanche.' };
+    }
+    if (room.status !== 'finished' && room.status !== 'abandoned') {
+      return { ok: false, statusCode: 409, error: 'A revanche só fica disponível ao fim do jogo.' };
+    }
+
+    room.rematchRequestedBy.add(participant.side);
+
+    // Se já existe sala de revanche ativa, retorna ela diretamente
+    if (room.rematchRoomCode) {
+      const existingRematch = this.roomsByCode.get(room.rematchRoomCode);
+      if (
+        existingRematch &&
+        existingRematch.status !== 'expired' &&
+        existingRematch.status !== 'cancelled'
+      ) {
+        this.broadcastRoomState(room);
+        return { ok: true, statusCode: 200, data: this.buildRoomView(existingRematch, user.id) };
+      }
+    }
+
+    // Cria nova sala invertendo o mando de campo (quem era visitante agora manda o jogo!)
+    const now = Date.now();
+    const ttlMs = this.timing.challengeTtlMs ?? CHALLENGE_TTL_MS;
+    const newCode = this.generateUniqueCode();
+
+    const newHost = this.createParticipant(
+      {
+        id: room.guest.userId,
+        displayName: room.guest.managerName,
+        supabaseClient: room.guest.supabaseClient,
+      },
+      'home'
+    );
+    newHost.draftSnapshot = room.guest.frozenSnapshot
+      ? structuredClone(room.guest.frozenSnapshot)
+      : room.guest.draftSnapshot;
+
+    const newGuest = this.createParticipant(
+      {
+        id: room.host.userId,
+        displayName: room.host.managerName,
+        supabaseClient: room.host.supabaseClient,
+      },
+      'away'
+    );
+    newGuest.draftSnapshot = room.host.frozenSnapshot
+      ? structuredClone(room.host.frozenSnapshot)
+      : room.host.draftSnapshot;
+
+    const rematchRoom: InternalRoom = {
+      roomId: crypto.randomUUID(),
+      code: newCode,
+      visibility: 'private',
+      status: 'ready_check',
+      speedPreset: room.speedPreset,
+      createdAtMs: now,
+      expiresAtMs: now + ttlMs,
+      finishedAtMs: null,
+      host: newHost,
+      guest: newGuest,
+      match: null,
+      rematchOfMatchId: room.match?.matchId ?? null,
+      rematchRoomCode: null,
+      rematchRequestedBy: new Set<OnlineSide>(),
+    };
+
+    this.roomsByCode.set(newCode, rematchRoom);
+    room.rematchRoomCode = newCode;
+
+    // Também entrega a revanche como convite interno dentro do jogo para o adversário!
+    const opponent = participant.side === 'home' ? room.guest : room.host;
+    if (!this.isBlockedBetween(participant.userId, opponent.userId)) {
+      const oppOnline = this.getUserPresenceStatus(opponent.userId) === 'online';
+      const inviteTtl = oppOnline
+        ? this.getInviteOnlineTtlMs()
+        : DEFAULT_INVITE_OFFLINE_TTL_MS;
+      const fromSnap = participant.frozenSnapshot ?? participant.draftSnapshot;
+      const oppSnap = opponent.frozenSnapshot ?? opponent.draftSnapshot;
+      const rematchInvite: InternalDirectInvite = {
+        id: crypto.randomUUID(),
+        fromUserId: participant.userId,
+        fromManagerName: fromSnap?.managerName || participant.managerName,
+        fromClub: fromSnap?.club ?? null,
+        fromOverallXI: fromSnap ? computeOverallXI(fromSnap) : null,
+        fromSnapshot: fromSnap ? structuredClone(fromSnap) : null,
+        toUserId: opponent.userId,
+        toManagerName: oppSnap?.managerName || opponent.managerName,
+        toClub: oppSnap?.club ?? null,
+        toOverallXI: oppSnap ? computeOverallXI(oppSnap) : null,
+        speedPreset: room.speedPreset,
+        isRematch: true,
+        roomCode: newCode,
+        status: 'pending',
+        createdAtMs: now,
+        expiresAtMs: now + inviteTtl,
+        respondedAtMs: null,
+      };
+      this.invitesById.set(rematchInvite.id, rematchInvite);
+      this.sendToUserGlobal(opponent.userId, {
+        type: 'invite:received',
+        invite: this.toPublicInvite(rematchInvite),
+      });
+    }
+
+    void this.persistChallenge(rematchRoom);
+    this.broadcastRoomState(room);
+    this.broadcastNotice(
+      room,
+      `${participant.managerName} enviou um convite de revanche (#${newCode})!`,
+      'success'
+    );
+
+    return { ok: true, statusCode: 201, data: this.buildRoomView(rematchRoom, user.id) };
+  }
+
+  public cancelOrLeaveRoom(user: OnlineAuthUser, rawCode: unknown): ActionResult<{ closed: boolean }> {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: true, statusCode: 200, data: { closed: true } };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
+    }
+
+    if (room.status === 'waiting' || room.status === 'ready_check') {
+      if (participant.side === 'home') {
+        room.status = 'cancelled';
+        room.finishedAtMs = Date.now();
+        this.clearRoomTimers(room);
+        this.broadcastRoomState(room);
+        this.broadcastNotice(room, 'O anfitrião cancelou a sala do desafio.', 'warning');
+        void this.persistChallenge(room);
+      } else {
+        room.guest = null;
+        room.status = 'waiting';
+        room.host.ready = false;
+        room.host.frozenSnapshot = null;
+        this.broadcastRoomState(room);
+        this.broadcastNotice(room, `${participant.managerName} saiu da sala de espera.`, 'info');
+        void this.persistChallenge(room);
+      }
+      if (room.visibility === 'public') {
+        this.broadcastOpenRooms();
+      }
+      return { ok: true, statusCode: 200, data: { closed: true } };
+    }
+
+    return { ok: true, statusCode: 200, data: { closed: false } };
+  }
+
+  // --------------------------------------------------------------------------
+  // Gerenciamento de WebSocket, Presença, Queda de Conexão, IA e Abandono
+  // --------------------------------------------------------------------------
+
+  public handleSocketAttach(
+    user: OnlineAuthUser,
+    rawCode: unknown,
+    ws: WebSocket
+  ): ActionResult<OnlineRoomView> {
+    this.sweepExpiredRooms();
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+    const room = this.roomsByCode.get(code);
+    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada ou expirada.' };
+
+    const participant = this.getParticipantByUserId(room, user.id);
+    if (!participant) {
+      return { ok: false, statusCode: 403, error: 'Você não é participante desta sala.' };
+    }
+
+    const wasDisconnectedDuringMatch =
+      !participant.connected &&
+      participant.aiTakeover &&
+      (room.status === 'live' || room.status === 'halftime');
+
+    participant.sockets.add(ws);
+    participant.connected = true;
+    participant.supabaseClient = user.supabaseClient ?? participant.supabaseClient;
+
+    // Reconexão dentro do prazo: devolve o comando imediatamente e cancela timer de abandono!
+    if (participant.abandonTimer) {
+      clearTimeout(participant.abandonTimer);
+      participant.abandonTimer = null;
+    }
+    participant.disconnectedAtMs = null;
+    participant.abandonDeadlineAtMs = null;
+    participant.aiTakeover = false;
+
+    this.broadcastRoomState(room);
+
+    if (wasDisconnectedDuringMatch) {
+      const oppSide: OnlineSide = participant.side === 'home' ? 'away' : 'home';
+      const clubName =
+        participant.frozenSnapshot?.club.nome || participant.managerName;
+      this.broadcastNotice(
+        room,
+        `${clubName} reconectou e reassumiu o comando do time!`,
+        'success',
+        oppSide
+      );
+      this.broadcastNotice(
+        room,
+        'Conexão restabelecida! Você retomou o comando do seu time.',
+        'success',
+        participant.side
+      );
+    }
+
+    return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+  }
+
+  public handleSocketDetach(userId: string, rawCode: string, ws: WebSocket): void {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return;
+    const room = this.roomsByCode.get(code);
+    if (!room) return;
+
+    const participant = this.getParticipantByUserId(room, userId);
+    if (!participant) return;
+
+    participant.sockets.delete(ws);
+    if (participant.sockets.size > 0) {
+      // Ainda existe outra aba conectada do mesmo usuário nesta sala
+      return;
+    }
+
+    participant.connected = false;
+
+    // Se a partida estiver rolando (ou no intervalo), IA assume imediatamente e inicia prazo de reconexão!
+    if (room.match && (room.status === 'live' || room.status === 'halftime')) {
+      const now = Date.now();
+      const graceMs = this.getDisconnectGraceMs();
+      participant.aiTakeover = true;
+      participant.disconnectedAtMs = now;
+      participant.abandonDeadlineAtMs = now + graceMs;
+
+      if (participant.abandonTimer) {
+        clearTimeout(participant.abandonTimer);
+      }
+
+      const clubName = participant.frozenSnapshot?.club.nome || participant.managerName;
+      const oppSide: OnlineSide = participant.side === 'home' ? 'away' : 'home';
+
+      participant.abandonTimer = setTimeout(() => {
+        participant.abandonTimer = null;
+        if (!participant.connected && room.match && (room.status === 'live' || room.status === 'halftime')) {
+          this.finalizeMatch(room, 'abandonment', participant.side);
+          this.broadcastNotice(
+            room,
+            `${clubName} abandonou a partida após o prazo de reconexão. Vitória registrada no seu histórico online!`,
+            'warning',
+            oppSide
+          );
+        }
+      }, graceMs);
+      participant.abandonTimer.unref?.();
+
+      this.broadcastRoomState(room);
+      this.broadcastNotice(
+        room,
+        `Oponente desconectado (${clubName}) — IA assumiu o comando temporariamente.`,
+        'warning',
+        oppSide
+      );
+      return;
+    }
+
+    this.broadcastRoomState(room);
+  }
+
+  public getRoomViewSync(userId: string, rawCode: string): OnlineRoomView | null {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return null;
+    const room = this.roomsByCode.get(code);
+    if (!room) return null;
+    if (!this.getParticipantByUserId(room, userId)) return null;
+    return this.buildRoomView(room, userId);
+  }
+
+  // --------------------------------------------------------------------------
+  // Presença Real, Salas Públicas, Fila Honesta (Matchmaking), Busca, Convites e Privacidade
+  // --------------------------------------------------------------------------
+
+  private getQueueWidenMs(): number {
+    const envVal = Number(process.env.ONLINE_QUEUE_WIDEN_MS);
+    if (Number.isFinite(envVal) && envVal >= 200) return envVal;
+    return DEFAULT_QUEUE_WIDEN_MS;
+  }
+
+  private getQueueTimeoutMs(): number {
+    const envVal = Number(process.env.ONLINE_QUEUE_TIMEOUT_MS);
+    if (Number.isFinite(envVal) && envVal >= 300) return envVal;
+    return DEFAULT_QUEUE_TIMEOUT_MS;
+  }
+
+  private getInviteOnlineTtlMs(): number {
+    const envVal = Number(process.env.ONLINE_INVITE_ONLINE_TTL_MS);
+    if (Number.isFinite(envVal) && envVal >= 500) return envVal;
+    return DEFAULT_INVITE_ONLINE_TTL_MS;
+  }
+
+  private getInviteCooldownMs(): number {
+    const envVal = Number(process.env.ONLINE_INVITE_COOLDOWN_MS);
+    if (Number.isFinite(envVal) && envVal >= 0) return envVal;
+    return DEFAULT_INVITE_COOLDOWN_MS;
+  }
+
+  private ensureUserDirectoryRecord(
+    userId: string,
+    fallbackManagerName = 'Treinador'
+  ): InternalUserDirectoryRecord {
+    let record = this.usersDirectory.get(userId);
+    if (!record) {
+      record = {
+        userId,
+        managerName: fallbackManagerName.trim().slice(0, 40) || 'Treinador',
+        club: null,
+        overallXI: null,
+        lastSnapshot: null,
+        globalSockets: new Set<WebSocket>(),
+        lastSeenAtMs: Date.now(),
+        invitePrivacy: 'everyone',
+        friends: new Set<string>(),
+        blocked: new Map<string, OnlineBlockedUserSummary>(),
+      };
+      this.usersDirectory.set(userId, record);
+    } else if (
+      fallbackManagerName.trim() &&
+      (record.managerName === 'Treinador' || !record.managerName)
+    ) {
+      record.managerName = fallbackManagerName.trim().slice(0, 40);
+    }
+    return record;
+  }
+
+  private updateUserDirectoryFromSnapshot(
+    userId: string,
+    fallbackManagerName: string,
+    snapshot: OnlineTeamSnapshot | null
+  ): void {
+    const rec = this.ensureUserDirectoryRecord(userId, fallbackManagerName);
+    rec.lastSeenAtMs = Date.now();
+    if (snapshot) {
+      rec.managerName = (snapshot.managerName || fallbackManagerName).trim().slice(0, 40) || 'Treinador';
+      rec.club = snapshot.club;
+      rec.overallXI = computeOverallXI(snapshot);
+      rec.lastSnapshot = snapshot;
+    }
+  }
+
+  private isBlockedBetween(userA: string, userB: string): boolean {
+    const recA = this.usersDirectory.get(userA);
+    const recB = this.usersDirectory.get(userB);
+    return Boolean(recA?.blocked.has(userB) || recB?.blocked.has(userA));
+  }
+
+  private isUserInLiveMatch(userId: string): boolean {
+    for (const room of this.roomsByCode.values()) {
+      if (room.status !== 'live' && room.status !== 'halftime') continue;
+      if (room.host.userId === userId || room.guest?.userId === userId) return true;
+    }
+    return false;
+  }
+
+  private isUserInActiveWaitingRoom(userId: string): boolean {
+    const now = Date.now();
+    for (const room of this.roomsByCode.values()) {
+      if (room.status !== 'waiting' && room.status !== 'ready_check') continue;
+      if (room.expiresAtMs <= now) continue;
+      if (room.host.userId === userId || room.guest?.userId === userId) return true;
+    }
+    return false;
+  }
+
+  public getUserPresenceStatus(userId: string): OnlineUserPresenceStatus {
+    if (this.isUserInLiveMatch(userId)) return 'in_match';
+    if (this.isUserInActiveWaitingRoom(userId)) return 'in_room';
+    const rec = this.usersDirectory.get(userId);
+    if (!rec) return 'offline';
+    if (rec.globalSockets.size > 0) return 'online';
+    if (Date.now() - rec.lastSeenAtMs <= PRESENCE_HEARTBEAT_TTL_MS) return 'online';
+    return 'offline';
+  }
+
+  public countOnlineUsers(): number {
+    let count = 0;
+    for (const userId of this.usersDirectory.keys()) {
+      if (this.getUserPresenceStatus(userId) !== 'offline') {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private sendToUserGlobal(userId: string, msg: OnlineServerWsMessage): void {
+    const rec = this.usersDirectory.get(userId);
+    if (!rec || rec.globalSockets.size === 0) return;
+    const serialized = JSON.stringify(msg);
+    for (const sock of rec.globalSockets) {
+      if (sock.readyState === sock.OPEN) {
+        try {
+          sock.send(serialized);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private sanitizePresenceClub(rawClub: unknown): OnlineClubSnapshot | null {
+    if (!rawClub || typeof rawClub !== 'object') return null;
+    const c = rawClub as Record<string, unknown>;
+    const id = typeof c.id === 'string' ? c.id.trim().slice(0, 64) : '';
+    const nome = typeof c.nome === 'string' ? c.nome.trim().slice(0, 64) : '';
+    const sigla = typeof c.sigla === 'string' ? c.sigla.trim().slice(0, 6) : '';
+    if (!id || !nome || !sigla) return null;
+    return {
+      id,
+      nome,
+      nomeCompleto: typeof c.nomeCompleto === 'string' ? c.nomeCompleto.trim().slice(0, 96) : nome,
+      sigla,
+      divisao: c.divisao === 'B' ? 'B' : 'A',
+      reputacao: typeof c.reputacao === 'number' && Number.isFinite(c.reputacao) ? Math.max(1, Math.min(100, Math.round(c.reputacao))) : 60,
+      estadio: typeof c.estadio === 'string' ? c.estadio.trim().slice(0, 80) : 'Estádio',
+      capacidadeEstadio:
+        typeof c.capacidadeEstadio === 'number' && Number.isFinite(c.capacidadeEstadio)
+          ? Math.max(1000, Math.min(200_000, Math.round(c.capacidadeEstadio)))
+          : 25_000,
+      corPrimaria: typeof c.corPrimaria === 'string' && /^#[0-9A-Fa-f]{3,6}$/.test(c.corPrimaria) ? c.corPrimaria : '#10B981',
+      corSecundaria: typeof c.corSecundaria === 'string' && /^#[0-9A-Fa-f]{3,6}$/.test(c.corSecundaria) ? c.corSecundaria : '#FFFFFF',
+      corTerciaria: typeof c.corTerciaria === 'string' && /^#[0-9A-Fa-f]{3,6}$/.test(c.corTerciaria) ? c.corTerciaria : undefined,
+      padraoEscudo:
+        c.padraoEscudo === 'vertical-stripes' ||
+        c.padraoEscudo === 'horizontal-hoops' ||
+        c.padraoEscudo === 'diagonal-sash' ||
+        c.padraoEscudo === 'halves' ||
+        c.padraoEscudo === 'tricolor'
+          ? c.padraoEscudo
+          : 'solid-border',
+      padraoCamisa:
+        c.padraoCamisa === 'listrada-vertical' ||
+        c.padraoCamisa === 'listrada-horizontal' ||
+        c.padraoCamisa === 'faixa-diagonal' ||
+        c.padraoCamisa === 'faixa-horizontal'
+          ? c.padraoCamisa
+          : 'lisa',
+      logoUrl:
+        typeof c.logoUrl === 'string' && /^https?:\/\//i.test(c.logoUrl.trim())
+          ? c.logoUrl.trim().slice(0, 500)
+          : undefined,
+    };
+  }
+
+  public updatePresenceHeartbeat(
+    user: OnlineAuthUser,
+    body: unknown
+  ): { ok: true; onlineCount: number } {
+    const rec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    rec.lastSeenAtMs = Date.now();
+    if (body && typeof body === 'object') {
+      const b = body as Record<string, unknown>;
+      if (typeof b.managerName === 'string' && b.managerName.trim()) {
+        rec.managerName = b.managerName.trim().slice(0, 40);
+      }
+      const club = this.sanitizePresenceClub(b.club);
+      if (club) rec.club = club;
+      if (typeof b.overallXI === 'number' && Number.isFinite(b.overallXI)) {
+        rec.overallXI = Math.max(40, Math.min(99, Math.round(b.overallXI * 10) / 10));
+      }
+    }
+    return { ok: true, onlineCount: this.countOnlineUsers() };
+  }
+
+  public handleGlobalSocketAttach(
+    user: OnlineAuthUser,
+    ws: WebSocket,
+    presence?: { managerName?: string; club?: unknown; overallXI?: unknown }
+  ): {
+    openRooms: OnlineOpenRoomEntry[];
+    receivedInvites: OnlineDirectInvite[];
+    sentInvites: OnlineDirectInvite[];
+    queue: OnlineQueueStatus;
+    onlineCount: number;
+  } {
+    this.sweepExpiredRooms();
+    this.sweepExpiredInvites();
+    const rec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    rec.globalSockets.add(ws);
+    rec.lastSeenAtMs = Date.now();
+
+    if (presence) {
+      if (typeof presence.managerName === 'string' && presence.managerName.trim()) {
+        rec.managerName = presence.managerName.trim().slice(0, 40);
+      }
+      const club = this.sanitizePresenceClub(presence.club);
+      if (club) rec.club = club;
+      if (typeof presence.overallXI === 'number' && Number.isFinite(presence.overallXI)) {
+        rec.overallXI = Math.max(40, Math.min(99, Math.round(presence.overallXI * 10) / 10));
+      }
+    }
+
+    const invites = this.listInvitesForUser(user.id);
+    const openRooms = this.getOpenRoomsForUser(user.id);
+    const queue = this.getQueueStatusForUser(user.id);
+    const onlineCount = this.countOnlineUsers();
+
+    // Atualiza contagem de usuários online para todos os demais conectados
+    this.broadcastOpenRooms();
+
+    return {
+      openRooms,
+      receivedInvites: invites.received,
+      sentInvites: invites.sent,
+      queue,
+      onlineCount,
+    };
+  }
+
+  public handleGlobalSocketDetach(userId: string, ws: WebSocket): void {
+    const rec = this.usersDirectory.get(userId);
+    if (!rec) return;
+    rec.globalSockets.delete(ws);
+    if (rec.globalSockets.size === 0) {
+      // Usuário desconectado não fica na fila de pareamento!
+      rec.lastSeenAtMs = 0;
+      this.queueEntries.delete(userId);
+      this.broadcastOpenRooms();
+    }
+  }
+
+  public getOpenRoomsForUser(viewerUserId: string): OnlineOpenRoomEntry[] {
+    this.sweepExpiredRooms();
+    const now = Date.now();
+    const list: OnlineOpenRoomEntry[] = [];
+    for (const room of this.roomsByCode.values()) {
+      if (room.visibility !== 'public') continue;
+      if (room.status !== 'waiting' || room.guest !== null) continue;
+      if (room.expiresAtMs <= now) continue;
+      if (room.host.userId === viewerUserId) continue;
+      if (this.isBlockedBetween(viewerUserId, room.host.userId)) continue;
+
+      const snap = room.host.frozenSnapshot ?? room.host.draftSnapshot;
+      const dir = this.usersDirectory.get(room.host.userId);
+      list.push({
+        code: room.code,
+        visibility: 'public',
+        speedPreset: room.speedPreset,
+        hostUserId: room.host.userId,
+        hostManagerName: snap?.managerName || dir?.managerName || room.host.managerName,
+        hostClub: snap?.club ?? dir?.club ?? null,
+        hostOverallXI: snap ? computeOverallXI(snap) : dir?.overallXI ?? null,
+        hostFormation: snap?.tatica.formacao ?? null,
+        createdAt: new Date(room.createdAtMs).toISOString(),
+        expiresAt: new Date(room.expiresAtMs).toISOString(),
+      });
+    }
+    list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return list;
+  }
+
+  private broadcastOpenRooms(): void {
+    const onlineCount = this.countOnlineUsers();
+    for (const rec of this.usersDirectory.values()) {
+      if (rec.globalSockets.size === 0) continue;
+      const rooms = this.getOpenRoomsForUser(rec.userId);
+      this.sendToUserGlobal(rec.userId, {
+        type: 'rooms:open',
+        rooms,
+        onlineCount,
+      });
+    }
+  }
+
+  private computeQueueRangeForEntry(entry: InternalQueueEntry, now: number): number {
+    const waitMs = Math.max(0, now - entry.joinedAtMs);
+    const widenMs = this.getQueueWidenMs();
+    if (waitMs < widenMs) return 4;
+    const stepMs = Math.max(300, Math.round(widenMs / 2));
+    const steps = 1 + Math.floor((waitMs - widenMs) / stepMs);
+    return Math.min(16, 4 + steps * 3);
+  }
+
+  public getQueueStatusForUser(userId: string): OnlineQueueStatus {
+    const entry = this.queueEntries.get(userId);
+    if (!entry) {
+      return {
+        inQueue: false,
+        joinedAtMs: null,
+        overallXI: null,
+        currentRange: 4,
+        waitingSeconds: 0,
+        speedPreset: 'normal',
+        timedOut: false,
+      };
+    }
+    const now = Date.now();
+    return {
+      inQueue: true,
+      joinedAtMs: entry.joinedAtMs,
+      overallXI: entry.overallXI,
+      currentRange: this.computeQueueRangeForEntry(entry, now),
+      waitingSeconds: Math.max(0, Math.floor((now - entry.joinedAtMs) / 1000)),
+      speedPreset: entry.speedPreset,
+      timedOut: entry.timedOutNotified,
+    };
+  }
+
+  public async joinMatchmakingQueue(
+    user: OnlineAuthUser,
+    body: unknown
+  ): Promise<ActionResult<{ queue: OnlineQueueStatus; matchedRoom: OnlineRoomView | null }>> {
+    this.sweepExpiredRooms();
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) return { ok: false, statusCode: 400, error: forbidden };
+
+    if (this.isUserInLiveMatch(user.id) || this.isUserInActiveWaitingRoom(user.id)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Você já está em uma sala ou partida ativa. Conclua ou saia antes de entrar na fila.',
+      };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const speedPreset = sanitizeSpeedPreset(payload.speedPreset);
+    const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+    if (!checked.ok || !checked.data) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: checked.error || 'Selecione uma carreira válida com 11 titulares para jogar agora.',
+      };
+    }
+
+    const snap = checked.data;
+    const overallXI = computeOverallXI(snap);
+    this.updateUserDirectoryFromSnapshot(user.id, user.displayName, snap);
+
+    const entry: InternalQueueEntry = {
+      userId: user.id,
+      managerName: snap.managerName || user.displayName,
+      teamSnapshot: snap,
+      overallXI,
+      speedPreset,
+      joinedAtMs: Date.now(),
+      timedOutNotified: false,
+      supabaseClient: user.supabaseClient,
+    };
+    this.queueEntries.set(user.id, entry);
+
+    const matched = this.processMatchmakingQueue(user.id);
+    if (matched) {
+      return {
+        ok: true,
+        statusCode: 200,
+        data: {
+          queue: this.getQueueStatusForUser(user.id),
+          matchedRoom: this.buildRoomView(matched, user.id),
+        },
+      };
+    }
+
+    const queueStatus = this.getQueueStatusForUser(user.id);
+    this.sendToUserGlobal(user.id, { type: 'queue:status', queue: queueStatus });
+
+    return {
+      ok: true,
+      statusCode: 200,
+      data: {
+        queue: queueStatus,
+        matchedRoom: null,
+      },
+    };
+  }
+
+  public leaveMatchmakingQueue(userId: string): OnlineQueueStatus {
+    this.queueEntries.delete(userId);
+    const status = this.getQueueStatusForUser(userId);
+    this.sendToUserGlobal(userId, { type: 'queue:status', queue: status });
+    return status;
+  }
+
+  private processMatchmakingQueue(focusUserId?: string): InternalRoom | null {
+    const now = Date.now();
+    // 1. Remove quem ficou offline ou entrou em sala/jogo (nunca pareia usuário indisponível)
+    for (const [uid] of this.queueEntries.entries()) {
+      const presence = this.getUserPresenceStatus(uid);
+      if (presence !== 'online') {
+        this.queueEntries.delete(uid);
+      }
+    }
+
+    const entries = Array.from(this.queueEntries.values()).sort(
+      (a, b) => a.joinedAtMs - b.joinedAtMs
+    );
+    const matchedIds = new Set<string>();
+    let matchedFocusRoom: InternalRoom | null = null;
+
+    // 2. Pareamento honesto apenas entre usuários REAIS online por força próxima
+    for (let i = 0; i < entries.length; i++) {
+      const a = entries[i];
+      if (matchedIds.has(a.userId)) continue;
+      const rangeA = this.computeQueueRangeForEntry(a, now);
+
+      let bestCandidate: InternalQueueEntry | null = null;
+      let bestDelta = Infinity;
+
+      for (let j = i + 1; j < entries.length; j++) {
+        const b = entries[j];
+        if (matchedIds.has(b.userId)) continue;
+        if (a.userId === b.userId) continue;
+        if (this.isBlockedBetween(a.userId, b.userId)) continue;
+
+        const rangeB = this.computeQueueRangeForEntry(b, now);
+        const allowedRange = Math.max(rangeA, rangeB);
+        const delta = Math.abs(a.overallXI - b.overallXI);
+        if (delta <= allowedRange && delta < bestDelta) {
+          bestDelta = delta;
+          bestCandidate = b;
+        }
+      }
+
+      if (bestCandidate) {
+        matchedIds.add(a.userId);
+        matchedIds.add(bestCandidate.userId);
+        this.queueEntries.delete(a.userId);
+        this.queueEntries.delete(bestCandidate.userId);
+
+        const room = this.createMatchedRoom(a, bestCandidate);
+        if (focusUserId && (a.userId === focusUserId || bestCandidate.userId === focusUserId)) {
+          matchedFocusRoom = room;
+        }
+      }
+    }
+
+    // 3. Aviso honesto de fila sem oponente (NUNCA injeta robô disfarçado)
+    const timeoutMs = this.getQueueTimeoutMs();
+    for (const entry of this.queueEntries.values()) {
+      const status = this.getQueueStatusForUser(entry.userId);
+      if (now - entry.joinedAtMs >= timeoutMs && !entry.timedOutNotified) {
+        entry.timedOutNotified = true;
+        const timedOutStatus = this.getQueueStatusForUser(entry.userId);
+        this.sendToUserGlobal(entry.userId, {
+          type: 'queue:timeout',
+          queue: timedOutStatus,
+          message:
+            'Nenhum oponente online na sua faixa no momento. Você pode criar uma sala pública, desafiar um técnico ou jogar um amistoso contra a IA enquanto espera.',
+        });
+      } else {
+        this.sendToUserGlobal(entry.userId, {
+          type: 'queue:status',
+          queue: status,
+        });
+      }
+    }
+
+    return matchedFocusRoom;
+  }
+
+  private createMatchedRoom(a: InternalQueueEntry, b: InternalQueueEntry): InternalRoom {
+    const now = Date.now();
+    const ttlMs = this.timing.challengeTtlMs ?? CHALLENGE_TTL_MS;
+    const code = this.generateUniqueCode();
+
+    const host = this.createParticipant(
+      { id: a.userId, displayName: a.managerName, supabaseClient: a.supabaseClient },
+      'home'
+    );
+    host.draftSnapshot = structuredClone(a.teamSnapshot);
+
+    const guest = this.createParticipant(
+      { id: b.userId, displayName: b.managerName, supabaseClient: b.supabaseClient },
+      'away'
+    );
+    guest.draftSnapshot = structuredClone(b.teamSnapshot);
+
+    const room: InternalRoom = {
+      roomId: crypto.randomUUID(),
+      code,
+      visibility: 'private',
+      status: 'ready_check',
+      speedPreset: a.speedPreset,
+      createdAtMs: now,
+      expiresAtMs: now + ttlMs,
+      finishedAtMs: null,
+      host,
+      guest,
+      match: null,
+      rematchOfMatchId: null,
+      rematchRoomCode: null,
+      rematchRequestedBy: new Set<OnlineSide>(),
+    };
+
+    this.roomsByCode.set(code, room);
+    void this.persistChallenge(room);
+
+    this.sendToUserGlobal(a.userId, {
+      type: 'queue:matched',
+      room: this.buildRoomView(room, a.userId),
+    });
+    this.sendToUserGlobal(b.userId, {
+      type: 'queue:matched',
+      room: this.buildRoomView(room, b.userId),
+    });
+    this.broadcastOpenRooms();
+    return room;
+  }
+
+  public async searchUsers(
+    viewer: OnlineAuthUser,
+    rawQuery: unknown
+  ): Promise<OnlineUserDirectoryEntry[]> {
+    const query =
+      typeof rawQuery === 'string'
+        ? rawQuery
+            .trim()
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+        : '';
+
+    const viewerRec = this.ensureUserDirectoryRecord(viewer.id, viewer.displayName);
+    const { history } = await this.store.getProfileAndHistory(
+      viewer.id,
+      viewer.displayName,
+      viewer.supabaseClient
+    );
+
+    const recentOpponents = new Map<
+      string,
+      { managerName: string; clubName: string; clubId: string; playedAt: string }
+    >();
+    for (const h of history) {
+      const isHost = h.hostUserId === viewer.id;
+      const oppId = isHost ? h.guestUserId : h.hostUserId;
+      if (!oppId || oppId === viewer.id) continue;
+      if (!recentOpponents.has(oppId)) {
+        recentOpponents.set(oppId, {
+          managerName: isHost ? h.guestManagerName : h.hostManagerName,
+          clubName: isHost ? h.guestClubName : h.hostClubName,
+          clubId: isHost ? h.guestClubId : h.hostClubId,
+          playedAt: h.playedAt,
+        });
+      }
+    }
+
+    const candidateIds = new Set<string>();
+    for (const uid of this.usersDirectory.keys()) candidateIds.add(uid);
+    for (const uid of viewerRec.friends) candidateIds.add(uid);
+    for (const uid of recentOpponents.keys()) candidateIds.add(uid);
+    candidateIds.delete(viewer.id);
+
+    const results: OnlineUserDirectoryEntry[] = [];
+    for (const uid of candidateIds) {
+      if (this.isBlockedBetween(viewer.id, uid)) continue;
+      const rec = this.usersDirectory.get(uid);
+      const recent = recentOpponents.get(uid);
+      const managerName = rec?.managerName || recent?.managerName || 'Treinador';
+      const club = rec?.club ?? null;
+      const clubName = club?.nome || recent?.clubName || '';
+      const clubSigla = club?.sigla || '';
+
+      if (query.length > 0) {
+        const hay = `${managerName} ${clubName} ${clubSigla}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        if (!hay.includes(query)) continue;
+      }
+
+      results.push({
+        userId: uid,
+        managerName,
+        club,
+        overallXI: rec?.overallXI ?? null,
+        presenceStatus: this.getUserPresenceStatus(uid),
+        isFriend: viewerRec.friends.has(uid),
+        isRecentOpponent: Boolean(recent),
+        lastPlayedAt: recent?.playedAt ?? null,
+      });
+    }
+
+    const presenceWeight = (s: OnlineUserPresenceStatus): number =>
+      s === 'online' ? 0 : s === 'in_room' ? 1 : s === 'in_match' ? 2 : 3;
+
+    results.sort((a, b) => {
+      if (a.isFriend !== b.isFriend) return a.isFriend ? -1 : 1;
+      if (a.isRecentOpponent !== b.isRecentOpponent) return a.isRecentOpponent ? -1 : 1;
+      const pw = presenceWeight(a.presenceStatus) - presenceWeight(b.presenceStatus);
+      if (pw !== 0) return pw;
+      return a.managerName.localeCompare(b.managerName, 'pt-BR');
+    });
+
+    return results.slice(0, 40);
+  }
+
+  private toPublicInvite(inv: InternalDirectInvite): OnlineDirectInvite {
+    return {
+      id: inv.id,
+      fromUserId: inv.fromUserId,
+      fromManagerName: inv.fromManagerName,
+      fromClub: inv.fromClub,
+      fromOverallXI: inv.fromOverallXI,
+      toUserId: inv.toUserId,
+      toManagerName: inv.toManagerName,
+      toClub: inv.toClub,
+      toOverallXI: inv.toOverallXI,
+      speedPreset: inv.speedPreset,
+      isRematch: inv.isRematch,
+      roomCode: inv.roomCode,
+      status: inv.status,
+      createdAt: new Date(inv.createdAtMs).toISOString(),
+      expiresAt: new Date(inv.expiresAtMs).toISOString(),
+      respondedAt: inv.respondedAtMs ? new Date(inv.respondedAtMs).toISOString() : null,
+    };
+  }
+
+  private sweepExpiredInvites(): void {
+    const now = Date.now();
+    for (const inv of this.invitesById.values()) {
+      if (inv.status === 'pending' && inv.expiresAtMs <= now) {
+        inv.status = 'expired';
+        inv.respondedAtMs = now;
+        const pub = this.toPublicInvite(inv);
+        this.sendToUserGlobal(inv.fromUserId, {
+          type: 'invite:updated',
+          invite: pub,
+          message: `Convite para ${inv.toManagerName} expirou.`,
+        });
+        this.sendToUserGlobal(inv.toUserId, {
+          type: 'invite:updated',
+          invite: pub,
+        });
+      }
+    }
+  }
+
+  public listInvitesForUser(userId: string): {
+    received: OnlineDirectInvite[];
+    sent: OnlineDirectInvite[];
+  } {
+    this.sweepExpiredInvites();
+    const received: OnlineDirectInvite[] = [];
+    const sent: OnlineDirectInvite[] = [];
+    for (const inv of this.invitesById.values()) {
+      if (inv.toUserId === userId) {
+        if (!this.isBlockedBetween(userId, inv.fromUserId)) {
+          received.push(this.toPublicInvite(inv));
+        }
+      } else if (inv.fromUserId === userId) {
+        sent.push(this.toPublicInvite(inv));
+      }
+    }
+    received.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    sent.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {
+      received: received.slice(0, 25),
+      sent: sent.slice(0, 25),
+    };
+  }
+
+  public async sendDirectInvite(
+    user: OnlineAuthUser,
+    body: unknown
+  ): Promise<ActionResult<OnlineDirectInvite>> {
+    this.sweepExpiredInvites();
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) return { ok: false, statusCode: 400, error: forbidden };
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const targetUserId =
+      typeof payload.targetUserId === 'string' ? payload.targetUserId.trim().slice(0, 80) : '';
+    if (!targetUserId) {
+      return { ok: false, statusCode: 400, error: 'Selecione o técnico que deseja desafiar.' };
+    }
+    if (targetUserId === user.id) {
+      return { ok: false, statusCode: 400, error: 'Você não pode desafiar a si mesmo.' };
+    }
+
+    const targetRec = this.usersDirectory.get(targetUserId);
+    if (!targetRec) {
+      return { ok: false, statusCode: 404, error: 'Técnico não encontrado.' };
+    }
+
+    // Privacidade e bloqueio (sempre validados no servidor!)
+    if (this.isBlockedBetween(user.id, targetUserId)) {
+      return { ok: false, statusCode: 403, error: 'Oponente indisponível agora.' };
+    }
+    if (targetRec.invitePrivacy === 'nobody') {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Este técnico não está aceitando desafios no momento.',
+      };
+    }
+    if (targetRec.invitePrivacy === 'friends' && !targetRec.friends.has(user.id)) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Este técnico aceita desafios apenas de amigos.',
+      };
+    }
+
+    // Anti-spam: limite de convites pendentes por remetente e repetição para o mesmo destinatário
+    let pendingFromSender = 0;
+    for (const inv of this.invitesById.values()) {
+      if (inv.fromUserId === user.id && inv.status === 'pending') {
+        pendingFromSender += 1;
+        if (inv.toUserId === targetUserId) {
+          return {
+            ok: false,
+            statusCode: 409,
+            error: 'Já existe um convite pendente para este técnico.',
+          };
+        }
+      }
+    }
+    if (pendingFromSender >= MAX_PENDING_SENT_INVITES) {
+      return {
+        ok: false,
+        statusCode: 429,
+        error: `Limite de ${MAX_PENDING_SENT_INVITES} convites pendentes atingido. Aguarde ou cancele algum antes de enviar outro.`,
+      };
+    }
+
+    const pairKey = `${user.id}::${targetUserId}`;
+    const lastSentAt = this.lastInviteByPair.get(pairKey) ?? 0;
+    const cooldownMs = this.getInviteCooldownMs();
+    if (cooldownMs > 0 && Date.now() - lastSentAt < cooldownMs) {
+      return {
+        ok: false,
+        statusCode: 429,
+        error: 'Aguarde alguns instantes antes de desafiar este mesmo técnico novamente.',
+      };
+    }
+
+    let senderSnap: OnlineTeamSnapshot | null = null;
+    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
+      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+      if (!checked.ok) {
+        return { ok: false, statusCode: 400, error: checked.error };
+      }
+      senderSnap = checked.data!;
+      this.updateUserDirectoryFromSnapshot(user.id, user.displayName, senderSnap);
+    }
+
+    const senderRec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    const speedPreset = sanitizeSpeedPreset(payload.speedPreset);
+    const now = Date.now();
+    const targetPresence = this.getUserPresenceStatus(targetUserId);
+    const ttlMs =
+      targetPresence === 'online'
+        ? this.getInviteOnlineTtlMs()
+        : DEFAULT_INVITE_OFFLINE_TTL_MS;
+
+    const invite: InternalDirectInvite = {
+      id: crypto.randomUUID(),
+      fromUserId: user.id,
+      fromManagerName: senderSnap?.managerName || senderRec.managerName || user.displayName,
+      fromClub: senderSnap?.club ?? senderRec.club,
+      fromOverallXI: senderSnap ? computeOverallXI(senderSnap) : senderRec.overallXI,
+      fromSnapshot: senderSnap ? structuredClone(senderSnap) : senderRec.lastSnapshot ? structuredClone(senderRec.lastSnapshot) : null,
+      toUserId: targetUserId,
+      toManagerName: targetRec.managerName,
+      toClub: targetRec.club,
+      toOverallXI: targetRec.overallXI,
+      speedPreset,
+      isRematch: false,
+      roomCode: null,
+      status: 'pending',
+      createdAtMs: now,
+      expiresAtMs: now + ttlMs,
+      respondedAtMs: null,
+    };
+
+    this.invitesById.set(invite.id, invite);
+    this.lastInviteByPair.set(pairKey, now);
+
+    const pub = this.toPublicInvite(invite);
+    this.sendToUserGlobal(targetUserId, { type: 'invite:received', invite: pub });
+
+    return { ok: true, statusCode: 201, data: pub };
+  }
+
+  public async acceptDirectInvite(
+    user: OnlineAuthUser,
+    inviteId: string,
+    body?: unknown
+  ): Promise<ActionResult<{ invite: OnlineDirectInvite; room: OnlineRoomView }>> {
+    this.sweepExpiredInvites();
+    const forbidden = detectForbiddenMatchFields(body);
+    if (forbidden) return { ok: false, statusCode: 400, error: forbidden };
+
+    const inv = this.invitesById.get(inviteId);
+    if (!inv) return { ok: false, statusCode: 404, error: 'Convite não encontrado.' };
+    if (inv.toUserId !== user.id) {
+      return { ok: false, statusCode: 403, error: 'Apenas o técnico desafiado pode aceitar este convite.' };
+    }
+    if (inv.status !== 'pending') {
+      return { ok: false, statusCode: 409, error: 'Este convite não está mais disponível.' };
+    }
+    if (this.isBlockedBetween(inv.fromUserId, inv.toUserId)) {
+      return { ok: false, statusCode: 403, error: 'Não foi possível aceitar este convite.' };
+    }
+
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    let acceptorSnap: OnlineTeamSnapshot | null = null;
+    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
+      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+      if (!checked.ok) {
+        return { ok: false, statusCode: 400, error: checked.error };
+      }
+      acceptorSnap = checked.data!;
+      this.updateUserDirectoryFromSnapshot(user.id, user.displayName, acceptorSnap);
+    }
+
+    this.queueEntries.delete(inv.fromUserId);
+    this.queueEntries.delete(inv.toUserId);
+
+    // Se já tem sala (ex.: revanche), retorna/atualiza essa sala
+    let targetRoom: InternalRoom | null = inv.roomCode
+      ? this.roomsByCode.get(inv.roomCode) ?? null
+      : null;
+
+    if (!targetRoom || targetRoom.status === 'expired' || targetRoom.status === 'cancelled') {
+      const now = Date.now();
+      const ttlMs = this.timing.challengeTtlMs ?? CHALLENGE_TTL_MS;
+      const code = this.generateUniqueCode();
+      const senderRec = this.usersDirectory.get(inv.fromUserId);
+      const guestRec = this.usersDirectory.get(inv.toUserId);
+
+      const host = this.createParticipant(
+        { id: inv.fromUserId, displayName: inv.fromManagerName },
+        'home'
+      );
+      host.draftSnapshot = inv.fromSnapshot
+        ? structuredClone(inv.fromSnapshot)
+        : senderRec?.lastSnapshot
+          ? structuredClone(senderRec.lastSnapshot)
+          : null;
+
+      const guest = this.createParticipant(
+        { id: user.id, displayName: user.displayName, supabaseClient: user.supabaseClient },
+        'away'
+      );
+      guest.draftSnapshot = acceptorSnap ?? (guestRec?.lastSnapshot ? structuredClone(guestRec.lastSnapshot) : null);
+
+      targetRoom = {
+        roomId: crypto.randomUUID(),
+        code,
+        visibility: 'private',
+        status: 'ready_check',
+        speedPreset: inv.speedPreset,
+        createdAtMs: now,
+        expiresAtMs: now + ttlMs,
+        finishedAtMs: null,
+        host,
+        guest,
+        match: null,
+        rematchOfMatchId: null,
+        rematchRoomCode: null,
+        rematchRequestedBy: new Set<OnlineSide>(),
+      };
+
+      this.roomsByCode.set(code, targetRoom);
+      void this.persistChallenge(targetRoom);
+    }
+
+    inv.status = 'accepted';
+    inv.roomCode = targetRoom.code;
+    inv.respondedAtMs = Date.now();
+
+    const pub = this.toPublicInvite(inv);
+    const hostRoomView = this.buildRoomView(targetRoom, inv.fromUserId);
+    const guestRoomView = this.buildRoomView(targetRoom, user.id);
+
+    this.sendToUserGlobal(inv.fromUserId, {
+      type: 'invite:updated',
+      invite: pub,
+      room: hostRoomView,
+      message: `${inv.toManagerName} aceitou seu desafio! Entrando na sala #${targetRoom.code}.`,
+    });
+    this.sendToUserGlobal(user.id, {
+      type: 'invite:updated',
+      invite: pub,
+      room: guestRoomView,
+    });
+
+    return {
+      ok: true,
+      statusCode: 200,
+      data: { invite: pub, room: guestRoomView },
+    };
+  }
+
+  public declineDirectInvite(
+    user: OnlineAuthUser,
+    inviteId: string
+  ): ActionResult<OnlineDirectInvite> {
+    this.sweepExpiredInvites();
+    const inv = this.invitesById.get(inviteId);
+    if (!inv) return { ok: false, statusCode: 404, error: 'Convite não encontrado.' };
+    if (inv.toUserId !== user.id) {
+      return { ok: false, statusCode: 403, error: 'Apenas o técnico desafiado pode recusar este convite.' };
+    }
+    if (inv.status !== 'pending') {
+      return { ok: false, statusCode: 409, error: 'Este convite já foi encerrado.' };
+    }
+
+    inv.status = 'declined';
+    inv.respondedAtMs = Date.now();
+    const pub = this.toPublicInvite(inv);
+
+    // Mensagem gentil e sem constrangimento para quem desafiou
+    this.sendToUserGlobal(inv.fromUserId, {
+      type: 'invite:updated',
+      invite: pub,
+      message: `${inv.toManagerName}: oponente indisponível agora.`,
+    });
+    this.sendToUserGlobal(user.id, {
+      type: 'invite:updated',
+      invite: pub,
+    });
+
+    return { ok: true, statusCode: 200, data: pub };
+  }
+
+  public cancelDirectInvite(
+    user: OnlineAuthUser,
+    inviteId: string
+  ): ActionResult<OnlineDirectInvite> {
+    const inv = this.invitesById.get(inviteId);
+    if (!inv) return { ok: false, statusCode: 404, error: 'Convite não encontrado.' };
+    if (inv.fromUserId !== user.id) {
+      return { ok: false, statusCode: 403, error: 'Apenas quem enviou pode cancelar o convite.' };
+    }
+    if (inv.status !== 'pending') {
+      return { ok: true, statusCode: 200, data: this.toPublicInvite(inv) };
+    }
+
+    inv.status = 'cancelled';
+    inv.respondedAtMs = Date.now();
+    const pub = this.toPublicInvite(inv);
+
+    this.sendToUserGlobal(inv.toUserId, { type: 'invite:updated', invite: pub });
+    this.sendToUserGlobal(user.id, { type: 'invite:updated', invite: pub });
+
+    return { ok: true, statusCode: 200, data: pub };
+  }
+
+  public getPrivacySettings(user: OnlineAuthUser): OnlinePrivacySettings {
+    const rec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    return {
+      invitePrivacy: rec.invitePrivacy,
+      blockedUsers: Array.from(rec.blocked.values()),
+      friendIds: Array.from(rec.friends),
+    };
+  }
+
+  public updatePrivacySettings(
+    user: OnlineAuthUser,
+    body: unknown
+  ): ActionResult<OnlinePrivacySettings> {
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const nextPrivacy = payload.invitePrivacy;
+    if (nextPrivacy !== 'everyone' && nextPrivacy !== 'friends' && nextPrivacy !== 'nobody') {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Opção de privacidade inválida (use everyone, friends ou nobody).',
+      };
+    }
+    const rec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    rec.invitePrivacy = nextPrivacy;
+    return { ok: true, statusCode: 200, data: this.getPrivacySettings(user) };
+  }
+
+  public setFriendStatus(
+    user: OnlineAuthUser,
+    targetUserId: string,
+    add: boolean
+  ): ActionResult<OnlinePrivacySettings> {
+    const targetId = targetUserId.trim().slice(0, 80);
+    if (!targetId || targetId === user.id) {
+      return { ok: false, statusCode: 400, error: 'Usuário inválido.' };
+    }
+    const rec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    if (add) {
+      if (this.isBlockedBetween(user.id, targetId)) {
+        return { ok: false, statusCode: 403, error: 'Desbloqueie este técnico antes de adicioná-lo.' };
+      }
+      rec.friends.add(targetId);
+    } else {
+      rec.friends.delete(targetId);
+    }
+    return { ok: true, statusCode: 200, data: this.getPrivacySettings(user) };
+  }
+
+  public setBlockStatus(
+    user: OnlineAuthUser,
+    targetUserId: string,
+    block: boolean
+  ): ActionResult<OnlinePrivacySettings> {
+    const targetId = targetUserId.trim().slice(0, 80);
+    if (!targetId || targetId === user.id) {
+      return { ok: false, statusCode: 400, error: 'Usuário inválido.' };
+    }
+    const rec = this.ensureUserDirectoryRecord(user.id, user.displayName);
+    const targetRec = this.usersDirectory.get(targetId);
+
+    if (block) {
+      rec.friends.delete(targetId);
+      targetRec?.friends.delete(user.id);
+      rec.blocked.set(targetId, {
+        userId: targetId,
+        managerName: targetRec?.managerName || 'Técnico',
+        clubName: targetRec?.club?.nome ?? null,
+        blockedAt: new Date().toISOString(),
+      });
+
+      // Cancela convites pendentes entre os dois usuários
+      for (const inv of this.invitesById.values()) {
+        if (
+          inv.status === 'pending' &&
+          ((inv.fromUserId === user.id && inv.toUserId === targetId) ||
+            (inv.fromUserId === targetId && inv.toUserId === user.id))
+        ) {
+          inv.status = 'cancelled';
+          inv.respondedAtMs = Date.now();
+          this.sendToUserGlobal(inv.fromUserId, {
+            type: 'invite:updated',
+            invite: this.toPublicInvite(inv),
+          });
+          this.sendToUserGlobal(inv.toUserId, {
+            type: 'invite:updated',
+            invite: this.toPublicInvite(inv),
+          });
+        }
+      }
+      this.broadcastOpenRooms();
+    } else {
+      rec.blocked.delete(targetId);
+      this.broadcastOpenRooms();
+    }
+
+    return { ok: true, statusCode: 200, data: this.getPrivacySettings(user) };
+  }
+}
+
+export const sharedOnlineMatchManager = new OnlineMatchManager();

@@ -125,6 +125,8 @@ import { FinancesView } from './components/views/FinancesView';
 import { BoardView } from './components/views/BoardView';
 import { DismissalModal } from './components/views/DismissalModal';
 import { SaveLoadView } from './components/views/SaveLoadView';
+import { OnlineView } from './components/views/OnlineView';
+import { OnlineInviteAlertBanner } from './components/views/online/OnlineInviteAlertBanner';
 import { DatabaseEditorView } from './components/views/DatabaseEditorView';
 import { SeasonSummaryModal } from './components/views/SeasonSummaryModal';
 import { AuthModal } from './components/AuthModal';
@@ -133,11 +135,14 @@ import { WelcomeScreen } from './components/WelcomeScreen';
 import { InCareerTutorialBanner } from './components/OnboardingTutorial';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useCloudAccount } from './hooks/useCloudAccount';
+import { useOnlinePresence } from './hooks/useOnlinePresence';
 import { useOnboardingTutorial } from './hooks/useOnboardingTutorial';
 import { useSoundSettings } from './hooks/useSoundSettings';
+import { OnlineRoomView } from './types/online';
 import { soundEngine } from './engine/soundEffects';
 import { DEFAULT_CLUB_LOGOS } from './data/defaultClubLogos';
 import {
+  getChallengeCodeFromUrl,
   getInitialNavSection,
   getSectionFromUrl,
   isPwaOrDirectAuthLaunch,
@@ -145,6 +150,26 @@ import {
   syncNavigationUrl,
   writePersistedUIState,
 } from './utils/uiPersistence';
+
+const PENDING_CHALLENGE_STORAGE_KEY = 'brazuka_pending_challenge_code_v1';
+
+function readInitialChallengeCode(): string | null {
+  const fromUrl = getChallengeCodeFromUrl();
+  if (fromUrl) {
+    try {
+      window.sessionStorage.setItem(PENDING_CHALLENGE_STORAGE_KEY, fromUrl);
+    } catch {
+      // ignore storage errors
+    }
+    return fromUrl;
+  }
+  try {
+    const stored = window.sessionStorage.getItem(PENDING_CHALLENGE_STORAGE_KEY)?.trim().toUpperCase();
+    return stored && /^[A-Z0-9]{4,10}$/.test(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
 
 function getCareerIdFromUrl(): string | null {
   try {
@@ -217,11 +242,15 @@ export default function App() {
   const [boardDropAlert, setBoardDropAlert] = useState<{ from: number; to: number } | null>(null);
   const [newGameConfirmOpen, setNewGameConfirmOpen] = useState(false);
   const [seasonSummaryOpen, setSeasonSummaryOpen] = useState(false);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [pendingChallengeCode, setPendingChallengeCode] = useState<string | null>(() =>
+    readInitialChallengeCode()
+  );
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(() => Boolean(readInitialChallengeCode()));
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
   const [importSquadClubId, setImportSquadClubId] = useState<string | null>(null);
   const [loadingOverlay, setLoadingOverlay] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [externalOnlineRoom, setExternalOnlineRoom] = useState<OnlineRoomView | null>(null);
   const cloud = useCloudAccount();
   const soundSettings = useSoundSettings();
   const tutorial = useOnboardingTutorial(
@@ -240,6 +269,23 @@ export default function App() {
   const showToast = useCallback((message: string) => {
     setToast(message);
   }, []);
+
+  const clearPendingChallengeCode = useCallback(() => {
+    setPendingChallengeCode(null);
+    try {
+      window.sessionStorage.removeItem(PENDING_CHALLENGE_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const loadCareerSnapshotOnly = useCallback(
+    async (careerId: string): Promise<CareerSave | null> => {
+      const res = await cloud.loadCareerFromCloud(careerId);
+      return res.ok && res.career ? res.career : null;
+    },
+    [cloud.loadCareerFromCloud]
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -326,9 +372,13 @@ export default function App() {
     }
     const persisted = readPersistedUIState();
     const fallbackCloudCareerId =
-      isPwaLaunch && !persisted.preferNewGameMenu && cloud.cloudCareers.length > 0
+      (isPwaLaunch || Boolean(pendingChallengeCode)) &&
+      !persisted.preferNewGameMenu &&
+      cloud.cloudCareers.length > 0
         ? cloud.cloudCareers[0].careerId
-        : null;
+        : pendingChallengeCode && cloud.cloudCareers.length > 0
+          ? cloud.cloudCareers[0].careerId
+          : null;
     const targetCareerId = getCareerIdFromUrl() ?? persisted.lastCareerId ?? fallbackCloudCareerId;
     if (!targetCareerId) {
       setRestoringCareer(false);
@@ -349,14 +399,38 @@ export default function App() {
         skipNextAutoSaveRef.current = true;
         setCareer(migrated);
         setPreGameEditorOpen(false);
-        writePersistedUIState({ lastCareerId: migrated.id, preferNewGameMenu: false });
+        if (pendingChallengeCode) {
+          setActiveSection('online');
+          writePersistedUIState({
+            lastCareerId: migrated.id,
+            activeSection: 'online',
+            preferNewGameMenu: false,
+          });
+        } else {
+          writePersistedUIState({ lastCareerId: migrated.id, preferNewGameMenu: false });
+        }
       } else {
         writePersistedUIState({ lastCareerId: null });
         syncNavigationUrl(null, null);
       }
       setRestoringCareer(false);
     });
-  }, [cloud.hydrating, cloud.user, cloud.cloudCareers, cloud.loadCareerFromCloud, career, isPwaLaunch]);
+  }, [
+    cloud.hydrating,
+    cloud.user,
+    cloud.cloudCareers,
+    cloud.loadCareerFromCloud,
+    career,
+    isPwaLaunch,
+    pendingChallengeCode,
+  ]);
+
+  // Se o usuário já está com carreira aberta e tem um convite online pendente, vai direto para Online
+  useEffect(() => {
+    if (cloud.user && career && pendingChallengeCode && activeSection !== 'online') {
+      setActiveSection('online');
+    }
+  }, [cloud.user, career, pendingChallengeCode, activeSection]);
 
   useEffect(() => {
     activeSectionRef.current = activeSection;
@@ -409,6 +483,26 @@ export default function App() {
     },
     [career?.id]
   );
+
+  const consumeExternalOnlineRoom = useCallback(() => {
+    setExternalOnlineRoom(null);
+  }, []);
+
+  const handleOnlineRoomMatchedOrAccepted = useCallback(
+    (matchedRoom: OnlineRoomView) => {
+      setExternalOnlineRoom(matchedRoom);
+      navigateToSection('online');
+    },
+    [navigateToSection]
+  );
+
+  const onlinePresence = useOnlinePresence({
+    cloudUser: cloud.user,
+    career,
+    getAccessToken: cloud.getAccessToken,
+    onRoomMatchedOrAccepted: handleOnlineRoomMatchedOrAccepted,
+    onShowToast: (msg) => showToast(msg),
+  });
 
   // Suporte ao botão Voltar/Avançar do navegador entre seções sem recarregar a carreira
   useEffect(() => {
@@ -670,15 +764,16 @@ export default function App() {
     freshCareer = ensureCareerBoardState(ensureCareerDevelopmentState(freshCareer));
     skipNextAutoSaveRef.current = true;
     setCareer(freshCareer);
+    const initialSectionAfterCreate: NavSection = pendingChallengeCode ? 'online' : 'overview';
     writePersistedUIState({
       lastCareerId: freshCareer.id,
-      activeSection: 'overview',
+      activeSection: initialSectionAfterCreate,
       preGameEditorOpen: false,
       preferNewGameMenu: false,
     });
-    syncNavigationUrl(freshCareer.id, 'overview');
+    syncNavigationUrl(freshCareer.id, initialSectionAfterCreate);
     setPreGameEditorOpen(false);
-    setActiveSection('overview');
+    setActiveSection(initialSectionAfterCreate);
     tutorial.advanceFromStep('choose_club');
     setLoadingOverlay('Preparando sua nova carreira...');
     void cloud
@@ -3108,6 +3203,13 @@ export default function App() {
     return (
       <>
         <OfflineIndicator />
+        {pendingChallengeCode && (
+          <div className="bg-emerald-500/15 border-b border-emerald-500/35 px-4 py-2.5 text-center text-xs text-emerald-100">
+            Convite de amistoso online para a sala{' '}
+            <strong className="font-mono text-white">{pendingChallengeCode}</strong>: carregue uma
+            carreira ou escolha seu clube para entrar direto na sala.
+          </div>
+        )}
         <a
           href="#main-content"
           className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2.5 focus:rounded-lg focus:bg-emerald-500 focus:text-slate-950 focus:font-semibold focus:text-sm"
@@ -3194,6 +3296,7 @@ export default function App() {
         pendingOffersCount={navAlerts.market}
         squadAlertCount={navAlerts.squad}
         boardAlertCount={navAlerts.board}
+        onlineInviteCount={onlinePresence.pendingReceivedCount}
         boardConfidence={career.diretoria?.confianca}
         difficulty={career.dificuldade ?? 'FACIL'}
         onSelectSection={navigateToSection}
@@ -3246,6 +3349,16 @@ export default function App() {
                 tutorial.dismiss();
                 showToast('Guia dispensado. Reabra em "Guia Rápido" quando quiser.');
               }}
+            />
+          )}
+
+          {onlinePresence.incomingBannerInvite && !externalOnlineRoom && (
+            <OnlineInviteAlertBanner
+              invite={onlinePresence.incomingBannerInvite}
+              busy={onlinePresence.inviteActionBusyId === onlinePresence.incomingBannerInvite.id}
+              onAccept={(inviteId) => void onlinePresence.acceptInvite(inviteId)}
+              onDecline={(inviteId) => void onlinePresence.declineInvite(inviteId)}
+              onDismiss={onlinePresence.dismissIncomingBanner}
             />
           )}
 
@@ -3404,6 +3517,26 @@ export default function App() {
             />
           )}
 
+          {activeSection === 'online' && (
+            <OnlineView
+              career={career}
+              cloudUser={cloud.user}
+              cloudCareers={cloud.cloudCareers}
+              getAccessToken={cloud.getAccessToken}
+              loadCareerFromCloud={loadCareerSnapshotOnly}
+              initialChallengeCode={pendingChallengeCode}
+              onClearInitialChallengeCode={clearPendingChallengeCode}
+              externalRoom={externalOnlineRoom}
+              onConsumeExternalRoom={consumeExternalOnlineRoom}
+              presence={onlinePresence}
+              onOpenAuth={() => {
+                setAuthModalMode('login');
+                setAuthModalOpen(true);
+              }}
+              onShowToast={(msg) => showToast(msg)}
+            />
+          )}
+
           {activeSection === 'save' && (
             <SaveLoadView
               career={career}
@@ -3528,7 +3661,7 @@ export default function App() {
         managerName={career.nomeTecnico}
         seasonYear={career.temporada.ano}
         activeSection={activeSection}
-        alerts={navAlerts}
+        alerts={{ ...navAlerts, online: onlinePresence.pendingReceivedCount }}
         boardConfidence={career.diretoria?.confianca}
         saveStatus={saveStatus}
         cloudUser={cloud.user}

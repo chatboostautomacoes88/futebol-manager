@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createApiApp } from './src/server/app.ts';
+import { attachOnlineWebSocketServer } from './src/server/online/onlineRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,6 +15,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = createApiApp();
   const httpServer = http.createServer(app);
+  attachOnlineWebSocketServer(httpServer);
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

@@ -332,5 +332,390 @@ grant select, insert, update, delete on public.careers to authenticated;
 grant select on public.global_game_database, public.global_club_overrides, public.global_competition_trophies to anon, authenticated;
 grant insert, update, delete on public.global_game_database, public.global_club_overrides, public.global_competition_trophies to authenticated;
 
+-- ============================================================================
+-- 6. MODO ONLINE — Amistoso Ao Vivo (Server-Authoritative + RLS + Realtime)
+--    Estrutura pronta para futuras fases: matchmaking, ranking e ligas online.
+-- ============================================================================
+
+-- 6.1 Perfis Online (retrospecto V/E/D, gols e campos reservados para ranking)
+create table if not exists public.online_profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  manager_name text not null default 'Treinador',
+  active_club_id text,
+  active_club_name text,
+  wins integer not null default 0 check (wins >= 0),
+  draws integer not null default 0 check (draws >= 0),
+  losses integer not null default 0 check (losses >= 0),
+  goals_for integer not null default 0 check (goals_for >= 0),
+  goals_against integer not null default 0 check (goals_against >= 0),
+  matches_played integer not null default 0 check (matches_played >= 0),
+  -- Campos reservados para fases futuras (matchmaking/ranking)
+  rating_elo integer,
+  division_tier text,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+drop trigger if exists trg_online_profiles_updated_at on public.online_profiles;
+create trigger trg_online_profiles_updated_at
+  before update on public.online_profiles
+  for each row execute function public.set_updated_at();
+
+-- 6.2 Desafios e Salas de Espera Online (código curto + expiração automática)
+create table if not exists public.online_challenges (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique check (code ~ '^[A-Z0-9]{4,12}$'),
+  mode text not null default 'friendly' check (mode in ('friendly', 'matchmaking', 'league')),
+  host_user_id uuid not null references auth.users(id) on delete cascade,
+  guest_user_id uuid references auth.users(id) on delete set null,
+  status text not null default 'waiting' check (
+    status in ('waiting', 'ready_check', 'live', 'halftime', 'finished', 'abandoned', 'expired', 'cancelled')
+  ),
+  speed_preset text not null default 'normal' check (speed_preset in ('rapido', 'normal', 'classico')),
+  host_snapshot jsonb,
+  guest_snapshot jsonb,
+  host_ready boolean not null default false,
+  guest_ready boolean not null default false,
+  expires_at timestamptz not null,
+  match_id uuid,
+  rematch_of_match_id uuid,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_online_challenges_host_status
+  on public.online_challenges (host_user_id, status, expires_at desc);
+create index if not exists idx_online_challenges_guest_status
+  on public.online_challenges (guest_user_id, status, expires_at desc);
+create index if not exists idx_online_challenges_expires
+  on public.online_challenges (expires_at)
+  where status in ('waiting', 'ready_check');
+
+drop trigger if exists trg_online_challenges_updated_at on public.online_challenges;
+create trigger trg_online_challenges_updated_at
+  before update on public.online_challenges
+  for each row execute function public.set_updated_at();
+
+-- 6.3 Partidas Online (estado autoritativo calculado exclusivamente pelo servidor)
+create table if not exists public.online_matches (
+  id uuid primary key default gen_random_uuid(),
+  challenge_id uuid not null unique references public.online_challenges(id) on delete cascade,
+  seed text not null,
+  host_user_id uuid not null references auth.users(id) on delete cascade,
+  guest_user_id uuid not null references auth.users(id) on delete cascade,
+  host_club_id text not null,
+  host_club_name text not null,
+  guest_club_id text not null,
+  guest_club_name text not null,
+  status text not null default 'live' check (status in ('live', 'halftime', 'finished', 'abandoned')),
+  current_minute integer not null default 0 check (current_minute >= 0 and current_minute <= 90),
+  home_goals integer not null default 0 check (home_goals >= 0),
+  away_goals integer not null default 0 check (away_goals >= 0),
+  winner_user_id uuid references auth.users(id) on delete set null,
+  abandoned_by_user_id uuid references auth.users(id) on delete set null,
+  outcome_type text check (outcome_type is null or outcome_type in ('normal', 'abandonment')),
+  state_json jsonb not null default '{}'::jsonb,
+  stats_json jsonb not null default '{}'::jsonb,
+  started_at timestamptz not null default timezone('utc', now()),
+  finished_at timestamptz,
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_online_matches_participants
+  on public.online_matches (host_user_id, guest_user_id, started_at desc);
+
+drop trigger if exists trg_online_matches_updated_at on public.online_matches;
+create trigger trg_online_matches_updated_at
+  before update on public.online_matches
+  for each row execute function public.set_updated_at();
+
+-- 6.4 Eventos Sincronizados da Partida (idempotência por (match_id, seq))
+create table if not exists public.online_match_events (
+  id bigint generated always as identity primary key,
+  match_id uuid not null references public.online_matches(id) on delete cascade,
+  seq integer not null check (seq >= 0),
+  minute integer not null check (minute >= 0 and minute <= 90),
+  event_type text not null,
+  club_id text,
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default timezone('utc', now()),
+  unique (match_id, seq)
+);
+
+create index if not exists idx_online_match_events_match_seq
+  on public.online_match_events (match_id, seq asc);
+
+-- 6.5 Histórico Imutável de Amistosos (unique em match_id evita registro duplicado)
+create table if not exists public.online_match_history (
+  id uuid primary key default gen_random_uuid(),
+  match_id uuid not null unique references public.online_matches(id) on delete cascade,
+  host_user_id uuid not null references auth.users(id) on delete cascade,
+  guest_user_id uuid not null references auth.users(id) on delete cascade,
+  host_manager_name text not null,
+  guest_manager_name text not null,
+  host_club_id text not null,
+  host_club_name text not null,
+  guest_club_id text not null,
+  guest_club_name text not null,
+  home_goals integer not null check (home_goals >= 0),
+  away_goals integer not null check (away_goals >= 0),
+  winner_user_id uuid references auth.users(id) on delete set null,
+  outcome_type text not null default 'normal' check (outcome_type in ('normal', 'abandonment')),
+  played_at timestamptz not null default timezone('utc', now())
+);
+
+create index if not exists idx_online_history_host_played
+  on public.online_match_history (host_user_id, played_at desc);
+create index if not exists idx_online_history_guest_played
+  on public.online_match_history (guest_user_id, played_at desc);
+
+-- ============================================================================
+-- RLS para Modo Online (cada usuário só lê/escreve seus dados e suas partidas)
+-- ============================================================================
+
+alter table public.online_profiles enable row level security;
+alter table public.online_challenges enable row level security;
+alter table public.online_matches enable row level security;
+alter table public.online_match_events enable row level security;
+alter table public.online_match_history enable row level security;
+
+-- online_profiles: usuário lê seu próprio perfil ou perfis de adversários com quem jogou/desafiou
+drop policy if exists "online_profiles_select_participant" on public.online_profiles;
+create policy "online_profiles_select_participant"
+  on public.online_profiles for select
+  using (
+    auth.uid() = user_id
+    or exists (
+      select 1 from public.online_challenges c
+      where (c.host_user_id = auth.uid() and c.guest_user_id = online_profiles.user_id)
+         or (c.guest_user_id = auth.uid() and c.host_user_id = online_profiles.user_id)
+    )
+    or exists (
+      select 1 from public.online_match_history h
+      where (h.host_user_id = auth.uid() and h.guest_user_id = online_profiles.user_id)
+         or (h.guest_user_id = auth.uid() and h.host_user_id = online_profiles.user_id)
+    )
+  );
+
+drop policy if exists "online_profiles_insert_own" on public.online_profiles;
+create policy "online_profiles_insert_own"
+  on public.online_profiles for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "online_profiles_update_own" on public.online_profiles;
+create policy "online_profiles_update_own"
+  on public.online_profiles for update
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- online_challenges: leitura e atualização apenas pelos participantes da sala
+drop policy if exists "online_challenges_select_participant" on public.online_challenges;
+create policy "online_challenges_select_participant"
+  on public.online_challenges for select
+  using (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+drop policy if exists "online_challenges_insert_host" on public.online_challenges;
+create policy "online_challenges_insert_host"
+  on public.online_challenges for insert
+  with check (auth.uid() = host_user_id);
+
+drop policy if exists "online_challenges_update_participant" on public.online_challenges;
+create policy "online_challenges_update_participant"
+  on public.online_challenges for update
+  using (auth.uid() = host_user_id or auth.uid() = guest_user_id)
+  with check (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+-- online_matches: somente participantes leem a partida; escrita autoritativa via servidor
+drop policy if exists "online_matches_select_participant" on public.online_matches;
+create policy "online_matches_select_participant"
+  on public.online_matches for select
+  using (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+drop policy if exists "online_matches_insert_participant" on public.online_matches;
+create policy "online_matches_insert_participant"
+  on public.online_matches for insert
+  with check (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+drop policy if exists "online_matches_update_participant" on public.online_matches;
+create policy "online_matches_update_participant"
+  on public.online_matches for update
+  using (auth.uid() = host_user_id or auth.uid() = guest_user_id)
+  with check (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+-- online_match_events: somente participantes da partida leem eventos
+drop policy if exists "online_match_events_select_participant" on public.online_match_events;
+create policy "online_match_events_select_participant"
+  on public.online_match_events for select
+  using (
+    exists (
+      select 1 from public.online_matches m
+      where m.id = online_match_events.match_id
+        and (m.host_user_id = auth.uid() or m.guest_user_id = auth.uid())
+    )
+  );
+
+drop policy if exists "online_match_events_insert_participant" on public.online_match_events;
+create policy "online_match_events_insert_participant"
+  on public.online_match_events for insert
+  with check (
+    exists (
+      select 1 from public.online_matches m
+      where m.id = online_match_events.match_id
+        and (m.host_user_id = auth.uid() or m.guest_user_id = auth.uid())
+    )
+  );
+
+-- online_match_history: somente participantes leem o histórico da própria partida
+drop policy if exists "online_match_history_select_participant" on public.online_match_history;
+create policy "online_match_history_select_participant"
+  on public.online_match_history for select
+  using (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+drop policy if exists "online_match_history_insert_participant" on public.online_match_history;
+create policy "online_match_history_insert_participant"
+  on public.online_match_history for insert
+  with check (auth.uid() = host_user_id or auth.uid() = guest_user_id);
+
+grant select, insert, update on public.online_profiles to authenticated;
+grant select, insert, update on public.online_challenges to authenticated;
+grant select, insert, update on public.online_matches to authenticated;
+grant select, insert on public.online_match_events to authenticated;
+grant select, insert on public.online_match_history to authenticated;
+
+-- Publicação Realtime (idempotente) para sincronia via Supabase Realtime
+do $$
+begin
+  alter publication supabase_realtime add table public.online_challenges;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.online_matches;
+exception when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.online_match_events;
+exception when duplicate_object then null;
+end $$;
+
+-- ============================================================================
+-- 7) Descoberta Interna: Salas Públicas, Convites, Amigos, Bloqueios e Privacidade
+-- ============================================================================
+
+alter table public.online_profiles
+  add column if not exists invite_privacy text not null default 'everyone'
+    check (invite_privacy in ('everyone', 'friends', 'nobody')),
+  add column if not exists active_club_snapshot jsonb,
+  add column if not exists overall_xi numeric(4,1);
+
+alter table public.online_challenges
+  add column if not exists visibility text not null default 'private'
+    check (visibility in ('public', 'private'));
+
+create index if not exists idx_online_challenges_public_waiting
+  on public.online_challenges (visibility, status, expires_at)
+  where visibility = 'public' and status = 'waiting';
+
+-- 7.1 Amigos (lista de técnicos confiáveis para desafios diretos)
+create table if not exists public.online_friends (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  friend_user_id uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default timezone('utc', now()),
+  primary key (user_id, friend_user_id),
+  check (user_id <> friend_user_id)
+);
+
+-- 7.2 Bloqueios (impede convites, oculta das buscas e das salas abertas)
+create table if not exists public.online_blocks (
+  blocker_user_id uuid not null references auth.users(id) on delete cascade,
+  blocked_user_id uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default timezone('utc', now()),
+  primary key (blocker_user_id, blocked_user_id),
+  check (blocker_user_id <> blocked_user_id)
+);
+
+-- 7.3 Convites Diretos Dentro do Jogo (amistosos e revanches)
+create table if not exists public.online_direct_invites (
+  id uuid primary key default gen_random_uuid(),
+  from_user_id uuid not null references auth.users(id) on delete cascade,
+  to_user_id uuid not null references auth.users(id) on delete cascade,
+  from_manager_name text not null,
+  from_club_snapshot jsonb,
+  from_overall_xi numeric(4,1),
+  to_manager_name text not null,
+  to_club_snapshot jsonb,
+  to_overall_xi numeric(4,1),
+  speed_preset text not null default 'normal' check (speed_preset in ('rapido', 'normal', 'classico')),
+  is_rematch boolean not null default false,
+  room_code text,
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'declined', 'expired', 'cancelled')),
+  expires_at timestamptz not null,
+  responded_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  check (from_user_id <> to_user_id)
+);
+
+create index if not exists idx_online_direct_invites_to_pending
+  on public.online_direct_invites (to_user_id, status, expires_at);
+
+create index if not exists idx_online_direct_invites_from_created
+  on public.online_direct_invites (from_user_id, created_at desc);
+
+alter table public.online_friends enable row level security;
+alter table public.online_blocks enable row level security;
+alter table public.online_direct_invites enable row level security;
+
+drop policy if exists "online_friends_manage_own" on public.online_friends;
+create policy "online_friends_manage_own"
+  on public.online_friends for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "online_blocks_manage_own" on public.online_blocks;
+create policy "online_blocks_manage_own"
+  on public.online_blocks for all
+  using (auth.uid() = blocker_user_id)
+  with check (auth.uid() = blocker_user_id);
+
+drop policy if exists "online_direct_invites_select_participant" on public.online_direct_invites;
+create policy "online_direct_invites_select_participant"
+  on public.online_direct_invites for select
+  using (auth.uid() = from_user_id or auth.uid() = to_user_id);
+
+drop policy if exists "online_direct_invites_insert_sender" on public.online_direct_invites;
+create policy "online_direct_invites_insert_sender"
+  on public.online_direct_invites for insert
+  with check (auth.uid() = from_user_id);
+
+drop policy if exists "online_direct_invites_update_participant" on public.online_direct_invites;
+create policy "online_direct_invites_update_participant"
+  on public.online_direct_invites for update
+  using (auth.uid() = from_user_id or auth.uid() = to_user_id)
+  with check (auth.uid() = from_user_id or auth.uid() = to_user_id);
+
+-- Permite leitura de salas públicas abertas para descoberta (sem expor bloqueados)
+drop policy if exists "online_challenges_select_public_waiting" on public.online_challenges;
+create policy "online_challenges_select_public_waiting"
+  on public.online_challenges for select
+  using (
+    visibility = 'public'
+    and status = 'waiting'
+    and guest_user_id is null
+    and expires_at > timezone('utc', now())
+  );
+
+grant select, insert, delete on public.online_friends to authenticated;
+grant select, insert, delete on public.online_blocks to authenticated;
+grant select, insert, update on public.online_direct_invites to authenticated;
+
+do $$
+begin
+  alter publication supabase_realtime add table public.online_direct_invites;
+exception when duplicate_object then null;
+end $$;
+
 -- Força recarga do cache de schema do PostgREST
 notify pgrst, 'reload schema';

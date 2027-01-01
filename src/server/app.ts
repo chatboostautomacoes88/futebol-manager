@@ -2,6 +2,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import express from 'express';
 import { createSupabaseRouter } from './supabase.ts';
+import { createOnlineRouter } from './online/onlineRouter.ts';
 
 const MAX_URL_LENGTH = 2048;
 const MAX_REDIRECTS = 5;
@@ -461,6 +462,7 @@ export function createApiApp(): express.Express {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use('/api/supabase', createSupabaseRouter());
+  app.use('/api/online', createOnlineRouter());
 
   app.get('/api/resolve-image', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';

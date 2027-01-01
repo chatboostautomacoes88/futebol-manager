@@ -58,6 +58,7 @@ export interface CloudAccountState {
     pack: CustomDatabasePack
   ) => Promise<{ ok: boolean; clubsCount?: number; trophiesCount?: number; error?: string }>;
   clearGlobalDbInCloud: () => Promise<{ ok: boolean; error?: string }>;
+  getAccessToken: () => Promise<string | null>;
 }
 
 export function useCloudAccount(): CloudAccountState {
@@ -450,5 +451,10 @@ export function useCloudAccount(): CloudAccountState {
     loadGlobalDbFromCloud,
     publishGlobalDbToCloud,
     clearGlobalDbInCloud,
+    getAccessToken: async () => {
+      const token = await getValidAccessToken();
+      if (token) return token;
+      return forceRefreshAccessToken();
+    },
   };
 }

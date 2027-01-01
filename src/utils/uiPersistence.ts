@@ -15,8 +15,27 @@ const VALID_SECTIONS: ReadonlySet<NavSection> = new Set<NavSection>([
   'finances',
   'board',
   'editor',
+  'online',
   'save',
 ]);
+
+export function getChallengeCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('challenge')?.trim().toUpperCase();
+    if (fromQuery && /^[A-Z0-9]{4,10}$/.test(fromQuery)) {
+      return fromQuery;
+    }
+    const pathMatch = window.location.pathname.match(/^\/online\/([A-Za-z0-9]{4,10})\/?$/);
+    if (pathMatch?.[1]) {
+      return pathMatch[1].toUpperCase();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export interface PersistedUIState {
   lastCareerId: string | null;

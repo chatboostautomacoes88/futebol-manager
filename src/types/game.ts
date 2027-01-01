@@ -37,6 +37,7 @@ export type NavSection =
   | 'market'
   | 'finances'
   | 'board'
+  | 'online'
   | 'editor'
   | 'save';
 

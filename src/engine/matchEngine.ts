@@ -15,6 +15,7 @@ import {
   PressingStyle,
   StandingRow,
 } from '../types';
+import { OnlineTeamSnapshot } from '../types/online';
 import {
   FORMATION_SLOTS,
   MAX_BENCH_SIZE,
@@ -129,13 +130,22 @@ export interface TeamPowerProfile {
   possessionWeight: number;
 }
 
+export interface SimulateMinuteOptions {
+  /** Gerador pseudoaleatório determinístico opcional (padrão: Math.random) */
+  rng?: () => number;
+  /** Sobrescreve controle da IA por lado (usado em partidas online ao vivo) */
+  aiControlledSides?: { home: boolean; away: boolean };
+  /** Marca amistoso online isolado (lesões e cartões não afetam carreira) */
+  isOnlineFriendly?: boolean;
+}
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-function pickWeighted<T>(items: T[], weights: number[]): T {
+function pickWeighted<T>(items: T[], weights: number[], rng: () => number = Math.random): T {
   const total = weights.reduce((acc, w) => acc + Math.max(0.01, w), 0);
-  let roll = Math.random() * total;
+  let roll = rng() * total;
   for (let i = 0; i < items.length; i++) {
     roll -= Math.max(0.01, weights[i]);
     if (roll <= 0) return items[i];
@@ -564,6 +574,146 @@ export function createLiveMatchState(
 }
 
 /**
+ * Inicializa uma partida de Amistoso Online a partir de duas fotos congeladas (snapshots).
+ * Usa prefixos isolados (h__ / a__ e home:: / away::) para suportar até confrontos entre
+ * clubes idênticos sem colisão de IDs, preservando as carreiras originais intactas.
+ */
+export function createOnlineFriendlyLiveMatchState(
+  matchId: string,
+  hostSnapshot: OnlineTeamSnapshot,
+  guestSnapshot: OnlineTeamSnapshot
+): LiveMatchState {
+  const homeClubInternalId = `home::${hostSnapshot.club.id}`;
+  const awayClubInternalId = `away::${guestSnapshot.club.id}`;
+
+  const playersById: Record<string, Player> = {};
+  const liveEnergy: Record<string, number> = {};
+  const minutesPlayed: Record<string, number> = {};
+  const ratings: Record<string, number> = {};
+
+  const mapTeam = (
+    snapshot: OnlineTeamSnapshot,
+    prefix: 'h__' | 'a__',
+    internalClubId: string
+  ): LiveTeamState => {
+    const idMap = new Map<string, string>();
+    for (const p of snapshot.players) {
+      const namespacedId = `${prefix}${p.id}`;
+      idMap.set(p.id, namespacedId);
+      const clonedPlayer: Player = {
+        ...p,
+        id: namespacedId,
+        clubId: internalClubId,
+        lesionadoRodadas: 0,
+        suspensoRodadas: 0,
+        suspensoPorCompeticao: {},
+        atributos: {
+          ...p.atributos,
+          energia: clamp(p.atributos.energia, 15, 100),
+          moral: clamp(p.atributos.moral, 0, 100),
+        },
+        posicoesSecundarias: [...(p.posicoesSecundarias ?? [])],
+        estatisticas: {
+          jogos: 0,
+          gols: 0,
+          assistencias: 0,
+          cartoesAmarelos: 0,
+          cartoesVermelhos: 0,
+          notaMedia: 6.3,
+        },
+      };
+      playersById[namespacedId] = clonedPlayer;
+      liveEnergy[namespacedId] = clonedPlayer.atributos.energia;
+      minutesPlayed[namespacedId] = 0;
+      ratings[namespacedId] = 6.3;
+    }
+
+    const onPitchIds = snapshot.tatica.titularesIds
+      .map((id) => idMap.get(id))
+      .filter((id): id is string => Boolean(id))
+      .slice(0, 11);
+
+    const starterSet = new Set(onPitchIds);
+    const benchIds = (snapshot.tatica.reservasIds ?? [])
+      .map((id) => idMap.get(id))
+      .filter((id): id is string => Boolean(id && !starterSet.has(id)))
+      .slice(0, MAX_BENCH_SIZE);
+
+    return {
+      clubId: internalClubId,
+      clubNome: snapshot.club.nome,
+      clubSigla: snapshot.club.sigla,
+      tatica: {
+        formacao: snapshot.tatica.formacao,
+        mentalidade: snapshot.tatica.mentalidade,
+        estiloPasse: snapshot.tatica.estiloPasse ?? 'Misto',
+        marcacao: snapshot.tatica.marcacao ?? 'Normal',
+      },
+      onPitchIds,
+      benchIds,
+      subbedOutIds: [],
+      sentOffIds: [],
+      directRedSentOffIds: [],
+      injuredIds: {},
+      yellowCards: {},
+      substitutionsUsed: 0,
+      subWindowsUsed: 0,
+      lastSubWindowMinute: null,
+    };
+  };
+
+  const homeTeam = mapTeam(hostSnapshot, 'h__', homeClubInternalId);
+  const awayTeam = mapTeam(guestSnapshot, 'a__', awayClubInternalId);
+
+  return {
+    fixtureId: matchId,
+    competitionId: 'online-friendly',
+    rodada: 1,
+    data: new Date().toISOString().slice(0, 10),
+    estadio: hostSnapshot.club.estadio || 'Estádio Amistoso Online',
+    minuto: 0,
+    finalizado: false,
+    homeGols: 0,
+    awayGols: 0,
+    penaltisHome: null,
+    penaltisAway: null,
+    isKnockoutDecider: false,
+    firstLegHomeAgg: 0,
+    firstLegAwayAgg: 0,
+    home: homeTeam,
+    away: awayTeam,
+    playersById,
+    liveEnergy,
+    minutesPlayed,
+    ratings,
+    stats: {
+      posseHome: 50,
+      posseAway: 50,
+      finalizacoesHome: 0,
+      finalizacoesAway: 0,
+      chutesNoAlvoHome: 0,
+      chutesNoAlvoAway: 0,
+      xgHome: 0,
+      xgAway: 0,
+      faltasHome: 0,
+      faltasAway: 0,
+      escanteiosHome: 0,
+      escanteiosAway: 0,
+      cartoesAmarelosHome: 0,
+      cartoesAmarelosAway: 0,
+      cartoesVermelhosHome: 0,
+      cartoesVermelhosAway: 0,
+    },
+    possessionPointsHome: 1,
+    possessionPointsAway: 1,
+    eventos: [],
+    publico: Math.round((hostSnapshot.club.capacidadeEstadio || 32000) * 0.72),
+    renda: 0,
+    requiresUserAttention: null,
+  };
+}
+
+/**
  * Avalia se uma equipe pode realizar substituição segundo a regra oficial FIFA/CBF:
  * até 5 trocas distribuídas em no máximo 3 janelas com bola rolando (intervalo aos 45' não gasta janela,
  * e múltiplas substituições na mesma parada/minuto compartilham a mesma janela).
@@ -837,11 +987,19 @@ export function simulateNextMinute(
   prevState: LiveMatchState,
   homeClubReputation: number,
   awayClubReputation: number,
-  userClubId?: string
+  userClubId?: string,
+  options?: SimulateMinuteOptions
 ): LiveMatchState {
   if (prevState.finalizado || prevState.minuto >= 90) {
     return { ...prevState, finalizado: true };
   }
+  const rng = options?.rng ?? Math.random;
+  const isSideAiControlled = (side: 'home' | 'away'): boolean => {
+    if (options?.aiControlledSides) {
+      return Boolean(options.aiControlledSides[side]);
+    }
+    return prevState[side].clubId !== userClubId;
+  };
 
   const nextMinute = prevState.minuto + 1;
   let state: LiveMatchState = {
@@ -959,8 +1117,8 @@ export function simulateNextMinute(
   drainForSide(state.away, awayPower.staminaDrainFactor);
 
   // 2. Posse de bola ponderada no minuto
-  const noiseH = 0.88 + Math.random() * 0.24;
-  const noiseA = 0.88 + Math.random() * 0.24;
+  const noiseH = 0.88 + rng() * 0.24;
+  const noiseA = 0.88 + rng() * 0.24;
   state.possessionPointsHome += homePower.possessionWeight * noiseH;
   state.possessionPointsAway += awayPower.possessionWeight * noiseA;
   const totalPoss = state.possessionPointsHome + state.possessionPointsAway;
@@ -969,9 +1127,9 @@ export function simulateNextMinute(
 
   // 3. Simulação de jogada ofensiva / finalização (~26% de chance por minuto de ocorrer lance de ataque)
   const attackChance = 0.265;
-  if (Math.random() < attackChance) {
+  if (rng() < attackChance) {
     const homeShare = homePower.attack / (homePower.attack + awayPower.attack);
-    const attackingSide: 'home' | 'away' = Math.random() < homeShare ? 'home' : 'away';
+    const attackingSide: 'home' | 'away' = rng() < homeShare ? 'home' : 'away';
     const defendingSide: 'home' | 'away' = attackingSide === 'home' ? 'away' : 'home';
 
     const atkTeam = state[attackingSide];
@@ -998,7 +1156,7 @@ export function simulateNextMinute(
                   : 0.02;
         return posMult * (0.4 + p.atributos.ataque / 80);
       });
-      const shooter = pickWeighted(attackers, shooterWeights);
+      const shooter = pickWeighted(attackers, shooterWeights, rng);
 
       // Incrementa finalização e calcula xG calibrado com a probabilidade real do motor
       if (attackingSide === 'home') state.stats.finalizacoesHome++;
@@ -1023,7 +1181,7 @@ export function simulateNextMinute(
         state.eventos.length > 0 ? state.eventos[state.eventos.length - 1].minuto : -10;
       const canEmitFlavorChance = nextMinute - lastEventMinute >= 4;
 
-      if (Math.random() < onTargetProb) {
+      if (rng() < onTargetProb) {
         if (attackingSide === 'home') state.stats.chutesNoAlvoHome++;
         else state.stats.chutesNoAlvoAway++;
 
@@ -1035,10 +1193,10 @@ export function simulateNextMinute(
           state.playersById[defTeam.onPitchIds[0]];
 
         // Chance de gol quando vai no alvo (~27% base -> ~2.4 a 2.7 gols por jogo em média)
-        if (Math.random() < goalProb) {
+        if (rng() < goalProb) {
           // GOL!
-          const isPenalty = Math.random() < 0.09;
-          const isOwnGoal = !isPenalty && Math.random() < 0.03;
+          const isPenalty = rng() < 0.09;
+          const isOwnGoal = !isPenalty && rng() < 0.03;
 
           if (isPenalty) {
             // Ajusta xG desse chute para o valor real de cobrança de pênalti (0.76)
@@ -1052,7 +1210,7 @@ export function simulateNextMinute(
             const defenders = defTeam.onPitchIds
               .map((id) => state.playersById[id])
               .filter((p): p is Player => Boolean(p && p.posicao !== 'GOL'));
-            const unlucky = defenders[Math.floor(Math.random() * defenders.length)] ?? shooter;
+            const unlucky = defenders[Math.floor(rng() * defenders.length)] ?? shooter;
             state.ratings[unlucky.id] = clamp((state.ratings[unlucky.id] ?? 6.3) - 1.1, 4.0, 10.0);
             state.eventos.push({
               id: `ev-og-${nextMinute}-${unlucky.id}`,
@@ -1066,7 +1224,7 @@ export function simulateNextMinute(
           } else {
             // Assistente (74% dos gols de bola rolando têm assistência)
             let assister: Player | undefined;
-            if (!isPenalty && Math.random() < 0.74) {
+            if (!isPenalty && rng() < 0.74) {
               const possibleAssisters = attackers.filter((p) => p.id !== shooter.id && p.posicao !== 'GOL');
               if (possibleAssisters.length > 0) {
                 const assistWeights = possibleAssisters.map((p) => {
@@ -1080,7 +1238,7 @@ export function simulateNextMinute(
                           : 0.5;
                   return posMult * (0.4 + p.atributos.passe / 75);
                 });
-                assister = pickWeighted(possibleAssisters, assistWeights);
+                assister = pickWeighted(possibleAssisters, assistWeights, rng);
               }
             }
 
@@ -1115,11 +1273,11 @@ export function simulateNextMinute(
           if (defGk) {
             state.ratings[defGk.id] = clamp((state.ratings[defGk.id] ?? 6.3) + 0.25, 4.0, 10.0);
           }
-          if (Math.random() < 0.42) {
+          if (rng() < 0.42) {
             if (attackingSide === 'home') state.stats.escanteiosHome++;
             else state.stats.escanteiosAway++;
           }
-          if (defGk && (Math.random() < 0.28 || (canEmitFlavorChance && Math.random() < 0.45))) {
+          if (defGk && (rng() < 0.28 || (canEmitFlavorChance && rng() < 0.45))) {
             state.eventos.push({
               id: `ev-save-${nextMinute}-${defGk.id}-${state.eventos.length}`,
               minuto: nextMinute,
@@ -1132,14 +1290,14 @@ export function simulateNextMinute(
           }
         }
       } else {
-        const wonCorner = Math.random() < 0.28;
+        const wonCorner = rng() < 0.28;
         if (wonCorner) {
           if (attackingSide === 'home') state.stats.escanteiosHome++;
           else state.stats.escanteiosAway++;
         }
         // Comentário de lance de perigo / trave / pressão sem poluir o feed
-        if (canEmitFlavorChance && Math.random() < 0.36) {
-          const roll = Math.random();
+        if (canEmitFlavorChance && rng() < 0.36) {
+          const roll = rng();
           const desc =
             roll < 0.22
               ? `NA TRAVE! ${shooter.nome} (${atkTeam.clubNome}) solta a bomba de fora da área e carimba o poste!`
@@ -1165,7 +1323,7 @@ export function simulateNextMinute(
   // 4. Faltas e Cartões (Amarelos e Vermelhos — calibrados para média realista do Brasileirão)
   const checkFoulAndCard = (side: 'home' | 'away', foulFactor: number) => {
     const foulProb = 0.135 * foulFactor;
-    if (Math.random() >= foulProb) return;
+    if (rng() >= foulProb) return;
 
     if (side === 'home') state.stats.faltasHome++;
     else state.stats.faltasAway++;
@@ -1176,7 +1334,7 @@ export function simulateNextMinute(
       .filter((p): p is Player => Boolean(p && p.posicao !== 'GOL'));
     if (outfield.length === 0) return;
 
-    const cardRoll = Math.random();
+    const cardRoll = rng();
     if (cardRoll < 0.115) {
       // Cartão Amarelo (ou 2º Amarelo -> Vermelho).
       // Jogadores já amarelados jogam com cautela (peso 0.28x), evitando expulsões irreais.
@@ -1187,7 +1345,7 @@ export function simulateNextMinute(
         if (alreadyBooked && team.sentOffIds.length >= 2) return 0.01;
         return alreadyBooked ? baseWeight * 0.28 : baseWeight;
       });
-      const culprit = pickWeighted(outfield, weights);
+      const culprit = pickWeighted(outfield, weights, rng);
       const prevYellows = team.yellowCards[culprit.id] ?? 0;
 
       if (prevYellows >= 1) {
@@ -1208,7 +1366,9 @@ export function simulateNextMinute(
           clubId: team.clubId,
           playerId: culprit.id,
           playerNome: culprit.nome,
-          descricao: `Expulso! ${culprit.nome} (${team.clubNome}) recebe o segundo cartão amarelo (1 jogo de suspensão).`,
+          descricao: options?.isOnlineFriendly
+            ? `Expulso! ${culprit.nome} (${team.clubNome}) recebe o segundo cartão amarelo e deixa o amistoso.`
+            : `Expulso! ${culprit.nome} (${team.clubNome}) recebe o segundo cartão amarelo (1 jogo de suspensão).`,
         });
       } else {
         team.yellowCards[culprit.id] = 1;
@@ -1229,7 +1389,7 @@ export function simulateNextMinute(
       }
     } else if (cardRoll < 0.1178 && team.sentOffIds.length < 2) {
       // Vermelho Direto (~0.034 por time/jogo) -> 2 jogos de suspensão
-      const culprit = outfield[Math.floor(Math.random() * outfield.length)];
+      const culprit = outfield[Math.floor(rng() * outfield.length)];
       team.onPitchIds = team.onPitchIds.filter((id) => id !== culprit.id);
       team.sentOffIds.push(culprit.id);
       team.directRedSentOffIds = [...(team.directRedSentOffIds ?? []), culprit.id];
@@ -1245,7 +1405,9 @@ export function simulateNextMinute(
         clubId: team.clubId,
         playerId: culprit.id,
         playerNome: culprit.nome,
-        descricao: `Cartão vermelho direto! ${culprit.nome} (${team.clubNome}) é expulso e pegará 2 jogos de suspensão!`,
+        descricao: options?.isOnlineFriendly
+          ? `Cartão vermelho direto! ${culprit.nome} (${team.clubNome}) é expulso do amistoso!`
+          : `Cartão vermelho direto! ${culprit.nome} (${team.clubNome}) é expulso e pegará 2 jogos de suspensão!`,
       });
     }
   };
@@ -1267,7 +1429,7 @@ export function simulateNextMinute(
     const fatigueBoost =
       avgEnergy < 45 ? 3.2 : avgEnergy < 58 ? 2.2 : avgEnergy < 70 ? 1.45 : 1.0;
     const ageBoost = avgAge >= 31 ? 1.25 : avgAge >= 29 ? 1.1 : 1.0;
-    if (Math.random() >= 0.0017 * fatigueBoost * ageBoost) return;
+    if (rng() >= 0.0017 * fatigueBoost * ageBoost) return;
 
     const weights = active.map((p) => {
       const en = state.liveEnergy[p.id] ?? 80;
@@ -1276,11 +1438,11 @@ export function simulateNextMinute(
       const physW = p.atributos.fisico < 65 ? 1.3 : 1.0;
       return energyW * ageW * physW;
     });
-    const injuredPlayer = pickWeighted(active, weights);
+    const injuredPlayer = pickWeighted(active, weights, rng);
     const injuredEnergy = state.liveEnergy[injuredPlayer.id] ?? 75;
     const graveProb =
       0.24 + (injuredEnergy < 50 ? 0.16 : 0) + (injuredPlayer.idade >= 32 ? 0.1 : 0);
-    const severity: 'LEVE' | 'GRAVE' = Math.random() < graveProb ? 'GRAVE' : 'LEVE';
+    const severity: 'LEVE' | 'GRAVE' = rng() < graveProb ? 'GRAVE' : 'LEVE';
     team.injuredIds[injuredPlayer.id] = severity;
 
     state.eventos.push({
@@ -1297,7 +1459,7 @@ export function simulateNextMinute(
           : `${injuredPlayer.nome} (${team.clubNome}) sente um desconforto muscular em campo.`,
     });
 
-    if (team.clubId === userClubId) {
+    if (!isSideAiControlled(side)) {
       state.requiresUserAttention = `${injuredPlayer.nome} sofreu lesão ${
         severity === 'GRAVE' ? 'séria' : 'muscular'
       } aos ${nextMinute}'. Considere substituí-lo.`;
@@ -1311,13 +1473,13 @@ export function simulateNextMinute(
   // 6. Substituições automáticas da IA (respeitando até 5 trocas em 3 janelas + intervalo livre)
   const checkAiSub = (side: 'home' | 'away') => {
     const team = state[side];
-    if (team.clubId === userClubId) return;
+    if (!isSideAiControlled(side)) return;
     if (team.substitutionsUsed >= MAX_SUBSTITUTIONS) return;
     if (nextMinute === 60 || nextMinute === 72 || nextMinute === 82) {
-      if (Math.random() < 0.85) {
+      if (rng() < 0.85) {
         state = tryAiAutoSubstitution(state, side);
         // Possibilidade de troca dupla na mesma janela (como no futebol real)
-        if (nextMinute >= 72 && Math.random() < 0.45) {
+        if (nextMinute >= 72 && rng() < 0.45) {
           state = tryAiAutoSubstitution(state, side);
         }
       }

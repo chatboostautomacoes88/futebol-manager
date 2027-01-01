@@ -38,6 +38,7 @@ export const SECTION_TITLES: Record<NavSection, string> = {
   finances: 'Finanças do Clube',
   board: 'Diretoria & Metas',
   editor: 'Editor de Base (40 Clubes)',
+  online: 'Amistoso Online',
   save: 'Salvar / Carregar',
 };
 
