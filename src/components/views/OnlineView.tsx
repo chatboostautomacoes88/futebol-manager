@@ -363,11 +363,16 @@ export function OnlineView({
     [cloudUser, getAccessToken]
   );
 
+  const cloudUserId = cloudUser?.id ?? null;
+  const hadCloudUserRef = useRef(false);
+
   useEffect(() => {
-    if (cloudUser) {
+    if (cloudUserId) {
+      hadCloudUserRef.current = true;
       void loadOverview();
       void presence.refreshOpenRoomsAndInvites();
-    } else {
+    } else if (hadCloudUserRef.current) {
+      hadCloudUserRef.current = false;
       setRoom(null);
       setProfile(null);
       setHistory([]);
@@ -375,16 +380,16 @@ export function OnlineView({
       setDirectoryUsers([]);
       setPrivacySettings(null);
     }
-  }, [cloudUser, loadOverview]);
+  }, [cloudUserId, loadOverview, presence.refreshOpenRoomsAndInvites]);
 
   // Busca com debounce para "Desafiar usuário"
   useEffect(() => {
-    if (!cloudUser || room) return;
+    if (!cloudUserId || room) return;
     const t = setTimeout(() => {
       void loadDirectory(searchQuery);
     }, 220);
     return () => clearTimeout(t);
-  }, [cloudUser, room, searchQuery, loadDirectory, presence.onlineCount]);
+  }, [cloudUserId, room, searchQuery, loadDirectory, presence.onlineCount]);
 
   // Recarrega perfil e histórico automaticamente quando a partida terminar
   const prevRoomStatusRef = useRef<string | null>(null);
@@ -410,8 +415,8 @@ export function OnlineView({
       socketRef.current = null;
     }
 
-    if (!activeRoomCode || !cloudUser) {
-      setConnectionStatus('disconnected');
+    if (!activeRoomCode || !cloudUserId) {
+      setConnectionStatus((prev) => (prev === 'disconnected' ? prev : 'disconnected'));
       return;
     }
 
@@ -446,7 +451,7 @@ export function OnlineView({
         socketRef.current = null;
       }
     };
-  }, [activeRoomCode, cloudUser, getAccessToken, onShowToast]);
+  }, [activeRoomCode, cloudUserId, getAccessToken, onShowToast]);
 
   const enterRoomByCode = useCallback(
     async (rawCode: string) => {

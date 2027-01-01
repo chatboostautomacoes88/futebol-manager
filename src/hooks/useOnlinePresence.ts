@@ -101,10 +101,14 @@ export function useOnlinePresence({
   const socketRef = useRef<OnlinePresenceSocket | null>(null);
   const careerRef = useRef(career);
   careerRef.current = career;
+  const getAccessTokenRef = useRef(getAccessToken);
+  getAccessTokenRef.current = getAccessToken;
   const onMatchedRef = useRef(onRoomMatchedOrAccepted);
   onMatchedRef.current = onRoomMatchedOrAccepted;
   const onToastRef = useRef(onShowToast);
   onToastRef.current = onShowToast;
+  const cloudUserId = cloudUser?.id ?? null;
+  const hadUserRef = useRef(false);
 
   const presencePayload = useMemo(
     () =>
@@ -122,23 +126,27 @@ export function useOnlinePresence({
 
   // Conecta canal WebSocket global de presença/convites/fila/salas abertas enquanto logado
   useEffect(() => {
-    if (!cloudUser) {
+    if (!cloudUserId) {
       if (socketRef.current) {
         socketRef.current.close();
         socketRef.current = null;
       }
-      setConnected(false);
-      setOnlineCount(0);
-      setOpenRooms([]);
-      setReceivedInvites([]);
-      setSentInvites([]);
-      setQueue(EMPTY_QUEUE);
-      setQueueTimeoutMessage(null);
+      if (hadUserRef.current) {
+        hadUserRef.current = false;
+        setConnected(false);
+        setOnlineCount(0);
+        setOpenRooms([]);
+        setReceivedInvites([]);
+        setSentInvites([]);
+        setQueue(EMPTY_QUEUE);
+        setQueueTimeoutMessage(null);
+      }
       return;
     }
 
+    hadUserRef.current = true;
     const sock = new OnlinePresenceSocket({
-      getAccessToken,
+      getAccessToken: () => getAccessTokenRef.current(),
       getPresence: () => presencePayloadRef.current,
       onReady: (payload) => {
         setConnected(true);
@@ -178,10 +186,10 @@ export function useOnlinePresence({
         });
       },
       onInviteUpdated: (invite, room, message) => {
-        if (invite.toUserId === cloudUser.id) {
+        if (invite.toUserId === cloudUserId) {
           setReceivedInvites((prev) => upsertInvite(prev, invite));
         }
-        if (invite.fromUserId === cloudUser.id) {
+        if (invite.fromUserId === cloudUserId) {
           setSentInvites((prev) => upsertInvite(prev, invite));
         }
         if (message) {
@@ -211,14 +219,14 @@ export function useOnlinePresence({
         socketRef.current = null;
       }
     };
-  }, [cloudUser, getAccessToken]);
+  }, [cloudUserId]);
 
   // Atualiza presença quando o técnico muda de clube, escalação ou carreira ativa
   useEffect(() => {
-    if (!cloudUser) return;
+    if (!cloudUserId) return;
     socketRef.current?.updatePresence(presencePayload);
   }, [
-    cloudUser,
+    cloudUserId,
     presencePayload.managerName,
     presencePayload.club?.id,
     presencePayload.club?.nome,

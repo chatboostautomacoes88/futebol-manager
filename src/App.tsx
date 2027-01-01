@@ -3533,7 +3533,7 @@ export default function App() {
                 setAuthModalMode('login');
                 setAuthModalOpen(true);
               }}
-              onShowToast={(msg) => showToast(msg)}
+              onShowToast={showToast}
             />
           )}
 

@@ -433,6 +433,12 @@ export function useCloudAccount(): CloudAccountState {
     return res.ok ? { ok: true } : { ok: false, error: res.error };
   }, [getValidAccessToken, user?.isAdmin]);
 
+  const getAccessToken = useCallback(async (): Promise<string | null> => {
+    const token = await getValidAccessToken();
+    if (token) return token;
+    return forceRefreshAccessToken();
+  }, [getValidAccessToken, forceRefreshAccessToken]);
+
   return {
     user,
     isAdmin: Boolean(user?.isAdmin),
@@ -451,10 +457,6 @@ export function useCloudAccount(): CloudAccountState {
     loadGlobalDbFromCloud,
     publishGlobalDbToCloud,
     clearGlobalDbInCloud,
-    getAccessToken: async () => {
-      const token = await getValidAccessToken();
-      if (token) return token;
-      return forceRefreshAccessToken();
-    },
+    getAccessToken,
   };
 }
