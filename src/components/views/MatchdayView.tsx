@@ -69,6 +69,7 @@ interface MatchdayViewProps {
   userClub: Club;
   seasonComplete?: boolean;
   onCommitMatchResult: (result: LiveMatchState) => void;
+  onAdvanceDate?: () => void;
   onNavigate: (section: NavSection) => void;
   onOpenSeasonSummary?: () => void;
 }
@@ -91,6 +92,7 @@ export function MatchdayView({
   userClub,
   seasonComplete,
   onCommitMatchResult,
+  onAdvanceDate,
   onNavigate,
   onOpenSeasonSummary,
 }: MatchdayViewProps) {
@@ -734,6 +736,23 @@ export function MatchdayView({
                 </div>
               </div>
             </div>
+
+            {onAdvanceDate && career.temporada.dataAtual < nextFixture.data && (
+              <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-400">
+                  Próximo compromisso em{' '}
+                  <strong className="font-mono text-slate-200">{formatDateBR(nextFixture.data)}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={onAdvanceDate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-semibold transition-colors cursor-pointer"
+                >
+                  <FastForward className="w-3.5 h-3.5" aria-hidden="true" />
+                  Avançar data
+                </button>
+              </div>
+            )}
 
             <div className="pt-2 border-t border-slate-800/70 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
               <button

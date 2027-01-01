@@ -7,7 +7,6 @@ import {
   Check,
   Database,
   Dumbbell,
-  FastForward,
   LayoutDashboard,
   LayoutGrid,
   Loader2,
@@ -37,14 +36,6 @@ export interface NavAlertCounts {
 
 export type SaveSyncStatus = 'saved' | 'saving' | 'error';
 
-export type ContextualActionKind = 'season-summary' | 'matchday' | 'sim-round' | 'advance-date';
-
-export interface ContextualActionConfig {
-  kind: ContextualActionKind;
-  label: string;
-  onClick: () => void;
-}
-
 interface MobileBottomNavProps {
   club: Club;
   managerName: string;
@@ -56,7 +47,6 @@ interface MobileBottomNavProps {
   cloudUser: CloudUser | null;
   muted: boolean;
   onToggleMute: () => void;
-  contextualAction: ContextualActionConfig | null;
   moreOpen: boolean;
   onSetMoreOpen: (open: boolean) => void;
   onSelectSection: (section: NavSection) => void;
@@ -96,7 +86,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   cloudUser,
   muted,
   onToggleMute,
-  contextualAction,
   moreOpen,
   onSetMoreOpen,
   onSelectSection,
@@ -268,38 +257,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   return (
     <>
-      {/* Contextual Floating Action above floating tab bar (glides smoothly when dock hides) */}
-      {contextualAction && !moreOpen && (
-        <div
-          className={`md:hidden fixed right-3.5 z-30 pointer-events-none transition-all duration-300 ease-out ${
-            isDockShown
-              ? 'bottom-[calc(5.85rem+env(safe-area-inset-bottom))]'
-              : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={contextualAction.onClick}
-            className={`pointer-events-auto min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold shadow-xl border transition-all active:scale-[0.97] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
-              contextualAction.kind === 'season-summary'
-                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-300 shadow-amber-500/25'
-                : contextualAction.kind === 'matchday'
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-400 shadow-emerald-500/25'
-                  : 'bg-[#162033]/95 hover:bg-[#1E2B44] text-slate-100 border-emerald-500/45 shadow-black/50 backdrop-blur-md'
-            }`}
-          >
-            {contextualAction.kind === 'season-summary' ? (
-              <Trophy className="w-4 h-4 shrink-0" aria-hidden="true" />
-            ) : contextualAction.kind === 'matchday' ? (
-              <Play className="w-4 h-4 shrink-0 fill-current" aria-hidden="true" />
-            ) : (
-              <FastForward className="w-4 h-4 shrink-0 text-emerald-400" aria-hidden="true" />
-            )}
-            <span>{contextualAction.label}</span>
-          </button>
-        </div>
-      )}
-
       {/* Floating Bottom Navigation Dock — Mobile (< md), hides on scroll down and reveals on scroll up */}
       <nav
         aria-label="Navegação principal"
@@ -651,7 +608,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                   </button>
                 )}
 
-                <PWAInstallButton variant="sidebar" />
+                <PWAInstallButton
+                  variant="sidebar"
+                  onAfterAction={() => onSetMoreOpen(false)}
+                />
               </section>
 
               {/* Account / Admin Block */}

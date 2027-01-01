@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -7,7 +7,9 @@ import {
   ChevronRight,
   ChevronUp,
   Eye,
+  Info,
   Loader2,
+  MapPin,
   Trophy,
   Upload,
   X,
@@ -36,6 +38,11 @@ import { CompetitionBadge, CompetitionTrophyIcon } from '../CompetitionBadge';
 import { PlayerAvatar } from '../PlayerAvatar';
 import { ScrollableTabs } from '../ScrollableTabs';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
+import {
+  buildOrderedCompetitionRail,
+  ClubCompStatusTone,
+  getUserClubCompetitionStatus,
+} from './competitionRailHelpers';
 
 interface CompetitionsViewProps {
   career: CareerSave;
@@ -80,7 +87,9 @@ export function CompetitionsView({
   const [logoError, setLogoError] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [otherEstaduaisOpen, setOtherEstaduaisOpen] = useState(false);
   const [dismissedRegenBanner, setDismissedRegenBanner] = useState(false);
+  const railCardRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
   const clubMap = useMemo(
     () => buildAllClubsMap(career.clubes, career.clubesAuxiliares),
@@ -115,6 +124,55 @@ export function CompetitionsView({
       career.temporada.competicoes[0],
     [career.temporada.competicoes, activeCompId, userClub.divisao]
   );
+
+  // Competições exibidas diretamente no trilho horizontal (principais + estadual do clube + estadual escolhido em "Outros Estaduais")
+  const railItems = useMemo(() => {
+    const base = [...primaryComps];
+    if (userEstadualComp && !base.some((c) => c.id === userEstadualComp.id)) {
+      base.push(userEstadualComp);
+    }
+    if (
+      activeComp.categoria === 'ESTADUAL' &&
+      !base.some((c) => c.id === activeComp.id)
+    ) {
+      base.push(activeComp);
+    }
+    return buildOrderedCompetitionRail(base, career, userClub, userEstadualComp?.id);
+  }, [primaryComps, userEstadualComp, activeComp, career, userClub]);
+
+  const otherEstadualComps = useMemo(
+    () => estadualComps.filter((c) => c.id !== userEstadualComp?.id),
+    [estadualComps, userEstadualComp?.id]
+  );
+
+  // Ao selecionar uma competição, centraliza suavemente seu card no trilho horizontal
+  useEffect(() => {
+    const el = railCardRefs.current.get(activeComp.id);
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({
+      behavior: reduced ? 'auto' : 'smooth',
+      inline: 'center',
+      block: 'nearest',
+    });
+  }, [activeComp.id]);
+
+  // Trava scroll do fundo e fecha com ESC quando o seletor de Outros Estaduais abre
+  useEffect(() => {
+    if (!otherEstaduaisOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOtherEstaduaisOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [otherEstaduaisOpen]);
 
   const isGroupStageComp = Boolean(
     activeComp.grupos && Object.keys(activeComp.grupos).length > 0
@@ -450,8 +508,26 @@ export function CompetitionsView({
 
   const regenNotice = career.temporada.tabelaEquilibradaRegenerada;
 
+  const statusBadgeClass = (tone: ClubCompStatusTone, isActive: boolean): string => {
+    if (tone === 'champion') {
+      return 'bg-amber-500/20 text-amber-300 border border-amber-500/35';
+    }
+    if (tone === 'active') {
+      return isActive
+        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+        : 'bg-emerald-500/12 text-emerald-300 border border-emerald-500/25';
+    }
+    if (tone === 'eliminated') {
+      return 'bg-rose-500/15 text-rose-300 border border-rose-500/30';
+    }
+    if (tone === 'ended') {
+      return 'bg-slate-800 text-slate-300 border border-slate-700/80';
+    }
+    return 'bg-slate-900/90 text-slate-400 border border-slate-800';
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-3 sm:space-y-4">
       {/* Changelog da Tabela (aviso automático se save antigo não iniciado foi regenerado) */}
       {regenNotice && !dismissedRegenBanner && (
         <section
@@ -473,80 +549,94 @@ export function CompetitionsView({
         </section>
       )}
 
-      {/* Competition Selector & Sub-Tab Header */}
-      <section className="bg-[#121824] border border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-3.5">
-        {/* Visual Trophy Competition Selector Grid */}
-        <div className="grid grid-cols-3 sm:grid-cols-5 xl:grid-cols-9 gap-2">
-          {primaryComps.map((comp) => {
+      {/* 1. TRILHO HORIZONTAL DE COMPETIÇÕES (encaixe suave, nomes inteiros, próximo card visível na borda) */}
+      <section aria-label="Selecionar competição" className="min-w-0">
+        <div className="flex items-stretch gap-2 overflow-x-auto scrollbar-none snap-x snap-mandatory scroll-pl-1 py-0.5">
+          {railItems.map(({ comp, status }) => {
             const isActive = activeComp.id === comp.id;
             return (
               <button
                 key={comp.id}
+                ref={(node) => {
+                  if (node) {
+                    railCardRefs.current.set(comp.id, node);
+                  } else {
+                    railCardRefs.current.delete(comp.id);
+                  }
+                }}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => setActiveCompId(comp.id)}
-                className={`group flex flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl border text-center transition-all cursor-pointer ${
+                className={`group w-[122px] sm:w-[136px] shrink-0 snap-start flex flex-col items-center justify-between gap-1.5 px-2 py-2.5 rounded-xl border text-center transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-emerald-500/15 border-emerald-400/70 ring-1 ring-emerald-500/30 shadow-sm'
-                    : 'bg-[#0B0F17] border-slate-800/90 hover:border-slate-700 hover:bg-[#101623]'
+                    ? 'bg-emerald-500/15 border-emerald-400/75 ring-1 ring-emerald-500/35 shadow-sm'
+                    : 'bg-[#121824] border-slate-800/90 hover:border-slate-700 hover:bg-[#161E2E]'
                 }`}
               >
                 <CompetitionTrophyIcon competition={comp} size="md" />
                 <span
-                  className={`text-xs leading-tight line-clamp-1 ${
-                    isActive ? 'font-bold text-emerald-300' : 'font-medium text-slate-300 group-hover:text-white'
+                  className={`text-[11px] leading-tight min-h-[26px] flex items-center justify-center break-words ${
+                    isActive
+                      ? 'font-bold text-emerald-200'
+                      : 'font-semibold text-slate-200 group-hover:text-white'
                   }`}
                 >
                   {comp.nomeCurto}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium leading-none whitespace-nowrap ${statusBadgeClass(
+                    status.tone,
+                    isActive
+                  )}`}
+                >
+                  {status.label}
                 </span>
               </button>
             );
           })}
 
-          {userEstadualComp && (
+          {/* Último item do trilho: Outros Estaduais (abre seletor discreto sem ocupar linha própria) */}
+          {estadualComps.length > 1 && (
             <button
               type="button"
-              onClick={() => setActiveCompId(userEstadualComp.id)}
-              className={`group flex flex-col items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl border text-center transition-all cursor-pointer ${
-                activeComp.id === userEstadualComp.id
-                  ? 'bg-emerald-500/15 border-emerald-400/70 ring-1 ring-emerald-500/30 shadow-sm'
-                  : 'bg-[#0B0F17] border-slate-800/90 hover:border-slate-700 hover:bg-[#101623]'
-              }`}
+              onClick={() => setOtherEstaduaisOpen(true)}
+              className="group w-[122px] sm:w-[136px] shrink-0 snap-start flex flex-col items-center justify-between gap-1.5 px-2 py-2.5 rounded-xl border border-dashed border-slate-700/90 bg-[#0E131E] hover:bg-[#151D2C] hover:border-slate-600 text-center transition-colors cursor-pointer"
             >
-              <CompetitionTrophyIcon competition={userEstadualComp} size="md" />
-              <div className="min-w-0 max-w-full">
-                <div
-                  className={`text-xs leading-tight truncate ${
-                    activeComp.id === userEstadualComp.id
-                      ? 'font-bold text-emerald-300'
-                      : 'font-medium text-slate-300 group-hover:text-white'
-                  }`}
-                >
-                  {userEstadualComp.nomeCurto}
-                </div>
-                <div className="text-[10px] text-slate-500 leading-none mt-0.5">Seu Estadual</div>
-              </div>
+              <span className="w-9 h-9 rounded-lg bg-slate-800/90 border border-slate-700/80 flex items-center justify-center text-sky-400 shrink-0">
+                <MapPin className="w-4 h-4" aria-hidden="true" />
+              </span>
+              <span className="text-[11px] font-semibold leading-tight text-slate-200 group-hover:text-white min-h-[26px] flex items-center justify-center">
+                Outros Estaduais
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-slate-800/90 border border-slate-700/80 text-[10px] font-mono text-slate-300 leading-none whitespace-nowrap">
+                {otherEstadualComps.length} torneios
+              </span>
             </button>
           )}
         </div>
+      </section>
 
-        {/* Active Competition Banner + Other Estaduais Selector */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2.5 border-t border-slate-800/80">
-          <div className="flex items-center gap-3 min-w-0">
-            <CompetitionTrophyIcon competition={activeComp} size="lg" />
+      {/* 2. CABEÇALHO COMPACTO DA COMPETIÇÃO ATIVA + ABAS SEM CORTE */}
+      <section className="bg-[#121824] border border-slate-800 rounded-2xl p-3 sm:p-4 space-y-2.5">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="sm:hidden shrink-0">
+              <CompetitionTrophyIcon competition={activeComp} size="md" />
+            </div>
+            <div className="hidden sm:block shrink-0">
+              <CompetitionTrophyIcon competition={activeComp} size="lg" />
+            </div>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-slate-100 leading-snug">
+              <h2 className="text-sm sm:text-base font-bold text-slate-100 leading-snug break-words">
                 {activeComp.nome}
               </h2>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 mt-0.5 tabular-nums">
-                <CompetitionBadge competition={activeComp} size="xs" />
-                {activeComp.formato && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeComp.formato}</span>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
-                <span>{activeComp.faseAtual ?? `Rodada ${activeComp.rodadaAtual}/${activeComp.totalRodadas}`}</span>
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-400 mt-0.5 tabular-nums">
+                {activeComp.formato && <span>{activeComp.formato}</span>}
+                {activeComp.formato && <span aria-hidden="true">·</span>}
+                <span>
+                  {activeComp.faseAtual ??
+                    `Rodada ${activeComp.rodadaAtual}/${activeComp.totalRodadas}`}
+                </span>
                 {activeComp.clubIds.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -557,41 +647,23 @@ export function CompetitionsView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setChangelogOpen((v) => !v)}
-              className={`px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                changelogOpen
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                  : 'bg-[#0B0F17] border-slate-700 text-slate-300 hover:text-white hover:border-slate-600'
-              }`}
-              aria-expanded={changelogOpen}
-            >
-              Notas da Tabela
-            </button>
-
-            {estadualComps.length > 0 && (
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[11px] text-slate-500 hidden sm:inline">Estaduais:</span>
-                <select
-                  value={activeComp.categoria === 'ESTADUAL' ? activeComp.id : ''}
-                  onChange={(e) => {
-                    if (e.target.value) setActiveCompId(e.target.value);
-                  }}
-                  aria-label="Selecionar campeonato estadual"
-                  className="w-full sm:w-auto bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
-                >
-                  <option value="">Outros Estaduais ({estadualComps.length})</option>
-                  {estadualComps.map((est) => (
-                    <option key={est.id} value={est.id}>
-                      {est.nomeCurto} {est.clubIds.includes(userClub.id) ? '(Seu Clube)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
+          {/* Notas da Tabela discreto no canto superior direito, sem competir com as abas */}
+          <button
+            type="button"
+            onClick={() => setChangelogOpen((v) => !v)}
+            aria-expanded={changelogOpen}
+            aria-label="Notas da Tabela"
+            title="Notas da Tabela"
+            className={`min-h-[34px] px-2 sm:px-2.5 py-1.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+              changelogOpen
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-100 hover:border-slate-700'
+            }`}
+          >
+            <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Notas da Tabela</span>
+            <span className="sm:hidden">Notas</span>
+          </button>
         </div>
 
         {changelogOpen && (
@@ -617,80 +689,88 @@ export function CompetitionsView({
           </div>
         )}
 
-        {/* Sub-Tabs */}
-        <ScrollableTabs
-          fadeBgClass="from-[#121824]"
-          className="border-t border-slate-800/80 pt-3"
-          ariaLabel="Abas da competição"
+        {/* Abas da competição: rótulos curtos e inteiros em 360px, sem setas tampando texto */}
+        <div
+          role="tablist"
+          aria-label="Abas da competição"
+          className="border-t border-slate-800/80 pt-2.5 flex items-center gap-1 overflow-x-auto scrollbar-none"
         >
-          <div className="flex items-center gap-1 min-w-max">
-            {!isPureKnockout && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('standings')}
-                className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'standings'
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-                }`}
-              >
-                {isGroupStageComp ? 'Fase de Grupos' : 'Classificação'}
-              </button>
-            )}
-
-            {hasKnockoutPhase && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('knockout')}
-                className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'knockout'
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-                }`}
-              >
-                Chaveamento &amp; Mata-Mata
-              </button>
-            )}
-
+          {!isPureKnockout && (
             <button
               type="button"
-              onClick={() => setActiveTab('scorers')}
-              className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'scorers'
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              role="tab"
+              aria-selected={activeTab === 'standings'}
+              onClick={() => setActiveTab('standings')}
+              className={`flex-auto sm:flex-none min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'standings'
+                  ? 'bg-emerald-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              Artilharia &amp; Líderes
+              {isGroupStageComp ? 'Grupos' : 'Classificação'}
             </button>
+          )}
 
-            {(activeComp.tipo === 'LEAGUE' || isGroupStageComp || isSingleTableEstadual) && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('matches')}
-                className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === 'matches'
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-                }`}
-              >
-                Jogos da Rodada
-              </button>
-            )}
-
+          {hasKnockoutPhase && (
             <button
               type="button"
-              onClick={() => setActiveTab('history')}
-              className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'history'
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+              role="tab"
+              aria-selected={activeTab === 'knockout'}
+              onClick={() => setActiveTab('knockout')}
+              className={`flex-auto sm:flex-none min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'knockout'
+                  ? 'bg-emerald-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
               }`}
             >
-              Troféus &amp; Histórico{historyList.length > 0 ? ` (${historyList.length})` : ''}
+              Mata-Mata
             </button>
-          </div>
-        </ScrollableTabs>
+          )}
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'scorers'}
+            onClick={() => setActiveTab('scorers')}
+            className={`flex-auto sm:flex-none min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'scorers'
+                ? 'bg-emerald-500 text-slate-950 font-bold'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            Artilharia
+          </button>
+
+          {(activeComp.tipo === 'LEAGUE' || isGroupStageComp || isSingleTableEstadual) && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'matches'}
+              onClick={() => setActiveTab('matches')}
+              className={`flex-auto sm:flex-none min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'matches'
+                  ? 'bg-emerald-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+              }`}
+            >
+              Jogos
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
+            onClick={() => setActiveTab('history')}
+            className={`flex-auto sm:flex-none min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'history'
+                ? 'bg-emerald-500 text-slate-950 font-bold'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            Histórico{historyList.length > 0 ? ` (${historyList.length})` : ''}
+          </button>
+        </div>
       </section>
 
       {/* Champion Banner if competition is concluded */}
@@ -2144,6 +2224,90 @@ export function CompetitionsView({
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Folha deslizante: Outros Estaduais (acessível no fim do trilho horizontal) */}
+      {otherEstaduaisOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="other-estaduais-title"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
+            onClick={() => setOtherEstaduaisOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-full sm:max-w-md bg-[#0E131E] border-t sm:border border-slate-700/90 rounded-t-3xl sm:rounded-2xl max-h-[84dvh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0" aria-hidden="true">
+              <div className="w-10 h-1 rounded-full bg-slate-700" />
+            </div>
+
+            <div className="px-4 pt-1.5 sm:pt-4 pb-3 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <MapPin className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                <h3 id="other-estaduais-title" className="text-sm font-bold text-slate-100">
+                  Campeonatos Estaduais ({estadualComps.length})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOtherEstaduaisOpen(false)}
+                aria-label="Fechar estaduais"
+                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pb-4 space-y-1.5">
+              {estadualComps.map((est) => {
+                const estStatus = getUserClubCompetitionStatus(
+                  est,
+                  career.temporada.partidas,
+                  userClub
+                );
+                const isSelected = activeComp.id === est.id;
+                return (
+                  <button
+                    key={est.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveCompId(est.id);
+                      setOtherEstaduaisOpen(false);
+                    }}
+                    className={`w-full min-h-[54px] px-3 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-emerald-500/15 border-emerald-400/60'
+                        : 'bg-[#121824] border-slate-800/90 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <CompetitionTrophyIcon competition={est} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-100 leading-snug">
+                          {est.nomeCurto}
+                        </div>
+                        <div className="text-[11px] text-slate-400 leading-tight">
+                          {est.clubIds.length} clubes · {est.faseAtual ?? `Rodada ${est.rodadaAtual}/${est.totalRodadas}`}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-medium whitespace-nowrap shrink-0 ${statusBadgeClass(
+                        estStatus.tone,
+                        isSelected
+                      )}`}
+                    >
+                      {estStatus.label}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

@@ -168,10 +168,10 @@ export function LoanOutModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-[#121824] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-xl w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="p-5 border-b border-slate-800 bg-[#151D2C] flex items-start justify-between gap-4">
+        <div className="p-4 sm:p-5 border-b border-slate-800 bg-[#151D2C] flex items-start justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3.5 min-w-0">
             <PlayerAvatar player={player} club={userClub} size="lg" />
             <div className="min-w-0">
@@ -210,7 +210,7 @@ export function LoanOutModal({
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto flex-1 space-y-5">
+        <div className="p-4 sm:p-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto overscroll-contain flex-1 min-h-0 space-y-5">
           {!windowStatus.isMarketOpen ? (
             <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 space-y-3 text-xs text-amber-200">
               <div className="flex items-start gap-2.5">

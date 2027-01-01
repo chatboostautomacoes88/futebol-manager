@@ -316,6 +316,10 @@ export interface Player {
   /** Multa rescisória contratual (em R$). Quando ausente, calculada de forma determinística pelo motor. */
   clausulaRescisaoBRL?: number;
   listadoTransferencia: boolean;
+  /** Data ISO (YYYY-MM-DD) em que o atleta foi colocado na lista de transferências */
+  listadoEmData?: string;
+  /** Valor pedido definido pelo técnico ao listar o atleta (em R$) */
+  valorPedidoBRL?: number;
   listadoEmprestimo?: boolean;
   lesionadoRodadas: number;
   lesaoGravidade?: PlayerInjurySeverity;

@@ -111,7 +111,6 @@ import { NewGameScreen } from './components/NewGameScreen';
 import { Sidebar } from './components/Sidebar';
 import { SECTION_TITLES, TopBar } from './components/TopBar';
 import {
-  ContextualActionConfig,
   MobileBottomNav,
   SaveSyncStatus,
 } from './components/MobileBottomNav';
@@ -939,7 +938,10 @@ export default function App() {
     tutorial.advanceFromStep('setup_xi');
   };
 
-  const handleToggleTransferList = (playerId: string) => {
+  const handleToggleTransferList = (
+    playerId: string,
+    options?: { askingPriceBRL?: number; forceList?: boolean }
+  ) => {
     if (!career) return;
     const targetPlayer = career.jogadores.find((p) => p.id === playerId);
     if (!targetPlayer) return;
@@ -947,7 +949,30 @@ export default function App() {
       showToast('Este atleta possui vínculo de empréstimo ativo e não pode ser listado para venda.');
       return;
     }
-    const willList = !targetPlayer.listadoTransferencia;
+
+    const windowStatus = getTransferWindowStatus(career.temporada.dataAtual);
+    const isPriceUpdateOnly = Boolean(options?.forceList && targetPlayer.listadoTransferencia);
+    const willList = options?.forceList ? true : !targetPlayer.listadoTransferencia;
+
+    if (willList && !isPriceUpdateOnly && !windowStatus.isMarketOpen) {
+      showToast(
+        `Janela fechada — você poderá listar jogadores quando ela reabrir em ${windowStatus.nextOpenDateBR}.`
+      );
+      return;
+    }
+
+    const nextAskingPrice = willList
+      ? Math.max(
+          50_000,
+          Math.round(
+            (options?.askingPriceBRL && options.askingPriceBRL > 0
+              ? options.askingPriceBRL
+              : targetPlayer.valorPedidoBRL && targetPlayer.valorPedidoBRL > 0
+                ? targetPlayer.valorPedidoBRL
+                : targetPlayer.valorMercado) / 50_000
+          ) * 50_000
+        )
+      : undefined;
 
     const updatedPlayers = career.jogadores.map((p) =>
       p.id === playerId
@@ -955,25 +980,38 @@ export default function App() {
             ...p,
             listadoTransferencia: willList,
             listadoEmprestimo: willList ? false : p.listadoEmprestimo,
+            listadoEmData: willList
+              ? p.listadoEmData ?? career.temporada.dataAtual
+              : undefined,
+            valorPedidoBRL: nextAskingPrice,
           }
         : p
     );
 
     let nextOffers = career.propostasRecebidas ?? [];
     let nextNews = career.noticias ?? [];
-    let toastMsg = willList
-      ? `${targetPlayer.nome} listado no mercado de transferências.`
-      : `${targetPlayer.nome} retirado da lista de transferências.`;
+    let toastMsg = isPriceUpdateOnly
+      ? `Valor pedido por ${targetPlayer.nome} atualizado para ${formatCurrencyBRL(nextAskingPrice ?? targetPlayer.valorMercado, true)}.`
+      : willList
+        ? `${targetPlayer.nome} listado por ${formatCurrencyBRL(nextAskingPrice ?? targetPlayer.valorMercado, true)}.`
+        : `${targetPlayer.nome} retirado da lista de transferências.`;
 
     if (
       willList &&
+      !isPriceUpdateOnly &&
       targetPlayer.clubId === career.clubIdUsuario &&
-      getTransferWindowStatus(career.temporada.dataAtual).isMarketOpen
+      windowStatus.isMarketOpen
     ) {
       const tempCareer: CareerSave = { ...career, jogadores: updatedPlayers };
       const generated = createIncomingOffersForListedPlayer(
         tempCareer,
-        { ...targetPlayer, listadoTransferencia: true, listadoEmprestimo: false },
+        {
+          ...targetPlayer,
+          listadoTransferencia: true,
+          listadoEmprestimo: false,
+          listadoEmData: career.temporada.dataAtual,
+          valorPedidoBRL: nextAskingPrice,
+        },
         1
       );
       if (generated.offers.length > 0) {
@@ -982,7 +1020,7 @@ export default function App() {
         const buyer = career.clubes.find((c) => c.id === generated.offers[0].buyerClubId);
         toastMsg = `${targetPlayer.nome} listado! ${
           buyer ? buyer.nome : 'Um clube'
-        } já demonstrou interesse — confira na aba Propostas.`;
+        } enviou proposta — confira em Propostas.`;
         soundEngine.playNotificationPing();
       }
     }
@@ -3133,51 +3171,6 @@ export default function App() {
       ? career.temporada.rodadaAtualSerieA
       : career.temporada.rodadaAtualSerieB;
 
-  // Ação contextual flutuante no mobile (não duplica quando a própria tela já destaca a ação nem cobre o DM no Elenco)
-  const mobileContextualAction: ContextualActionConfig | null = (() => {
-    if (
-      activeSection === 'overview' ||
-      activeSection === 'matchday' ||
-      activeSection === 'squad' ||
-      career.diretoria?.demitido
-    ) {
-      return null;
-    }
-    if (seasonComplete) {
-      return {
-        kind: 'season-summary',
-        label: 'Virada de Temporada',
-        onClick: () => setSeasonSummaryOpen(true),
-      };
-    }
-    if (nextUserFixture && career.temporada.dataAtual < nextUserFixture.data) {
-      return {
-        kind: 'advance-date',
-        label: 'Avançar data',
-        onClick: handleAdvanceDate,
-      };
-    }
-    if (activeSection === 'calendar' || activeSection === 'competitions') {
-      return {
-        kind: 'sim-round',
-        label: 'Simular rodada',
-        onClick: handleSimulateRound,
-      };
-    }
-    if (nextUserFixture) {
-      return {
-        kind: 'matchday',
-        label: 'Ir para o jogo',
-        onClick: () => navigateToSection('matchday'),
-      };
-    }
-    return {
-      kind: 'sim-round',
-      label: 'Simular rodada',
-      onClick: handleSimulateRound,
-    };
-  })();
-
   return (
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex overflow-x-clip">
       <a
@@ -3235,13 +3228,7 @@ export default function App() {
 
         <main
           id="main-content"
-          className={`flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0 ${
-            activeSection === 'squad'
-              ? 'pb-[calc(6.75rem+env(safe-area-inset-bottom))] md:pb-8'
-              : mobileContextualAction
-                ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] md:pb-6'
-                : 'pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-6'
-          }`}
+          className="flex-1 p-3.5 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0 pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:pb-8"
         >
           {tutorial.visible && !career.diretoria?.demitido && (
             <InCareerTutorialBanner
@@ -3283,6 +3270,7 @@ export default function App() {
               userClub={userClub}
               seasonComplete={seasonComplete}
               onCommitMatchResult={handleCommitMatchResult}
+              onAdvanceDate={handleAdvanceDate}
               onNavigate={navigateToSection}
               onOpenSeasonSummary={() => setSeasonSummaryOpen(true)}
             />
@@ -3534,7 +3522,7 @@ export default function App() {
         />
       )}
 
-      {/* Mobile Fixed Bottom Navigation Bar + Contextual Floating Action + "Mais" Bottom Sheet */}
+      {/* Mobile Fixed Bottom Navigation Bar + "Mais" Bottom Sheet */}
       <MobileBottomNav
         club={userClub}
         managerName={career.nomeTecnico}
@@ -3546,7 +3534,6 @@ export default function App() {
         cloudUser={cloud.user}
         muted={soundSettings.muted}
         onToggleMute={soundSettings.toggleMute}
-        contextualAction={mobileContextualAction}
         moreOpen={moreSheetOpen}
         onSetMoreOpen={setMoreSheetOpen}
         onSelectSection={navigateToSection}

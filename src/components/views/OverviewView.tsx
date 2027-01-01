@@ -5,7 +5,6 @@ import {
   Camera,
   Check,
   Loader2,
-  Newspaper,
   Trophy,
   X,
 } from 'lucide-react';
@@ -14,7 +13,6 @@ import {
   computeClubSquadSummary,
   formatCurrencyBRL,
   formatDateBR,
-  formatDateShortBR,
   formatNumberBR,
   getOverallTextColor,
   getPositionTextColor,
@@ -23,12 +21,11 @@ import { prepareImageUrlForSave, useDebouncedImagePreview } from '../../engine/i
 import { buildAllClubsMap } from '../../engine/clubResolver';
 import { syncCareerFinancialHealth } from '../../engine/financeEngine';
 import { ensureCareerBoardState, getBoardDifficultyProfile } from '../../engine/boardEngine';
-import { deduplicateNewsFeed } from '../../engine/newsFeed';
 import { ClubBadge } from '../ClubBadge';
 import { CompetitionBadge } from '../CompetitionBadge';
-import { EmptyStateCard } from '../EmptyStateCard';
 import { AcronymLegend, GlossaryTerm } from '../GlossaryTerm';
 import { PlayerAvatar } from '../PlayerAvatar';
+import { NewsTickerBar } from './NewsTickerBar';
 
 interface OverviewViewProps {
   career: CareerSave;
@@ -59,7 +56,6 @@ export function OverviewView({
   const [logoDraft, setLogoDraft] = useState(userClub.escudoUrl ?? userClub.logoUrl ?? '');
   const [logoError, setLogoError] = useState<string | null>(null);
   const [savingLogo, setSavingLogo] = useState(false);
-  const [newsFilter, setNewsFilter] = useState<'ALL' | 'PITCH' | 'MARKET'>('ALL');
 
   const previewLogoUrl = useDebouncedImagePreview(logoDraft);
 
@@ -71,21 +67,6 @@ export function OverviewView({
     () => new Map(career.jogadores.map((p) => [p.id, p])),
     [career.jogadores]
   );
-  const deduplicatedNews = useMemo(
-    () => deduplicateNewsFeed(career.noticias, 50),
-    [career.noticias]
-  );
-  const recentNews = useMemo(() => {
-    const pitchTypes = new Set(['RESULTADO', 'DESTAQUE', 'RECORDE', 'BASE', 'LESAO', 'SUSPENSAO']);
-    const marketTypes = new Set(['CONTRATACAO', 'VENDA', 'PROPOSTA', 'RENOVACAO', 'INSATISFACAO', 'PATROCINIO', 'FINANCEIRO', 'DIRETORIA']);
-    const filtered =
-      newsFilter === 'PITCH'
-        ? deduplicatedNews.filter((n) => pitchTypes.has(n.tipo))
-        : newsFilter === 'MARKET'
-          ? deduplicatedNews.filter((n) => marketTypes.has(n.tipo))
-          : deduplicatedNews;
-    return filtered.slice(0, 8);
-  }, [deduplicatedNews, newsFilter]);
 
   const boardState = useMemo(() => ensureCareerBoardState(career).diretoria!, [career]);
   const boardProfile = useMemo(
@@ -171,78 +152,69 @@ export function OverviewView({
   }, [standings, userClub.id]);
 
   return (
-    <div className="space-y-6">
-      {/* Club Identity Header Strip */}
-      <section className="bg-[#121824] border border-slate-800/90 rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          {/* Top Lockup: Crest + Name + Concise 1-line Kicker */}
-          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-            {isAdmin ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setLogoDraft(userClub.logoUrl ?? '');
-                  setLogoError(null);
-                  setLogoModalOpen(true);
-                }}
-                title="Clique para editar URL do escudo do clube"
-                aria-label="Editar URL do escudo do clube"
-                className="relative group shrink-0 cursor-pointer"
-              >
-                <ClubBadge club={userClub} size="lg" />
-                <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center text-slate-300 group-hover:border-emerald-400 group-hover:text-emerald-400 transition-colors">
-                  <Camera className="w-2.5 h-2.5" />
-                </span>
-              </button>
-            ) : (
-              <div className="shrink-0">
-                <ClubBadge club={userClub} size="lg" />
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-400">
-                <span className="whitespace-nowrap">
-                  {leagueComp?.nomeCurto ?? `Série ${userClub.divisao}`} {career.temporada.ano}
-                </span>
-                <span className="text-slate-600" aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">
-                  {userClub.cidade}/{userClub.estado}
-                </span>
-                <span className="text-slate-600" aria-hidden="true">·</span>
-                <span className="whitespace-nowrap font-mono tabular-nums">
-                  Reputação {userClub.reputacao}/100
-                </span>
-                {isAdmin && isCustomSquad && (
-                  <>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className="text-emerald-400 whitespace-nowrap">Elenco Customizado</span>
-                  </>
-                )}
-              </div>
-              <h2 className="text-lg sm:text-2xl font-bold text-slate-100 mt-0.5 leading-tight truncate">
-                {userClub.nomeCompleto}
-              </h2>
-            </div>
-          </div>
+    <div className="space-y-4 sm:space-y-5">
+      {/* Barra fina horizontal de notícias rolante (acima do card do clube) */}
+      <NewsTickerBar
+        career={career}
+        userClub={userClub}
+        userPlayers={userPlayers}
+        clubMap={clubMap}
+        playerMap={playerMap}
+        nextFixture={nextFixture}
+        nextComp={nextComp}
+        seasonComplete={seasonComplete}
+        onNavigate={onNavigate}
+        onOpenSeasonSummary={onOpenSeasonSummary}
+      />
 
-          {/* Primary Quick Actions */}
-          <div className="grid grid-cols-2 sm:flex items-center gap-2.5 w-full lg:w-auto shrink-0">
+      {/* Club Identity Header Strip (sem botões duplicados de Elenco/Mercado) */}
+      <section className="bg-[#121824] border border-slate-800/90 rounded-2xl p-3.5 sm:p-5 space-y-3">
+        <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+          {isAdmin ? (
             <button
               type="button"
-              onClick={() => onNavigate('squad')}
-              className="min-h-[42px] inline-flex items-center justify-center px-3.5 sm:px-4 py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 text-xs font-semibold text-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+              onClick={() => {
+                setLogoDraft(userClub.logoUrl ?? '');
+                setLogoError(null);
+                setLogoModalOpen(true);
+              }}
+              title="Clique para editar URL do escudo do clube"
+              aria-label="Editar URL do escudo do clube"
+              className="relative group shrink-0 cursor-pointer"
             >
-              <span className="sm:hidden">Elenco</span>
-              <span className="hidden sm:inline">Gerenciar Elenco</span>
+              <ClubBadge club={userClub} size="lg" />
+              <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center text-slate-300 group-hover:border-emerald-400 group-hover:text-emerald-400 transition-colors">
+                <Camera className="w-2.5 h-2.5" />
+              </span>
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('market')}
-              className="min-h-[42px] inline-flex items-center justify-center px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <span className="sm:hidden">Mercado</span>
-              <span className="hidden sm:inline">Explorar Mercado</span>
-            </button>
+          ) : (
+            <div className="shrink-0">
+              <ClubBadge club={userClub} size="lg" />
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-400">
+              <span className="whitespace-nowrap">
+                {leagueComp?.nomeCurto ?? `Série ${userClub.divisao}`} {career.temporada.ano}
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">
+                {userClub.cidade}/{userClub.estado}
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="whitespace-nowrap font-mono tabular-nums">
+                Reputação {userClub.reputacao}/100
+              </span>
+              {isAdmin && isCustomSquad && (
+                <>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-emerald-400 whitespace-nowrap">Elenco Customizado</span>
+                </>
+              )}
+            </div>
+            <h2 className="text-lg sm:text-2xl font-bold text-slate-100 mt-0.5 leading-tight break-words">
+              {userClub.nomeCompleto}
+            </h2>
           </div>
         </div>
 
@@ -870,157 +842,13 @@ export function OverviewView({
             </div>
           </section>
 
-          {/* Boletim de Notícias & Clube */}
-          <section className="bg-[#121824] border border-slate-800/90 rounded-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
-              <h3 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
-                Boletim de Notícias
-              </h3>
-              <div
-                role="group"
-                aria-label="Filtrar notícias"
-                className="flex items-center gap-1 bg-[#0B0F17] border border-slate-800 rounded-lg p-0.5 text-xs"
-              >
-                {(
-                  [
-                    { id: 'ALL', label: 'Todas' },
-                    { id: 'PITCH', label: 'Campo' },
-                    { id: 'MARKET', label: 'Mercado' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    aria-pressed={newsFilter === tab.id}
-                    onClick={() => setNewsFilter(tab.id)}
-                    className={`min-h-[38px] sm:min-h-[30px] px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                      newsFilter === tab.id
-                        ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {recentNews.length === 0 ? (
-              <EmptyStateCard
-                compact
-                icon={Newspaper}
-                title={
-                  newsFilter === 'ALL'
-                    ? 'Nenhuma notícia publicada ainda'
-                    : 'Nenhuma notícia nesta categoria'
-                }
-                description={
-                  newsFilter === 'ALL'
-                    ? 'Dispute rodadas ou negocie no Mercado para acompanhar resultados, destaques, base, departamento médico e transferências.'
-                    : 'Alterne para "Todas" ou avance a temporada para ver eventos desta categoria.'
-                }
-                actions={
-                  newsFilter !== 'ALL'
-                    ? [
-                        {
-                          label: 'Mostrar Todas',
-                          onClick: () => setNewsFilter('ALL'),
-                          variant: 'primary',
-                        },
-                      ]
-                    : [
-                        {
-                          label: 'Ir para Dia de Jogo',
-                          onClick: () => onNavigate('matchday'),
-                          variant: 'primary',
-                        },
-                      ]
-                }
-              />
-            ) : (
-              <div className="divide-y divide-slate-800/60 max-h-[540px] overflow-y-auto">
-                {recentNews.map((item) => {
-                  const newsPlayer = item.playerId ? playerMap.get(item.playerId) : undefined;
-                  const newsClub = item.clubId ? clubMap.get(item.clubId) : userClub;
-                  const badgeColor =
-                    item.tipo === 'CONTRATACAO' || item.tipo === 'PATROCINIO' || item.tipo === 'BASE'
-                      ? 'text-emerald-400'
-                      : item.tipo === 'PROPOSTA' ||
-                          item.tipo === 'VENDA' ||
-                          item.tipo === 'SUSPENSAO' ||
-                          item.tipo === 'RECORDE'
-                        ? 'text-amber-400'
-                        : item.tipo === 'INSATISFACAO' ||
-                            item.tipo === 'LESAO' ||
-                            item.tipo === 'FINANCEIRO'
-                          ? 'text-rose-400'
-                          : item.tipo === 'DIRETORIA'
-                            ? 'text-amber-300'
-                            : 'text-sky-400';
-                  const badgeLabel =
-                    item.tipo === 'CONTRATACAO'
-                      ? 'Contratação Oficial'
-                      : item.tipo === 'PROPOSTA'
-                        ? 'Proposta Recebida'
-                        : item.tipo === 'VENDA'
-                          ? 'Venda Concluída'
-                          : item.tipo === 'PATROCINIO'
-                            ? 'Patrocínio Master'
-                            : item.tipo === 'RENOVACAO'
-                              ? 'Renovação Oficial'
-                              : item.tipo === 'LESAO'
-                                ? 'Departamento Médico'
-                                : item.tipo === 'SUSPENSAO'
-                                  ? 'Suspensão'
-                                  : item.tipo === 'FINANCEIRO'
-                                    ? 'Alerta Financeiro'
-                                    : item.tipo === 'INSATISFACAO'
-                                      ? 'Alerta no Elenco'
-                                      : item.tipo === 'RESULTADO'
-                                        ? 'Resultado da Rodada'
-                                        : item.tipo === 'DESTAQUE'
-                                          ? 'Destaque em Campo'
-                                          : item.tipo === 'RECORDE'
-                                            ? 'Marca & Recorde'
-                                            : item.tipo === 'BASE'
-                                              ? 'Categorias de Base'
-                                              : item.tipo === 'DIRETORIA'
-                                                ? 'Diretoria'
-                                                : 'Clube';
-
-                  return (
-                    <div key={item.id} className="p-4 flex items-start gap-3">
-                      {newsPlayer ? (
-                        <PlayerAvatar player={newsPlayer} club={newsClub} size="sm" />
-                      ) : (
-                        <ClubBadge club={newsClub ?? userClub} size="sm" />
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[10px]">
-                          <span className={`font-mono font-bold uppercase ${badgeColor}`}>
-                            {badgeLabel}
-                          </span>
-                          <span className="font-mono text-slate-500">
-                            {formatDateShortBR(item.data)}
-                          </span>
-                        </div>
-                        <div className="text-xs font-semibold text-slate-100 leading-snug">
-                          {item.titulo}
-                        </div>
-                        <p className="text-[11px] text-slate-400 leading-relaxed">{item.resumo}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
         </div>
       </div>
 
       {/* Quick Club Logo URL Modal */}
       {logoModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-md p-5 space-y-4">
+        <div className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-[#121824] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-xl w-full sm:max-w-md max-h-[88dvh] overflow-y-auto overscroll-contain p-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-100">
                 Editar Escudo — {userClub.nome}

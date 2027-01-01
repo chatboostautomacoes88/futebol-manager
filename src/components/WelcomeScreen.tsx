@@ -134,6 +134,7 @@ export function WelcomeScreen({
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="compact" />
             <button
               type="button"
               onClick={onOpenSignIn}

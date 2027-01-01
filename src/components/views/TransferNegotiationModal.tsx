@@ -523,10 +523,10 @@ export function TransferNegotiationModal({
     : 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-[#121824] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-xl w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl">
         {/* Top Header: Player Identity + Stepper */}
-        <div className="p-5 border-b border-slate-800 bg-[#151D2C] space-y-4">
+        <div className="p-4 sm:p-5 border-b border-slate-800 bg-[#151D2C] space-y-3 sm:space-y-4 shrink-0">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
               <PlayerAvatar player={player} club={sellerClub} size="lg" />
@@ -609,7 +609,7 @@ export function TransferNegotiationModal({
         </div>
 
         {/* Scrollable Negotiation Body */}
-        <div className="p-5 overflow-y-auto flex-1 space-y-5">
+        <div className="p-4 sm:p-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto overscroll-contain flex-1 min-h-0 space-y-5">
           {/* Caixa disponível bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs">
             <div className="flex items-center gap-2">

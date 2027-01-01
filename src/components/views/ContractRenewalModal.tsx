@@ -201,10 +201,10 @@ export function ContractRenewalModal({
   const yearsRemaining = Math.max(0, player.contratoAteAno - currentYear);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-[#121824] border border-slate-700 rounded-xl w-full max-w-2xl overflow-hidden shadow-2xl my-auto">
+    <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-[#121824] border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 bg-[#151D2C] flex items-start justify-between gap-4">
+        <div className="p-4 sm:p-5 border-b border-slate-800 bg-[#151D2C] flex items-start justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3.5 min-w-0">
             <PlayerAvatar player={player} club={userClub} size="lg" />
             <div className="min-w-0">
@@ -262,7 +262,7 @@ export function ContractRenewalModal({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 space-y-4 max-h-[78vh] overflow-y-auto">
+        <div className="p-4 sm:p-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {player.pediuTransferencia && (
             <div className="rounded-lg border border-rose-500/35 bg-rose-950/30 p-3 flex items-start gap-2.5 text-xs text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />

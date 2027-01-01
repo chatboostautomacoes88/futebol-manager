@@ -131,6 +131,12 @@ export interface TransferWindowStatus {
   activeWindowLabel: string;
   periodLabel: string;
   nextWindowLabel: string;
+  /** Intervalo completo da janela atual (ex.: "01/04/2028 a 19/04/2028") ou da última/próxima */
+  activeRangeShort: string;
+  /** Data curta DD/MM da próxima abertura (ex.: "10/07") */
+  nextOpenDateBR: string;
+  /** Intervalo completo da próxima janela (ex.: "10/07/2028 a 02/09/2028") */
+  nextWindowRangeShort: string;
 }
 
 export function isLeapYear(year: number): boolean {
@@ -219,6 +225,8 @@ export function getTransferWindowStatus(dateISO: string): TransferWindowStatus {
     const activeIdx = windows.findIndex((w) => w.startISO === active.startISO);
     const nextW = windows[activeIdx + 1];
     const daysUntilClose = Math.max(0, diffDaysUTC(cleanDate, active.endISO));
+    const nextOpenParts = (nextW?.startISO ?? `${year + 1}-01-01`).split('-');
+    const nextOpenDateBR = `${nextOpenParts[2]}/${nextOpenParts[1]}`;
     return {
       isMarketOpen: true,
       isInternationalOpen: active.isInternational,
@@ -229,11 +237,16 @@ export function getTransferWindowStatus(dateISO: string): TransferWindowStatus {
       activeWindowLabel: active.label,
       periodLabel: `${active.shortRange} · ${daysUntilClose === 0 ? 'Encerra hoje' : `Fecha em ${daysUntilClose} dia${daysUntilClose === 1 ? '' : 's'}`}`,
       nextWindowLabel: nextW ? `Próxima janela: ${nextW.shortRange}` : `Próxima janela: 01/01/${year + 1}`,
+      activeRangeShort: active.shortRange,
+      nextOpenDateBR,
+      nextWindowRangeShort: nextW ? nextW.shortRange : `01/01/${year + 1} a 07/03/${year + 1}`,
     };
   }
 
   const nextWindow = windows.find((w) => w.startISO > cleanDate) ?? getWindowsForYear(year + 1)[0];
   const daysUntilNextOpen = Math.max(1, diffDaysUTC(cleanDate, nextWindow.startISO));
+  const nextOpenParts = nextWindow.startISO.split('-');
+  const nextOpenDateBR = `${nextOpenParts[2]}/${nextOpenParts[1]}`;
 
   return {
     isMarketOpen: false,
@@ -245,6 +258,9 @@ export function getTransferWindowStatus(dateISO: string): TransferWindowStatus {
     activeWindowLabel: 'Janela de Transferências Fechada',
     periodLabel: `Transferências entre clubes fechadas · Livres e renovações seguem abertos`,
     nextWindowLabel: `Reabre em ${daysUntilNextOpen} dia${daysUntilNextOpen === 1 ? '' : 's'} (${nextWindow.shortRange})`,
+    activeRangeShort: nextWindow.shortRange,
+    nextOpenDateBR,
+    nextWindowRangeShort: nextWindow.shortRange,
   };
 }
 
@@ -1062,7 +1078,15 @@ export function createIncomingOffersForListedPlayer(
       });
     } else {
       const baseFactor = difficulty === 'FACIL' ? 0.96 + Math.random() * 0.18 : 0.82 + Math.random() * 0.16;
-      const rawOffer = Math.min(buyer.orcamentoAtual * 0.9, Math.max(150_000, player.valorMercado * baseFactor));
+      const askingAnchor =
+        player.listadoTransferencia && player.valorPedidoBRL && player.valorPedidoBRL > 0
+          ? Math.min(player.valorMercado * 1.35, Math.max(player.valorMercado * 0.65, player.valorPedidoBRL))
+          : player.valorMercado;
+      const effectiveBase =
+        player.listadoTransferencia && player.valorPedidoBRL && player.valorPedidoBRL > 0
+          ? askingAnchor * (0.86 + Math.random() * 0.18)
+          : player.valorMercado * baseFactor;
+      const rawOffer = Math.min(buyer.orcamentoAtual * 0.9, Math.max(150_000, effectiveBase));
       const valorBRL = roundOfferValue(rawOffer);
 
       offers.push({

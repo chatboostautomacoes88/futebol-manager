@@ -9,10 +9,16 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Brazuka" />
-    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <script>
+      window.__brazukaDeferredInstallPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (event) {
+        event.preventDefault();
+        window.__brazukaDeferredInstallPrompt = event;
+      });
+    </script>
     <meta name="description" content="Jogo completo de gerenciamento de futebol brasileiro com os 40 clubes das Séries A e B, geração realista de elencos, tática, calendário, mercado e finanças." />
     <meta property="og:title" content="Brazuka Manager — Gerenciamento de Futebol" />
     <meta property="og:description" content="Assuma o comando de um dos 40 clubes das Séries A e B do Brasil." />
