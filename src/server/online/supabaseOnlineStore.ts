@@ -7,6 +7,7 @@ import type {
   OnlineInviteStatus,
   OnlineMatchHistoryEntry,
   OnlineProfileStats,
+  OnlineRoomErrorCode,
   OnlineRoomVisibility,
   OnlineSpeedPreset,
   OnlineTeamSnapshot,
@@ -58,6 +59,122 @@ export interface PersistedChallengeRecord extends PersistedChallengePatch {
   visibility: OnlineRoomVisibility;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DbWriteResult {
+  ok: boolean;
+  dbConfigured: boolean;
+  record?: PersistedChallengeRecord;
+  dbNow?: string;
+  errorCode?: OnlineRoomErrorCode;
+  error?: string;
+}
+
+export interface DbLoadResult<T> {
+  ok: boolean;
+  data: T | null;
+  dbError?: boolean;
+  errorCode?: OnlineRoomErrorCode;
+  error?: string;
+  dbNow?: string;
+  meta?: {
+    status?: OnlineChallengeStatus;
+    expiresAt?: string;
+    createdAt?: string;
+    isFull?: boolean;
+    visibility?: OnlineRoomVisibility;
+  };
+}
+
+export interface DbJoinResult {
+  ok: boolean;
+  dbConfigured: boolean;
+  rpcAvailable: boolean;
+  alreadyParticipant?: boolean;
+  record?: PersistedChallengeRecord;
+  dbNow?: string;
+  errorCode?: OnlineRoomErrorCode;
+  error?: string;
+}
+
+function logDbDiagnostic(
+  op: string,
+  details: { code?: string; pgCode?: string | null; message?: string; hint?: string | null; note?: string }
+): void {
+  const payload = {
+    op,
+    ...(details.code ? { roomCode: details.code } : {}),
+    ...(details.pgCode ? { pgCode: details.pgCode } : {}),
+    ...(details.message ? { message: details.message } : {}),
+    ...(details.hint ? { hint: details.hint } : {}),
+    ...(details.note ? { note: details.note } : {}),
+    at: new Date().toISOString(),
+  };
+  console.error('[online-db]', JSON.stringify(payload));
+}
+
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('does not exist')
+  );
+}
+
+function isMissingColumnError(
+  err: { code?: string; message?: string } | null | undefined,
+  col: string
+): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    (code === '42703' || code === 'PGRST204') &&
+    msg.includes(col.toLowerCase())
+  );
+}
+
+function isMissingTableError(
+  err: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    msg.includes('could not find the table') ||
+    (msg.includes('relation') && msg.includes('does not exist'))
+  );
+}
+
+const MISSING_TABLE_RETRY_MS = 60_000;
+const MISSING_ONLINE_SCHEMA_MESSAGE =
+  'As tabelas do modo Online ainda não foram criadas no Supabase. Execute o arquivo supabase/schema.sql no SQL Editor do Supabase.';
+
+function normalizeErrorCode(raw: unknown): OnlineRoomErrorCode | undefined {
+  switch (raw) {
+    case 'INVALID_CODE':
+    case 'ROOM_NOT_FOUND':
+    case 'ROOM_EXPIRED':
+    case 'ROOM_CANCELLED':
+    case 'ROOM_FULL':
+    case 'ROOM_STARTED':
+    case 'FORBIDDEN':
+    case 'CONNECTION_ERROR':
+    case 'DB_ERROR':
+    case 'INVITE_NOT_FOUND':
+    case 'INVITE_EXPIRED':
+    case 'RATE_LIMITED':
+    case 'VALIDATION_ERROR':
+      return raw;
+    default:
+      return undefined;
+  }
 }
 
 export interface PersistedMatchPayload {
@@ -254,6 +371,34 @@ export class OnlinePersistenceStore {
   private profiles = new Map<string, OnlineProfileStats>();
   private history: OnlineMatchHistoryEntry[] = [];
   private recordedMatchIds = new Set<string>();
+  private missingTableUntilMs = new Map<string, number>();
+
+  private isTableTemporarilyUnavailable(table: string): boolean {
+    const until = this.missingTableUntilMs.get(table);
+    if (!until) return false;
+    if (Date.now() >= until) {
+      this.missingTableUntilMs.delete(table);
+      return false;
+    }
+    return true;
+  }
+
+  private markTableMissing(table: string, op: string, pgCode?: string | null): void {
+    const alreadyWarned = this.isTableTemporarilyUnavailable(table);
+    this.missingTableUntilMs.set(table, Date.now() + MISSING_TABLE_RETRY_MS);
+    if (!alreadyWarned) {
+      console.warn(
+        '[online-db]',
+        JSON.stringify({
+          op,
+          table,
+          pgCode: pgCode ?? 'PGRST205',
+          note: 'Tabela ausente no Supabase; execute supabase/schema.sql no SQL Editor. Nova verificação automática em 60s.',
+          at: new Date().toISOString(),
+        })
+      );
+    }
+  }
 
   public hasDatabaseConfigured(): boolean {
     return getSupabaseEnv() !== null;
@@ -528,9 +673,12 @@ export class OnlinePersistenceStore {
   async insertDirectInvite(
     invite: PersistedDirectInvite,
     userClient?: SupabaseClient | null
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; dbConfigured: boolean; error?: string }> {
     const db = createServerWriteClient(userClient);
-    if (!db) return false;
+    if (!db) return { ok: false, dbConfigured: false };
+    if (this.isTableTemporarilyUnavailable('online_direct_invites')) {
+      return { ok: false, dbConfigured: true, error: MISSING_ONLINE_SCHEMA_MESSAGE };
+    }
     try {
       const { error } = await db.from('online_direct_invites').insert({
         id: invite.id,
@@ -550,9 +698,24 @@ export class OnlinePersistenceStore {
         responded_at: invite.respondedAt,
         created_at: invite.createdAt,
       });
-      return !error;
-    } catch {
-      return false;
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_direct_invites', 'insertDirectInvite', error.code);
+          return { ok: false, dbConfigured: true, error: MISSING_ONLINE_SCHEMA_MESSAGE };
+        }
+        logDbDiagnostic('insertDirectInvite', {
+          code: invite.roomCode ?? undefined,
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return { ok: false, dbConfigured: true, error: error.message };
+      }
+      return { ok: true, dbConfigured: true };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logDbDiagnostic('insertDirectInvite:exception', { code: invite.roomCode ?? undefined, message });
+      return { ok: false, dbConfigured: true, error: message };
     }
   }
 
@@ -562,7 +725,7 @@ export class OnlinePersistenceStore {
     userClient?: SupabaseClient | null
   ): Promise<boolean> {
     const db = createServerWriteClient(userClient);
-    if (!db) return false;
+    if (!db || this.isTableTemporarilyUnavailable('online_direct_invites')) return false;
     try {
       const updateObj: Record<string, unknown> = { status: patch.status };
       if (patch.roomCode !== undefined) updateObj.room_code = patch.roomCode;
@@ -571,8 +734,24 @@ export class OnlinePersistenceStore {
         .from('online_direct_invites')
         .update(updateObj)
         .eq('id', inviteId);
-      return !error;
-    } catch {
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_direct_invites', 'updateDirectInviteStatus', error.code);
+          return false;
+        }
+        logDbDiagnostic('updateDirectInviteStatus', {
+          code: patch.roomCode ?? undefined,
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return false;
+      }
+      return true;
+    } catch (err) {
+      logDbDiagnostic('updateDirectInviteStatus:exception', {
+        message: err instanceof Error ? err.message : String(err),
+      });
       return false;
     }
   }
@@ -582,18 +761,32 @@ export class OnlinePersistenceStore {
     userClient?: SupabaseClient | null
   ): Promise<PersistedDirectInvite | null> {
     const db = createServerWriteClient(userClient);
-    if (!db) return null;
+    if (!db || this.isTableTemporarilyUnavailable('online_direct_invites')) return null;
     try {
-      const { data } = await db
+      const { data, error } = await db
         .from('online_direct_invites')
         .select('*')
         .eq('id', inviteId)
         .maybeSingle();
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_direct_invites', 'getDirectInviteById', error.code);
+          return null;
+        }
+        logDbDiagnostic('getDirectInviteById', {
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return null;
+      }
       if (data && typeof data === 'object') {
         return mapInviteRow(data as Record<string, unknown>);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logDbDiagnostic('getDirectInviteById:exception', {
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
     return null;
   }
@@ -603,19 +796,33 @@ export class OnlinePersistenceStore {
     userClient?: SupabaseClient | null
   ): Promise<PersistedDirectInvite[]> {
     const db = createServerWriteClient(userClient);
-    if (!db) return [];
+    if (!db || this.isTableTemporarilyUnavailable('online_direct_invites')) return [];
     try {
-      const { data } = await db
+      const { data, error } = await db
         .from('online_direct_invites')
         .select('*')
         .or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`)
         .order('created_at', { ascending: false })
         .limit(50);
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_direct_invites', 'listDirectInvitesForUser', error.code);
+          return [];
+        }
+        logDbDiagnostic('listDirectInvitesForUser', {
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return [];
+      }
       if (Array.isArray(data)) {
         return data.map((row) => mapInviteRow(row as Record<string, unknown>));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logDbDiagnostic('listDirectInvitesForUser:exception', {
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
     return [];
   }
@@ -677,20 +884,201 @@ export class OnlinePersistenceStore {
     return { profile, history: localHistory };
   }
 
+  /**
+   * Cria sala usando o relógio UTC do PostgreSQL (created_at = now(), expires_at = now() + 30 min).
+   * Nunca esconde falha de gravação: retorna { ok: false, errorCode: 'DB_ERROR' } se o banco recusar.
+   */
+  async createChallengeInDb(
+    challenge: PersistedChallengePatch,
+    userClient?: SupabaseClient | null
+  ): Promise<DbWriteResult> {
+    const db = createServerWriteClient(userClient);
+    if (!db) {
+      return { ok: false, dbConfigured: false };
+    }
+    if (this.isTableTemporarilyUnavailable('online_challenges')) {
+      return {
+        ok: false,
+        dbConfigured: true,
+        errorCode: 'DB_ERROR',
+        error: MISSING_ONLINE_SCHEMA_MESSAGE,
+      };
+    }
+
+    try {
+      const { data: rpcData, error: rpcErr } = await db.rpc('online_create_challenge', {
+        p_id: challenge.id,
+        p_code: challenge.code,
+        p_visibility: challenge.visibility ?? 'private',
+        p_speed_preset: challenge.speedPreset,
+        p_host_snapshot: challenge.hostSnapshot,
+        p_host_ready: challenge.hostReady,
+        p_rematch_of_match_id: challenge.rematchOfMatchId,
+      });
+
+      if (!rpcErr && rpcData && typeof rpcData === 'object') {
+        const resObj = rpcData as Record<string, unknown>;
+        if (resObj.ok && resObj.challenge && typeof resObj.challenge === 'object') {
+          return {
+            ok: true,
+            dbConfigured: true,
+            record: mapChallengeRow(resObj.challenge as Record<string, unknown>),
+            dbNow: typeof resObj.db_now === 'string' ? resObj.db_now : undefined,
+          };
+        }
+        const errorCode = normalizeErrorCode(resObj.error_code) ?? 'DB_ERROR';
+        const errorMsg =
+          typeof resObj.error === 'string'
+            ? resObj.error
+            : 'O banco recusou a criação da sala.';
+        logDbDiagnostic('createChallengeInDb:rpcRejected', {
+          code: challenge.code,
+          pgCode: errorCode,
+          message: errorMsg,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          errorCode,
+          error: errorMsg,
+        };
+      }
+
+      if (rpcErr && !isMissingRpcError(rpcErr)) {
+        logDbDiagnostic('createChallengeInDb:rpcError', {
+          code: challenge.code,
+          pgCode: rpcErr.code,
+          message: rpcErr.message,
+          hint: rpcErr.hint,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          errorCode: 'DB_ERROR',
+          error: rpcErr.message,
+        };
+      }
+
+      // Fallback caso o script SQL v8 ainda não tenha sido rodado: omite created_at/expires_at para usar defaults do banco
+      const insertRow: Record<string, unknown> = {
+        id: challenge.id,
+        code: challenge.code,
+        mode: 'friendly',
+        visibility: challenge.visibility ?? 'private',
+        host_user_id: challenge.hostUserId,
+        guest_user_id: challenge.guestUserId,
+        status: challenge.status,
+        speed_preset: challenge.speedPreset,
+        host_snapshot: challenge.hostSnapshot,
+        guest_snapshot: challenge.guestSnapshot,
+        host_ready: challenge.hostReady,
+        guest_ready: challenge.guestReady,
+        match_id: challenge.matchId,
+        rematch_of_match_id: challenge.rematchOfMatchId,
+      };
+
+      const { data: inserted, error: insErr } = await db
+        .from('online_challenges')
+        .insert(insertRow)
+        .select('*')
+        .single();
+
+      if (!insErr && inserted && typeof inserted === 'object') {
+        return {
+          ok: true,
+          dbConfigured: true,
+          record: mapChallengeRow(inserted as Record<string, unknown>),
+        };
+      }
+
+      if (isMissingTableError(insErr)) {
+        this.markTableMissing('online_challenges', 'createChallengeInDb', insErr?.code);
+        return {
+          ok: false,
+          dbConfigured: true,
+          errorCode: 'DB_ERROR',
+          error: MISSING_ONLINE_SCHEMA_MESSAGE,
+        };
+      }
+
+      // Fallback específico apenas se a coluna visibility ou default de expires_at ainda não existir
+      if (insErr && (isMissingColumnError(insErr, 'visibility') || String(insErr.code) === '23502')) {
+        const legacyRow: Record<string, unknown> = { ...insertRow };
+        if (isMissingColumnError(insErr, 'visibility')) {
+          delete legacyRow.visibility;
+          logDbDiagnostic('createChallengeInDb:missingVisibility', {
+            code: challenge.code,
+            pgCode: insErr.code,
+            message: insErr.message,
+            note: 'Re-execute supabase/schema.sql para habilitar salas públicas e RPCs atômicas.',
+          });
+        }
+        if (String(insErr.code) === '23502') {
+          legacyRow.expires_at = challenge.expiresAt;
+          logDbDiagnostic('createChallengeInDb:missingExpiresDefault', {
+            code: challenge.code,
+            pgCode: insErr.code,
+            message: insErr.message,
+            note: 'Re-execute supabase/schema.sql para definir default UTC de 30 minutos no banco.',
+          });
+        }
+        const { data: legData, error: legErr } = await db
+          .from('online_challenges')
+          .insert(legacyRow)
+          .select('*')
+          .single();
+
+        if (!legErr && legData && typeof legData === 'object') {
+          return {
+            ok: true,
+            dbConfigured: true,
+            record: mapChallengeRow(legData as Record<string, unknown>),
+          };
+        }
+        logDbDiagnostic('createChallengeInDb:legacyInsertFailed', {
+          code: challenge.code,
+          pgCode: legErr?.code,
+          message: legErr?.message,
+          hint: legErr?.hint,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          errorCode: 'DB_ERROR',
+          error: legErr?.message || 'Erro ao gravar a sala no banco.',
+        };
+      }
+
+      logDbDiagnostic('createChallengeInDb:insertFailed', {
+        code: challenge.code,
+        pgCode: insErr?.code,
+        message: insErr?.message,
+        hint: insErr?.hint,
+      });
+      return {
+        ok: false,
+        dbConfigured: true,
+        errorCode: 'DB_ERROR',
+        error: insErr?.message || 'Erro ao gravar a sala no banco.',
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logDbDiagnostic('createChallengeInDb:exception', { code: challenge.code, message });
+      return { ok: false, dbConfigured: true, errorCode: 'CONNECTION_ERROR', error: message };
+    }
+  }
+
   async upsertChallenge(
     challenge: PersistedChallengePatch,
     userClient?: SupabaseClient | null,
     mode: 'upsert' | 'update' = 'upsert'
-  ): Promise<boolean> {
+  ): Promise<DbWriteResult> {
     const db = createServerWriteClient(userClient);
-    if (!db) return false;
+    if (!db) return { ok: false, dbConfigured: false };
 
-    const fullRow = {
-      id: challenge.id,
-      code: challenge.code,
-      mode: 'friendly',
+    // Em update: NUNCA sobrescreve created_at nem expires_at (o relógio do banco é autoritativo e imutável).
+    const mutableFields: Record<string, unknown> = {
       visibility: challenge.visibility ?? 'private',
-      host_user_id: challenge.hostUserId,
       guest_user_id: challenge.guestUserId,
       status: challenge.status,
       speed_preset: challenge.speedPreset,
@@ -698,62 +1086,371 @@ export class OnlinePersistenceStore {
       guest_snapshot: challenge.guestSnapshot,
       host_ready: challenge.hostReady,
       guest_ready: challenge.guestReady,
-      expires_at: challenge.expiresAt,
       match_id: challenge.matchId,
       rematch_of_match_id: challenge.rematchOfMatchId,
     };
 
     try {
       if (mode === 'update') {
-        const { error: updErr } = await db
+        const { data: updData, error: updErr } = await db
           .from('online_challenges')
-          .update({
-            visibility: fullRow.visibility,
-            guest_user_id: fullRow.guest_user_id,
-            status: fullRow.status,
-            speed_preset: fullRow.speed_preset,
-            host_snapshot: fullRow.host_snapshot,
-            guest_snapshot: fullRow.guest_snapshot,
-            host_ready: fullRow.host_ready,
-            guest_ready: fullRow.guest_ready,
-            expires_at: fullRow.expires_at,
-            match_id: fullRow.match_id,
-            rematch_of_match_id: fullRow.rematch_of_match_id,
-          })
-          .eq('id', challenge.id);
-        if (!updErr) return true;
-        // Fallback caso a coluna visibility ainda não exista no banco do usuário
-        const { error: updFallbackErr } = await db
-          .from('online_challenges')
-          .update({
-            guest_user_id: fullRow.guest_user_id,
-            status: fullRow.status,
-            speed_preset: fullRow.speed_preset,
-            host_snapshot: fullRow.host_snapshot,
-            guest_snapshot: fullRow.guest_snapshot,
-            host_ready: fullRow.host_ready,
-            guest_ready: fullRow.guest_ready,
-            expires_at: fullRow.expires_at,
-            match_id: fullRow.match_id,
-            rematch_of_match_id: fullRow.rematch_of_match_id,
-          })
-          .eq('id', challenge.id);
-        return !updFallbackErr;
+          .update(mutableFields)
+          .eq('id', challenge.id)
+          .select('*')
+          .maybeSingle();
+
+        if (!updErr && updData && typeof updData === 'object') {
+          return {
+            ok: true,
+            dbConfigured: true,
+            record: mapChallengeRow(updData as Record<string, unknown>),
+          };
+        }
+
+        if (updErr && isMissingColumnError(updErr, 'visibility')) {
+          const { visibility: _omit, ...legacyUpd } = mutableFields;
+          const { data: legData, error: legErr } = await db
+            .from('online_challenges')
+            .update(legacyUpd)
+            .eq('id', challenge.id)
+            .select('*')
+            .maybeSingle();
+          if (!legErr && legData && typeof legData === 'object') {
+            return {
+              ok: true,
+              dbConfigured: true,
+              record: mapChallengeRow(legData as Record<string, unknown>),
+            };
+          }
+          logDbDiagnostic('upsertChallenge:legacyUpdateFailed', {
+            code: challenge.code,
+            pgCode: legErr?.code,
+            message: legErr?.message,
+            hint: legErr?.hint,
+          });
+          return {
+            ok: false,
+            dbConfigured: true,
+            errorCode: 'DB_ERROR',
+            error: legErr?.message || 'Erro ao atualizar a sala no banco.',
+          };
+        }
+
+        logDbDiagnostic('upsertChallenge:updateFailed', {
+          code: challenge.code,
+          pgCode: updErr?.code,
+          message: updErr?.message ?? 'Nenhuma linha atualizada (verifique RLS ou se a sala existe).',
+          hint: updErr?.hint,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          errorCode: updErr ? 'DB_ERROR' : 'ROOM_NOT_FOUND',
+          error: updErr?.message || 'Sala não encontrada para atualização no banco.',
+        };
       }
 
-      const { error } = await db
-        .from('online_challenges')
-        .upsert(fullRow, { onConflict: 'id' });
-      if (!error) return true;
+      // mode === 'upsert' (ex.: revanche/matchmaking): delega criação para createChallengeInDb se não existir
+      return await this.createChallengeInDb(challenge, userClient);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logDbDiagnostic('upsertChallenge:exception', { code: challenge.code, message });
+      return { ok: false, dbConfigured: true, errorCode: 'CONNECTION_ERROR', error: message };
+    }
+  }
 
-      // Fallback caso a coluna visibility ainda não exista no banco do usuário
-      const { visibility: _omit, ...legacyRow } = fullRow;
-      const { error: fallbackErr } = await db
+  /**
+   * Entrada atômica no banco por código (resolve salas privadas + concorrência via FOR UPDATE na RPC).
+   */
+  async joinChallengeAtomicInDb(
+    code: string,
+    guestUserId: string,
+    guestSnapshot: OnlineTeamSnapshot | null,
+    userClient?: SupabaseClient | null
+  ): Promise<DbJoinResult> {
+    const db = createServerWriteClient(userClient);
+    if (!db) {
+      return { ok: false, dbConfigured: false, rpcAvailable: false };
+    }
+    const cleanCode = code.toUpperCase();
+
+    try {
+      const { data: rpcData, error: rpcErr } = await db.rpc('online_join_challenge_by_code', {
+        p_code: cleanCode,
+        p_guest_snapshot: guestSnapshot,
+      });
+
+      if (!rpcErr && rpcData && typeof rpcData === 'object') {
+        const resObj = rpcData as Record<string, unknown>;
+        const dbNow = typeof resObj.db_now === 'string' ? resObj.db_now : undefined;
+        if (resObj.ok && resObj.challenge && typeof resObj.challenge === 'object') {
+          return {
+            ok: true,
+            dbConfigured: true,
+            rpcAvailable: true,
+            alreadyParticipant: Boolean(resObj.already_participant),
+            record: mapChallengeRow(resObj.challenge as Record<string, unknown>),
+            dbNow,
+          };
+        }
+        const errorCode = normalizeErrorCode(resObj.error_code) ?? 'DB_ERROR';
+        const errorMsg =
+          typeof resObj.error === 'string' ? resObj.error : undefined;
+        logDbDiagnostic('joinChallengeAtomicInDb:rejected', {
+          code: cleanCode,
+          pgCode: errorCode,
+          message: errorMsg ?? `status=${String(resObj.status ?? '')}`,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          rpcAvailable: true,
+          errorCode,
+          error: errorMsg,
+          dbNow,
+        };
+      }
+
+      if (rpcErr && !isMissingRpcError(rpcErr)) {
+        logDbDiagnostic('joinChallengeAtomicInDb:rpcError', {
+          code: cleanCode,
+          pgCode: rpcErr.code,
+          message: rpcErr.message,
+          hint: rpcErr.hint,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          rpcAvailable: true,
+          errorCode: 'DB_ERROR',
+          error: rpcErr.message,
+        };
+      }
+
+      // Fallback atômico condicional via REST (se a RPC ainda não foi instalada)
+      const nowIso = new Date().toISOString();
+      const { data: updated, error: updErr } = await db
         .from('online_challenges')
-        .upsert(legacyRow, { onConflict: 'id' });
-      return !fallbackErr;
-    } catch {
-      return false;
+        .update({
+          guest_user_id: guestUserId,
+          guest_snapshot: guestSnapshot,
+          status: 'ready_check',
+        })
+        .eq('code', cleanCode)
+        .eq('status', 'waiting')
+        .is('guest_user_id', null)
+        .gt('expires_at', nowIso)
+        .select('*')
+        .maybeSingle();
+
+      if (updErr) {
+        logDbDiagnostic('joinChallengeAtomicInDb:fallbackUpdateError', {
+          code: cleanCode,
+          pgCode: updErr.code,
+          message: updErr.message,
+          hint: updErr.hint,
+        });
+        return {
+          ok: false,
+          dbConfigured: true,
+          rpcAvailable: false,
+          errorCode: 'DB_ERROR',
+          error: updErr.message,
+        };
+      }
+
+      if (updated && typeof updated === 'object') {
+        return {
+          ok: true,
+          dbConfigured: true,
+          rpcAvailable: false,
+          alreadyParticipant: false,
+          record: mapChallengeRow(updated as Record<string, unknown>),
+        };
+      }
+
+      // 0 linhas atualizadas -> inspeciona o motivo exato sem fingir "expirada"
+      const state = await this.loadChallengeStateByCode(cleanCode, userClient);
+      if (state.dbError) {
+        return {
+          ok: false,
+          dbConfigured: true,
+          rpcAvailable: false,
+          errorCode: state.errorCode ?? 'DB_ERROR',
+          error: state.error,
+        };
+      }
+      if (!state.data && state.errorCode) {
+        return {
+          ok: false,
+          dbConfigured: true,
+          rpcAvailable: false,
+          errorCode: state.errorCode,
+          error: state.error,
+          dbNow: state.dbNow,
+        };
+      }
+      if (state.data) {
+        if (state.data.hostUserId === guestUserId || state.data.guestUserId === guestUserId) {
+          return {
+            ok: true,
+            dbConfigured: true,
+            rpcAvailable: false,
+            alreadyParticipant: true,
+            record: state.data,
+            dbNow: state.dbNow,
+          };
+        }
+        if (state.data.status === 'cancelled') {
+          return { ok: false, dbConfigured: true, rpcAvailable: false, errorCode: 'ROOM_CANCELLED' };
+        }
+        if (state.data.status === 'expired' || Date.parse(state.data.expiresAt) <= Date.now()) {
+          return { ok: false, dbConfigured: true, rpcAvailable: false, errorCode: 'ROOM_EXPIRED' };
+        }
+        if (state.data.guestUserId) {
+          return { ok: false, dbConfigured: true, rpcAvailable: false, errorCode: 'ROOM_FULL' };
+        }
+        if (state.data.status !== 'waiting' && state.data.status !== 'ready_check') {
+          return { ok: false, dbConfigured: true, rpcAvailable: false, errorCode: 'ROOM_STARTED' };
+        }
+      }
+      return {
+        ok: false,
+        dbConfigured: true,
+        rpcAvailable: false,
+        errorCode: 'ROOM_NOT_FOUND',
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logDbDiagnostic('joinChallengeAtomicInDb:exception', { code: cleanCode, message });
+      return {
+        ok: false,
+        dbConfigured: true,
+        rpcAvailable: true,
+        errorCode: 'CONNECTION_ERROR',
+        error: message,
+      };
+    }
+  }
+
+  /**
+   * Lê o estado completo da sala distinguindo: erro de banco/conexão, código inexistente,
+   * expirada de verdade, cancelada, lotada, já iniciada ou acesso restrito.
+   */
+  async loadChallengeStateByCode(
+    code: string,
+    userClient?: SupabaseClient | null
+  ): Promise<DbLoadResult<PersistedChallengeRecord>> {
+    const db = createServerWriteClient(userClient);
+    if (!db) return { ok: true, data: null };
+    if (this.isTableTemporarilyUnavailable('online_challenges')) {
+      return {
+        ok: false,
+        data: null,
+        dbError: true,
+        errorCode: 'DB_ERROR',
+        error: MISSING_ONLINE_SCHEMA_MESSAGE,
+      };
+    }
+    const cleanCode = code.toUpperCase();
+
+    try {
+      const { data: rpcData, error: rpcErr } = await db.rpc('online_get_challenge_state', {
+        p_code: cleanCode,
+      });
+
+      if (!rpcErr && rpcData && typeof rpcData === 'object') {
+        const resObj = rpcData as Record<string, unknown>;
+        const dbNow = typeof resObj.db_now === 'string' ? resObj.db_now : undefined;
+        if (resObj.ok && resObj.challenge && typeof resObj.challenge === 'object') {
+          return {
+            ok: true,
+            data: mapChallengeRow(resObj.challenge as Record<string, unknown>),
+            dbNow,
+          };
+        }
+        return {
+          ok: false,
+          data: null,
+          errorCode: normalizeErrorCode(resObj.error_code) ?? 'ROOM_NOT_FOUND',
+          error: typeof resObj.error === 'string' ? resObj.error : undefined,
+          dbNow,
+          meta: {
+            status: typeof resObj.status === 'string' ? (resObj.status as OnlineChallengeStatus) : undefined,
+            expiresAt: typeof resObj.expires_at === 'string' ? resObj.expires_at : undefined,
+            createdAt: typeof resObj.created_at === 'string' ? resObj.created_at : undefined,
+            isFull: typeof resObj.is_full === 'boolean' ? resObj.is_full : undefined,
+            visibility:
+              resObj.visibility === 'public' || resObj.visibility === 'private'
+                ? resObj.visibility
+                : undefined,
+          },
+        };
+      }
+
+      if (rpcErr && !isMissingRpcError(rpcErr)) {
+        logDbDiagnostic('loadChallengeStateByCode:rpcError', {
+          code: cleanCode,
+          pgCode: rpcErr.code,
+          message: rpcErr.message,
+          hint: rpcErr.hint,
+        });
+        return {
+          ok: false,
+          data: null,
+          dbError: true,
+          errorCode: 'DB_ERROR',
+          error: rpcErr.message,
+        };
+      }
+
+      // Fallback direto na tabela (caso RPC ainda não exista)
+      const { data, error } = await db
+        .from('online_challenges')
+        .select('*')
+        .eq('code', cleanCode)
+        .maybeSingle();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_challenges', 'loadChallengeStateByCode', error.code);
+          return {
+            ok: false,
+            data: null,
+            dbError: true,
+            errorCode: 'DB_ERROR',
+            error: MISSING_ONLINE_SCHEMA_MESSAGE,
+          };
+        }
+        logDbDiagnostic('loadChallengeStateByCode:selectError', {
+          code: cleanCode,
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return {
+          ok: false,
+          data: null,
+          dbError: true,
+          errorCode: 'DB_ERROR',
+          error: error.message,
+        };
+      }
+
+      if (data && typeof data === 'object') {
+        return { ok: true, data: mapChallengeRow(data as Record<string, unknown>) };
+      }
+      return { ok: false, data: null, errorCode: 'ROOM_NOT_FOUND' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logDbDiagnostic('loadChallengeStateByCode:exception', { code: cleanCode, message });
+      return {
+        ok: false,
+        data: null,
+        dbError: true,
+        errorCode: 'CONNECTION_ERROR',
+        error: message,
+      };
     }
   }
 
@@ -761,31 +1458,81 @@ export class OnlinePersistenceStore {
     code: string,
     userClient?: SupabaseClient | null
   ): Promise<PersistedChallengeRecord | null> {
+    const res = await this.loadChallengeStateByCode(code, userClient);
+    return res.data;
+  }
+
+  async expireStaleWaitingChallenges(userClient?: SupabaseClient | null): Promise<number> {
     const db = createServerWriteClient(userClient);
-    if (!db) return null;
+    if (!db || this.isTableTemporarilyUnavailable('online_challenges')) return 0;
     try {
-      const { data } = await db
-        .from('online_challenges')
-        .select('*')
-        .eq('code', code.toUpperCase())
-        .maybeSingle();
-      if (data && typeof data === 'object') {
-        return mapChallengeRow(data as Record<string, unknown>);
+      const { data, error } = await db.rpc('online_expire_stale_challenges');
+      if (!error && typeof data === 'number') {
+        return data;
       }
-    } catch {
-      // ignore
+      if (error && !isMissingRpcError(error)) {
+        logDbDiagnostic('expireStaleWaitingChallenges:rpcError', {
+          pgCode: error.code,
+          message: error.message,
+        });
+        return 0;
+      }
+      const nowIso = new Date().toISOString();
+      const { data: rows, error: updErr } = await db
+        .from('online_challenges')
+        .update({ status: 'expired' })
+        .in('status', ['waiting', 'ready_check'])
+        .lte('expires_at', nowIso)
+        .select('id');
+      if (updErr) {
+        if (isMissingTableError(updErr)) {
+          this.markTableMissing('online_challenges', 'expireStaleWaitingChallenges', updErr.code);
+          return 0;
+        }
+        logDbDiagnostic('expireStaleWaitingChallenges:fallbackError', {
+          pgCode: updErr.code,
+          message: updErr.message,
+        });
+        return 0;
+      }
+      return Array.isArray(rows) ? rows.length : 0;
+    } catch (err) {
+      logDbDiagnostic('expireStaleWaitingChallenges:exception', {
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return 0;
     }
-    return null;
   }
 
   async listPublicWaitingChallenges(
     userClient?: SupabaseClient | null
   ): Promise<PersistedChallengeRecord[]> {
     const db = createServerWriteClient(userClient);
-    if (!db) return [];
+    if (!db || this.isTableTemporarilyUnavailable('online_challenges')) return [];
     try {
+      const { data: rpcRows, error: rpcErr } = await db.rpc('online_list_public_waiting_challenges');
+      if (!rpcErr && Array.isArray(rpcRows)) {
+        return rpcRows
+          .map((item) => {
+            const raw =
+              item && typeof item === 'object' && 'challenge' in item
+                ? (item as Record<string, unknown>).challenge
+                : item;
+            return raw && typeof raw === 'object'
+              ? mapChallengeRow(raw as Record<string, unknown>)
+              : null;
+          })
+          .filter((r): r is PersistedChallengeRecord => Boolean(r));
+      }
+      if (rpcErr && !isMissingRpcError(rpcErr)) {
+        logDbDiagnostic('listPublicWaitingChallenges:rpcError', {
+          pgCode: rpcErr.code,
+          message: rpcErr.message,
+        });
+      }
+
       const nowIso = new Date().toISOString();
-      const { data } = await db
+      const { data, error } = await db
         .from('online_challenges')
         .select('*')
         .eq('visibility', 'public')
@@ -794,11 +1541,25 @@ export class OnlinePersistenceStore {
         .gt('expires_at', nowIso)
         .order('created_at', { ascending: true })
         .limit(30);
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_challenges', 'listPublicWaitingChallenges', error.code);
+          return [];
+        }
+        logDbDiagnostic('listPublicWaitingChallenges:selectError', {
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return [];
+      }
       if (Array.isArray(data)) {
         return data.map((row) => mapChallengeRow(row as Record<string, unknown>));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logDbDiagnostic('listPublicWaitingChallenges:exception', {
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
     return [];
   }
@@ -808,20 +1569,34 @@ export class OnlinePersistenceStore {
     userClient?: SupabaseClient | null
   ): Promise<PersistedChallengeRecord[]> {
     const db = createServerWriteClient(userClient);
-    if (!db) return [];
+    if (!db || this.isTableTemporarilyUnavailable('online_challenges')) return [];
     try {
-      const { data } = await db
+      const { data, error } = await db
         .from('online_challenges')
         .select('*')
         .or(`host_user_id.eq.${userId},guest_user_id.eq.${userId}`)
         .in('status', ['waiting', 'ready_check', 'live', 'halftime'])
         .order('created_at', { ascending: false })
         .limit(15);
+      if (error) {
+        if (isMissingTableError(error)) {
+          this.markTableMissing('online_challenges', 'listActiveChallengesForUser', error.code);
+          return [];
+        }
+        logDbDiagnostic('listActiveChallengesForUser:selectError', {
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return [];
+      }
       if (Array.isArray(data)) {
         return data.map((row) => mapChallengeRow(row as Record<string, unknown>));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logDbDiagnostic('listActiveChallengesForUser:exception', {
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
     return [];
   }

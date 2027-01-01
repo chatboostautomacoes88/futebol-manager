@@ -20,6 +20,7 @@ import {
   OnlineQueueStatus,
   OnlineReactionBroadcast,
   OnlineReactionId,
+  OnlineRoomErrorCode,
   OnlineRoomView,
   OnlineRoomVisibility,
   OnlineServerWsMessage,
@@ -37,6 +38,7 @@ export interface OnlineApiResult<T = unknown> {
   ok: boolean;
   data?: T;
   error?: string;
+  errorCode?: OnlineRoomErrorCode;
   status?: number;
 }
 
@@ -184,9 +186,16 @@ async function onlineFetch<T>(
       json = {};
     }
     if (!res.ok || !json.ok) {
+      const serverErrorCode =
+        typeof json.errorCode === 'string'
+          ? (json.errorCode as OnlineRoomErrorCode)
+          : res.status >= 500
+            ? 'DB_ERROR'
+            : undefined;
       return {
         ok: false,
         status: res.status,
+        errorCode: serverErrorCode,
         error:
           typeof json.error === 'string'
             ? json.error
@@ -195,7 +204,11 @@ async function onlineFetch<T>(
     }
     return { ok: true, status: res.status, data: json as unknown as T };
   } catch {
-    return { ok: false, error: 'Falha de conexão com o servidor online.' };
+    return {
+      ok: false,
+      errorCode: 'CONNECTION_ERROR',
+      error: 'Falha de conexão com o servidor online. Reconectando...',
+    };
   }
 }
 

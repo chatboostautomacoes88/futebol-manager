@@ -187,6 +187,21 @@ export type OnlineUserPresenceStatus = 'online' | 'in_room' | 'in_match' | 'offl
 
 export type OnlineInviteStatus = 'pending' | 'accepted' | 'declined' | 'expired' | 'cancelled';
 
+export type OnlineRoomErrorCode =
+  | 'INVALID_CODE'
+  | 'ROOM_NOT_FOUND'
+  | 'ROOM_EXPIRED'
+  | 'ROOM_CANCELLED'
+  | 'ROOM_FULL'
+  | 'ROOM_STARTED'
+  | 'FORBIDDEN'
+  | 'CONNECTION_ERROR'
+  | 'DB_ERROR'
+  | 'INVITE_NOT_FOUND'
+  | 'INVITE_EXPIRED'
+  | 'RATE_LIMITED'
+  | 'VALIDATION_ERROR';
+
 export interface OnlineRoomView {
   roomId: string;
   code: string;
@@ -197,6 +212,7 @@ export interface OnlineRoomView {
   expiresAt: string;
   createdAt: string;
   serverTimeMs: number;
+  dbNow?: string;
   host: OnlineParticipantView;
   guest: OnlineParticipantView | null;
   yourSide: OnlineSide | null;

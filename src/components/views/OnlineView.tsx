@@ -255,6 +255,8 @@ export function OnlineView({
   const [connectionStatus, setConnectionStatus] = useState<
     'connecting' | 'connected' | 'reconnecting' | 'disconnected'
   >('disconnected');
+  const [pollReconnecting, setPollReconnecting] = useState(false);
+  const notFoundStreakRef = useRef(0);
   const [lastReaction, setLastReaction] = useState<OnlineReactionBroadcast | null>(null);
   const reactionClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -409,6 +411,8 @@ export function OnlineView({
   const activeRoomCode = room?.code ?? null;
   useEffect(() => {
     syncChallengeUrlParam(activeRoomCode);
+    notFoundStreakRef.current = 0;
+    setPollReconnecting(false);
 
     if (socketRef.current) {
       socketRef.current.close();
@@ -481,12 +485,63 @@ export function OnlineView({
         const res = await apiGetOnlineRoom(token, activeRoomCode);
         if (cancelled) return;
         if (res.ok && res.data?.room && res.data.room.code === activeRoomCode) {
+          notFoundStreakRef.current = 0;
+          setPollReconnecting(false);
           setRoom(res.data.room);
           setServerOffsetMs(res.data.room.serverTimeMs - Date.now());
-        } else if (res.status === 404) {
-          onShowToast(res.error ?? 'A sala foi encerrada ou expirou.', 'warning');
-          setRoom(null);
+          return;
         }
+
+        const errCode = res.errorCode;
+        if (errCode === 'ROOM_EXPIRED' || errCode === 'ROOM_CANCELLED') {
+          notFoundStreakRef.current = 0;
+          setPollReconnecting(false);
+          const nextStatus = errCode === 'ROOM_EXPIRED' ? 'expired' : 'cancelled';
+          setRoom((prev) =>
+            prev && prev.code === activeRoomCode ? { ...prev, status: nextStatus } : prev
+          );
+          onShowToast(
+            res.error ??
+              (nextStatus === 'expired'
+                ? 'Esta sala expirou após o prazo de 30 minutos.'
+                : 'Esta sala foi cancelada pelo mandante.'),
+            'warning'
+          );
+          void loadOverview();
+          void presence.refreshOpenRoomsAndInvites();
+          return;
+        }
+
+        const status = res.status ?? 0;
+        if (
+          errCode === 'CONNECTION_ERROR' ||
+          errCode === 'DB_ERROR' ||
+          status >= 500 ||
+          status === 0 ||
+          status === 429 ||
+          status === 401 ||
+          status === 403
+        ) {
+          notFoundStreakRef.current = 0;
+          setPollReconnecting(true);
+          return;
+        }
+
+        if (errCode === 'ROOM_NOT_FOUND' || status === 404) {
+          notFoundStreakRef.current += 1;
+          setPollReconnecting(true);
+          if (notFoundStreakRef.current >= 2) {
+            notFoundStreakRef.current = 0;
+            setPollReconnecting(false);
+            onShowToast(res.error ?? 'Sala não encontrada (código inexistente).', 'warning');
+            setRoom(null);
+            void loadOverview();
+            void presence.refreshOpenRoomsAndInvites();
+          }
+          return;
+        }
+
+        setPollReconnecting(true);
       } finally {
         inFlight = false;
       }
@@ -500,7 +555,16 @@ export function OnlineView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [activeRoomCode, activeRoomStatus, cloudUserId, connectionStatus, getAccessToken, onShowToast]);
+  }, [
+    activeRoomCode,
+    activeRoomStatus,
+    cloudUserId,
+    connectionStatus,
+    getAccessToken,
+    loadOverview,
+    onShowToast,
+    presence.refreshOpenRoomsAndInvites,
+  ]);
 
   const enterRoomByCode = useCallback(
     async (rawCode: string) => {
@@ -522,6 +586,26 @@ export function OnlineView({
           setRoom(existing.data.room);
           setServerOffsetMs(existing.data.room.serverTimeMs - Date.now());
           setJoinCodeInput('');
+          return;
+        }
+
+        const existingErrCode = existing.errorCode;
+        if (
+          !existing.ok &&
+          existingErrCode &&
+          existingErrCode !== 'FORBIDDEN'
+        ) {
+          onShowToast(
+            existing.error ?? 'Não foi possível abrir esta sala agora.',
+            existingErrCode === 'DB_ERROR' || existingErrCode === 'CONNECTION_ERROR'
+              ? 'warning'
+              : 'error'
+          );
+          return;
+        }
+
+        if (!existing.ok && existing.status !== 403) {
+          onShowToast(existing.error ?? 'Não foi possível abrir esta sala agora.', 'error');
           return;
         }
 
@@ -976,6 +1060,7 @@ export function OnlineView({
         <OnlineLobbyPanel
           room={room}
           serverOffsetMs={serverOffsetMs}
+          connectionStatus={pollReconnecting ? 'reconnecting' : connectionStatus}
           selectedSnapshot={draftSnapshot}
           availableCareers={availableCareers}
           selectedCareerId={selectedCareerId}

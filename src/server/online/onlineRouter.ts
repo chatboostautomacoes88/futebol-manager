@@ -217,7 +217,11 @@ export function createOnlineRouter(
     wrapAsync(async (req, res) => {
       const result = await manager.createChallenge(req.onlineUser!, req.body);
       if (!result.ok) {
-        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        res.status(result.statusCode ?? 400).json({
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
         return;
       }
       res.status(result.statusCode ?? 201).json({ ok: true, room: result.data });
@@ -231,7 +235,11 @@ export function createOnlineRouter(
     wrapAsync(async (req, res) => {
       const result = await manager.getRoomForUser(req.onlineUser!, req.params.code);
       if (!result.ok) {
-        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        res.status(result.statusCode ?? 400).json({
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
         return;
       }
       res.json({ ok: true, room: result.data });
@@ -245,7 +253,11 @@ export function createOnlineRouter(
     wrapAsync(async (req, res) => {
       const result = await manager.joinChallenge(req.onlineUser!, req.params.code, req.body);
       if (!result.ok) {
-        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        res.status(result.statusCode ?? 400).json({
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
         return;
       }
       res.json({ ok: true, room: result.data });
@@ -259,7 +271,11 @@ export function createOnlineRouter(
     wrapAsync(async (req, res) => {
       const result = await manager.selectTeamSnapshot(req.onlineUser!, req.params.code, req.body);
       if (!result.ok) {
-        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        res.status(result.statusCode ?? 400).json({
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
         return;
       }
       res.json({ ok: true, room: result.data });
@@ -273,7 +289,11 @@ export function createOnlineRouter(
     wrapAsync(async (req, res) => {
       const result = await manager.setReady(req.onlineUser!, req.params.code, req.body);
       if (!result.ok) {
-        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        res.status(result.statusCode ?? 400).json({
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
         return;
       }
       res.json({ ok: true, room: result.data });
@@ -454,7 +474,11 @@ export function createOnlineRouter(
     wrapAsync(async (req, res) => {
       const result = await manager.acceptDirectInvite(req.onlineUser!, req.params.id, req.body);
       if (!result.ok) {
-        res.status(result.statusCode ?? 400).json({ ok: false, error: result.error });
+        res.status(result.statusCode ?? 400).json({
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        });
         return;
       }
       res.json({ ok: true, ...result.data });
@@ -704,7 +728,11 @@ export function attachOnlineWebSocketServer(
 
         const attached = await manager.handleSocketAttach(authRes.user, roomCode, ws);
         if (!attached.ok || !attached.data) {
-          sendWs(ws, { type: 'auth:error', error: attached.error || 'Não foi possível entrar na sala.' });
+          sendWs(ws, {
+            type: 'auth:error',
+            error: attached.error || 'Não foi possível entrar na sala.',
+            ...(attached.errorCode ? { code: attached.errorCode } : {}),
+          });
           return;
         }
 

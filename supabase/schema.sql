@@ -704,7 +704,7 @@ create policy "online_challenges_select_public_waiting"
     visibility = 'public'
     and status = 'waiting'
     and guest_user_id is null
-    and expires_at > timezone('utc', now())
+    and expires_at > now()
   );
 
 -- Permite leitura de perfis online públicos (apenas dados públicos de técnico/clube/OVR) para busca de desafios
@@ -720,7 +720,7 @@ create policy "online_challenges_join_waiting"
   using (
     status = 'waiting'
     and guest_user_id is null
-    and expires_at > timezone('utc', now())
+    and expires_at > now()
   )
   with check (
     auth.uid() = guest_user_id
@@ -736,6 +736,325 @@ begin
   alter publication supabase_realtime add table public.online_direct_invites;
 exception when duplicate_object then null;
 end $$;
+
+-- Força defaults UTC autoritativos (timestamptz puro) no banco mesmo em tabelas já criadas anteriormente
+alter table public.online_challenges
+  alter column created_at set default now(),
+  alter column expires_at set default (now() + interval '30 minutes');
+
+alter table public.online_direct_invites
+  alter column created_at set default now(),
+  alter column expires_at set default (now() + interval '30 minutes');
+
+-- ============================================================================
+-- 8) Funções Atômicas (RPC SECURITY DEFINER) — Relógio do Banco Autoritativo
+-- ============================================================================
+
+-- 8.1 Retorna o horário oficial (timestamptz UTC) do PostgreSQL
+create or replace function public.online_get_db_now()
+returns timestamptz
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select now();
+$$;
+
+-- 8.2 Cria sala com created_at e expires_at gerados exclusivamente pelo PostgreSQL (+30 min)
+create or replace function public.online_create_challenge(
+  p_id uuid,
+  p_code text,
+  p_visibility text default 'private',
+  p_speed_preset text default 'normal',
+  p_host_snapshot jsonb default null,
+  p_host_ready boolean default false,
+  p_rematch_of_match_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_now timestamptz := now();
+  v_code text := upper(trim(coalesce(p_code, '')));
+  v_vis text := case when p_visibility = 'public' then 'public' else 'private' end;
+  v_speed text := case when p_speed_preset in ('rapido', 'normal', 'classico') then p_speed_preset else 'normal' end;
+  v_row public.online_challenges%rowtype;
+begin
+  if v_uid is null then
+    return jsonb_build_object('ok', false, 'error_code', 'FORBIDDEN', 'error', 'Usuário não autenticado.', 'db_now', v_now);
+  end if;
+
+  if v_code !~ '^[A-Z0-9]{4,12}$' then
+    return jsonb_build_object('ok', false, 'error_code', 'INVALID_CODE', 'error', 'Código de sala inválido.', 'db_now', v_now);
+  end if;
+
+  insert into public.online_challenges (
+    id,
+    code,
+    mode,
+    visibility,
+    host_user_id,
+    guest_user_id,
+    status,
+    speed_preset,
+    host_snapshot,
+    guest_snapshot,
+    host_ready,
+    guest_ready,
+    rematch_of_match_id,
+    created_at,
+    expires_at
+  )
+  values (
+    coalesce(p_id, gen_random_uuid()),
+    v_code,
+    'friendly',
+    v_vis,
+    v_uid,
+    null,
+    'waiting',
+    v_speed,
+    p_host_snapshot,
+    null,
+    coalesce(p_host_ready, false),
+    false,
+    p_rematch_of_match_id,
+    v_now,
+    v_now + interval '30 minutes'
+  )
+  returning * into v_row;
+
+  return jsonb_build_object('ok', true, 'challenge', to_jsonb(v_row), 'db_now', v_now);
+end;
+$$;
+
+-- 8.3 Consulta estado da sala por código sem vazar snapshots para não-participantes
+create or replace function public.online_get_challenge_state(p_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_now timestamptz := now();
+  v_code text := upper(trim(coalesce(p_code, '')));
+  v_row public.online_challenges%rowtype;
+begin
+  if v_uid is null then
+    return jsonb_build_object('ok', false, 'error_code', 'FORBIDDEN', 'error', 'Usuário não autenticado.', 'db_now', v_now);
+  end if;
+
+  if v_code !~ '^[A-Z0-9]{4,12}$' then
+    return jsonb_build_object('ok', false, 'error_code', 'INVALID_CODE', 'error', 'Código de sala inválido.', 'db_now', v_now);
+  end if;
+
+  select * into v_row
+  from public.online_challenges
+  where code = v_code;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_NOT_FOUND', 'error', 'Sala não encontrada. Confira o código digitado.', 'db_now', v_now);
+  end if;
+
+  -- Somente expira se estiver aguardando/ready_check E expires_at <= now() no banco
+  if v_row.status in ('waiting', 'ready_check') and v_row.expires_at <= v_now then
+    update public.online_challenges
+      set status = 'expired'
+      where id = v_row.id and status in ('waiting', 'ready_check')
+      returning * into v_row;
+  end if;
+
+  -- Participante (mandante ou visitante): retorna o registro completo
+  if v_row.host_user_id = v_uid or v_row.guest_user_id = v_uid then
+    return jsonb_build_object('ok', true, 'is_participant', true, 'challenge', to_jsonb(v_row), 'db_now', v_now);
+  end if;
+
+  -- Não-participante: retorna apenas motivo/metadados públicos sem vazar elencos
+  if v_row.status = 'expired' then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_EXPIRED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  if v_row.status = 'cancelled' then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_CANCELLED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  if exists (
+    select 1 from public.online_blocks b
+    where (b.blocker_user_id = v_row.host_user_id and b.blocked_user_id = v_uid)
+       or (b.blocker_user_id = v_uid and b.blocked_user_id = v_row.host_user_id)
+  ) then
+    return jsonb_build_object('ok', false, 'error_code', 'FORBIDDEN', 'error', 'Esta sala não está disponível para sua conta.', 'db_now', v_now);
+  end if;
+
+  if v_row.guest_user_id is not null then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_FULL', 'status', v_row.status, 'is_full', true, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  if v_row.status not in ('waiting', 'ready_check') then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_STARTED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  return jsonb_build_object(
+    'ok', false,
+    'is_participant', false,
+    'error_code', 'FORBIDDEN',
+    'status', v_row.status,
+    'visibility', v_row.visibility,
+    'is_full', false,
+    'created_at', v_row.created_at,
+    'expires_at', v_row.expires_at,
+    'db_now', v_now
+  );
+end;
+$$;
+
+-- 8.4 Entrada atômica de visitante por código (funciona para públicas e privadas sem service_role)
+create or replace function public.online_join_challenge_by_code(
+  p_code text,
+  p_guest_snapshot jsonb default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_now timestamptz := now();
+  v_code text := upper(trim(coalesce(p_code, '')));
+  v_row public.online_challenges%rowtype;
+begin
+  if v_uid is null then
+    return jsonb_build_object('ok', false, 'error_code', 'FORBIDDEN', 'error', 'Usuário não autenticado.', 'db_now', v_now);
+  end if;
+
+  if v_code !~ '^[A-Z0-9]{4,12}$' then
+    return jsonb_build_object('ok', false, 'error_code', 'INVALID_CODE', 'error', 'Código de sala inválido.', 'db_now', v_now);
+  end if;
+
+  select * into v_row
+  from public.online_challenges
+  where code = v_code
+  for update;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_NOT_FOUND', 'error', 'Sala não encontrada. Confira o código digitado.', 'db_now', v_now);
+  end if;
+
+  if v_row.status in ('waiting', 'ready_check') and v_row.expires_at <= v_now then
+    update public.online_challenges
+      set status = 'expired'
+      where id = v_row.id
+      returning * into v_row;
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_EXPIRED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  if v_row.status = 'expired' then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_EXPIRED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  if v_row.status = 'cancelled' then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_CANCELLED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  -- Já participa da sala (mandante ou visitante): idempotente
+  if v_row.host_user_id = v_uid or v_row.guest_user_id = v_uid then
+    return jsonb_build_object('ok', true, 'already_participant', true, 'challenge', to_jsonb(v_row), 'db_now', v_now);
+  end if;
+
+  if exists (
+    select 1 from public.online_blocks b
+    where (b.blocker_user_id = v_row.host_user_id and b.blocked_user_id = v_uid)
+       or (b.blocker_user_id = v_uid and b.blocked_user_id = v_row.host_user_id)
+  ) then
+    return jsonb_build_object('ok', false, 'error_code', 'FORBIDDEN', 'error', 'Esta sala não está disponível para sua conta.', 'db_now', v_now);
+  end if;
+
+  if v_row.guest_user_id is not null then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_FULL', 'status', v_row.status, 'is_full', true, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  if v_row.status not in ('waiting', 'ready_check') then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_STARTED', 'status', v_row.status, 'created_at', v_row.created_at, 'expires_at', v_row.expires_at, 'db_now', v_now);
+  end if;
+
+  -- Preserva created_at e expires_at originais do banco
+  update public.online_challenges
+    set guest_user_id = v_uid,
+        guest_snapshot = p_guest_snapshot,
+        status = 'ready_check'
+    where id = v_row.id
+      and guest_user_id is null
+      and status in ('waiting', 'ready_check')
+      and expires_at > v_now
+    returning * into v_row;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error_code', 'ROOM_FULL', 'error', 'Outro treinador acabou de entrar nesta sala.', 'db_now', v_now);
+  end if;
+
+  return jsonb_build_object('ok', true, 'already_participant', false, 'challenge', to_jsonb(v_row), 'db_now', v_now);
+end;
+$$;
+
+-- 8.5 Expira exclusivamente salas em espera cujo expires_at já venceu no relógio do banco
+create or replace function public.online_expire_stale_challenges()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count integer := 0;
+begin
+  update public.online_challenges
+    set status = 'expired'
+    where status in ('waiting', 'ready_check')
+      and expires_at <= now();
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+-- 8.6 Lista salas públicas abertas comparando exclusivamente com o relógio do banco
+create or replace function public.online_list_public_waiting_challenges()
+returns table (
+  challenge jsonb,
+  db_now timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select to_jsonb(c.*), now()
+  from public.online_challenges c
+  where c.visibility = 'public'
+    and c.status = 'waiting'
+    and c.guest_user_id is null
+    and c.expires_at > now()
+  order by c.created_at asc
+  limit 30;
+$$;
+
+revoke all on function public.online_get_db_now() from public, anon;
+revoke all on function public.online_create_challenge(uuid, text, text, text, jsonb, boolean, uuid) from public, anon;
+revoke all on function public.online_get_challenge_state(text) from public, anon;
+revoke all on function public.online_join_challenge_by_code(text, jsonb) from public, anon;
+revoke all on function public.online_expire_stale_challenges() from public, anon;
+revoke all on function public.online_list_public_waiting_challenges() from public, anon;
+
+grant execute on function public.online_get_db_now() to authenticated;
+grant execute on function public.online_create_challenge(uuid, text, text, text, jsonb, boolean, uuid) to authenticated;
+grant execute on function public.online_get_challenge_state(text) to authenticated;
+grant execute on function public.online_join_challenge_by_code(text, jsonb) to authenticated;
+grant execute on function public.online_expire_stale_challenges() to authenticated;
+grant execute on function public.online_list_public_waiting_challenges() to authenticated;
 
 -- Força recarga do cache de schema do PostgREST
 notify pgrst, 'reload schema';

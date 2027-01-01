@@ -30,6 +30,7 @@ import {
   type OnlineQueueStatus,
   type OnlineReactionBroadcast,
   type OnlineReactionId,
+  type OnlineRoomErrorCode,
   type OnlineRoomView,
   type OnlineRoomVisibility,
   type OnlineServerWsMessage,
@@ -40,6 +41,8 @@ import {
   type OnlineUserPresenceStatus,
 } from '../../types/online.ts';
 import {
+  type DbLoadResult,
+  type DbWriteResult,
   OnlinePersistenceStore,
   type PersistedChallengeRecord,
   type PersistedDirectInvite,
@@ -119,7 +122,7 @@ interface InternalMatchRuntime {
 
 const MAX_PENDING_SENT_INVITES = 5;
 const DEFAULT_INVITE_COOLDOWN_MS = 60_000;
-const DEFAULT_INVITE_ONLINE_TTL_MS = 2 * 60 * 1000; // 2 minutos quando online
+const DEFAULT_INVITE_ONLINE_TTL_MS = 10 * 60 * 1000; // 10 minutos quando online (evita expiração antes do aceite)
 const DEFAULT_INVITE_OFFLINE_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas quando offline
 const DEFAULT_QUEUE_WIDEN_MS = 30_000; // amplia faixa após ~30s
 const DEFAULT_QUEUE_TIMEOUT_MS = 45_000; // aviso honesto após ~45s
@@ -179,6 +182,7 @@ interface InternalRoom {
   createdAtMs: number;
   expiresAtMs: number;
   finishedAtMs: number | null;
+  dbNowIso?: string;
   host: InternalParticipant;
   guest: InternalParticipant | null;
   match: InternalMatchRuntime | null;
@@ -190,8 +194,124 @@ interface InternalRoom {
 export interface ActionResult<T = OnlineRoomView> {
   ok: boolean;
   statusCode?: number;
+  errorCode?: OnlineRoomErrorCode;
   error?: string;
   data?: T;
+}
+
+function logRoomLifecycle(
+  event: string,
+  details: {
+    code?: string;
+    status?: string;
+    visibility?: string;
+    createdAt?: string;
+    expiresAt?: string;
+    serverNow?: string;
+    errorCode?: string;
+    reason?: string;
+    hostReady?: boolean;
+    guestReady?: boolean;
+  }
+): void {
+  console.log(
+    '[online-room]',
+    JSON.stringify({
+      event,
+      ...details,
+      loggedAt: new Date().toISOString(),
+    })
+  );
+}
+
+function describeRoomError(
+  errorCode: OnlineRoomErrorCode,
+  fallback?: string
+): { statusCode: number; errorCode: OnlineRoomErrorCode; error: string } {
+  switch (errorCode) {
+    case 'INVALID_CODE':
+      return {
+        statusCode: 400,
+        errorCode,
+        error: fallback || 'Código de sala inválido. Confira os caracteres digitados.',
+      };
+    case 'ROOM_NOT_FOUND':
+      return {
+        statusCode: 404,
+        errorCode,
+        error: fallback || 'Sala não encontrada. Confira se o código existe.',
+      };
+    case 'ROOM_EXPIRED':
+      return {
+        statusCode: 410,
+        errorCode,
+        error: fallback || 'Esta sala expirou após o prazo de 30 minutos.',
+      };
+    case 'ROOM_CANCELLED':
+      return {
+        statusCode: 410,
+        errorCode,
+        error: fallback || 'Esta sala foi cancelada pelo mandante.',
+      };
+    case 'ROOM_FULL':
+      return {
+        statusCode: 409,
+        errorCode,
+        error: fallback || 'Esta sala já está cheia com dois técnicos.',
+      };
+    case 'ROOM_STARTED':
+      return {
+        statusCode: 409,
+        errorCode,
+        error: fallback || 'Esta partida já foi iniciada ou encerrada.',
+      };
+    case 'FORBIDDEN':
+      return {
+        statusCode: 403,
+        errorCode,
+        error: fallback || 'Acesso não permitido para esta sala.',
+      };
+    case 'DB_ERROR':
+      return {
+        statusCode: 503,
+        errorCode,
+        error:
+          fallback ||
+          'Erro temporário ao acessar o banco de dados online. Tente novamente em instantes.',
+      };
+    case 'CONNECTION_ERROR':
+      return {
+        statusCode: 503,
+        errorCode,
+        error:
+          fallback ||
+          'Falha temporária de conexão com o servidor online. Reconectando...',
+      };
+    case 'INVITE_NOT_FOUND':
+      return {
+        statusCode: 404,
+        errorCode,
+        error: fallback || 'Convite não encontrado.',
+      };
+    case 'INVITE_EXPIRED':
+      return {
+        statusCode: 410,
+        errorCode,
+        error: fallback || 'Este convite expirou. Peça um novo desafio ao adversário.',
+      };
+    case 'RATE_LIMITED':
+      return {
+        statusCode: 429,
+        errorCode,
+        error: fallback || 'Muitas tentativas em sequência. Aguarde um instante.',
+      };
+    case 'VALIDATION_ERROR':
+      return {
+        statusCode: 400,
+        errorCode,
+        error: fallback || 'Dados inválidos.',
+      };
+  }
 }
 
 export class OnlineMatchManager {
@@ -356,16 +476,26 @@ export class OnlineMatchManager {
     const now = Date.now();
     let openRoomsChanged = false;
     for (const [code, room] of this.roomsByCode.entries()) {
+      // Regra estrita: sala em espera só expira quando expires_at <= now(). Presença nunca expira sala.
       if ((room.status === 'waiting' || room.status === 'ready_check') && room.expiresAtMs <= now) {
         if (room.visibility === 'public' && room.status === 'waiting') {
           openRoomsChanged = true;
         }
         room.status = 'expired';
         room.finishedAtMs = now;
+        logRoomLifecycle('room:expired', {
+          code: room.code,
+          status: room.status,
+          visibility: room.visibility,
+          createdAt: new Date(room.createdAtMs).toISOString(),
+          expiresAt: new Date(room.expiresAtMs).toISOString(),
+          serverNow: new Date(now).toISOString(),
+          reason: 'TTL_EXPIRED',
+        });
         this.clearRoomTimers(room);
         this.broadcastRoomState(room);
         this.broadcastNotice(room, 'O desafio expirou sem iniciar a partida.', 'warning');
-        void this.persistChallenge(room);
+        void this.persistChallenge(room, 'update');
       } else if (
         room.finishedAtMs &&
         now - room.finishedAtMs > FINISHED_ROOM_RETENTION_MS &&
@@ -499,6 +629,7 @@ export class OnlineMatchManager {
       expiresAt: new Date(room.expiresAtMs).toISOString(),
       createdAt: new Date(room.createdAtMs).toISOString(),
       serverTimeMs: Date.now(),
+      ...(room.dbNowIso ? { dbNow: room.dbNowIso } : {}),
       host: this.buildParticipantView(room.host, room.status),
       guest: room.guest ? this.buildParticipantView(room.guest, room.status) : null,
       yourSide,
@@ -554,33 +685,55 @@ export class OnlineMatchManager {
     return Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
   }
 
+  private applyDbTimestampsToRoom(
+    room: InternalRoom,
+    record?: PersistedChallengeRecord,
+    dbNow?: string
+  ): void {
+    if (record) {
+      const createdMs = Date.parse(record.createdAt);
+      const expiresMs = Date.parse(record.expiresAt);
+      if (Number.isFinite(createdMs)) room.createdAtMs = createdMs;
+      if (Number.isFinite(expiresMs)) room.expiresAtMs = expiresMs;
+    }
+    if (dbNow) {
+      room.dbNowIso = dbNow;
+    }
+  }
+
   private async persistChallenge(
     room: InternalRoom,
     mode: 'upsert' | 'update' = 'upsert',
     preferredClient?: SupabaseClient | null
-  ): Promise<void> {
+  ): Promise<DbWriteResult> {
     const client =
       preferredClient ?? room.host.supabaseClient ?? room.guest?.supabaseClient ?? null;
-    await this.store.upsertChallenge(
-      {
-        id: room.roomId,
-        code: room.code,
-        visibility: room.visibility,
-        hostUserId: room.host.userId,
-        guestUserId: room.guest?.userId ?? null,
-        status: room.status,
-        speedPreset: room.speedPreset,
-        hostSnapshot: room.host.frozenSnapshot ?? room.host.draftSnapshot,
-        guestSnapshot: room.guest?.frozenSnapshot ?? room.guest?.draftSnapshot ?? null,
-        hostReady: room.host.ready,
-        guestReady: room.guest?.ready ?? false,
-        expiresAt: new Date(room.expiresAtMs).toISOString(),
-        matchId: room.match?.matchId ?? null,
-        rematchOfMatchId: room.rematchOfMatchId,
-      },
-      client,
-      mode
-    );
+    const patch = {
+      id: room.roomId,
+      code: room.code,
+      visibility: room.visibility,
+      hostUserId: room.host.userId,
+      guestUserId: room.guest?.userId ?? null,
+      status: room.status,
+      speedPreset: room.speedPreset,
+      hostSnapshot: room.host.frozenSnapshot ?? room.host.draftSnapshot,
+      guestSnapshot: room.guest?.frozenSnapshot ?? room.guest?.draftSnapshot ?? null,
+      hostReady: room.host.ready,
+      guestReady: room.guest?.ready ?? false,
+      expiresAt: new Date(room.expiresAtMs).toISOString(),
+      matchId: room.match?.matchId ?? null,
+      rematchOfMatchId: room.rematchOfMatchId,
+    };
+
+    const res =
+      mode === 'update'
+        ? await this.store.upsertChallenge(patch, client, 'update')
+        : await this.store.createChallengeInDb(patch, client);
+
+    if (res.ok && res.record) {
+      this.applyDbTimestampsToRoom(room, res.record, res.dbNow);
+    }
+    return res;
   }
 
   private async persistMatchSnapshot(
@@ -902,11 +1055,18 @@ export class OnlineMatchManager {
     return room;
   }
 
-  private async hydrateRoomByCode(
+  private async hydrateRoomStateByCode(
     code: string,
     userClient?: SupabaseClient | null,
     forceRefresh = false
-  ): Promise<InternalRoom | null> {
+  ): Promise<{
+    room: InternalRoom | null;
+    dbError?: boolean;
+    errorCode?: OnlineRoomErrorCode;
+    error?: string;
+    dbNow?: string;
+    meta?: DbLoadResult<PersistedChallengeRecord>['meta'];
+  }> {
     const existing = this.roomsByCode.get(code);
     const hasLiveSockets = Boolean(
       existing && (existing.host.sockets.size > 0 || (existing.guest?.sockets.size ?? 0) > 0)
@@ -916,14 +1076,42 @@ export class OnlineMatchManager {
       (!existing || (forceRefresh && (this.isServerlessRuntime() || !hasLiveSockets)));
 
     if (!shouldQueryDb) {
-      return existing ?? null;
+      return { room: existing ?? null };
     }
 
-    const rec = await this.store.loadChallengeByCode(code, userClient);
-    if (!rec) {
-      return existing ?? null;
+    const res = await this.store.loadChallengeStateByCode(code, userClient);
+    if (res.dbError) {
+      // Erro transitório de banco/rede: nunca trata como 404/expirada!
+      return {
+        room: existing ?? null,
+        dbError: true,
+        errorCode: res.errorCode ?? 'DB_ERROR',
+        error: res.error,
+        dbNow: res.dbNow,
+      };
     }
 
+    if (!res.data) {
+      if (existing && (res.errorCode === 'ROOM_NOT_FOUND' || !res.errorCode)) {
+        // Banco confirmou que a sala não existe mais lá; remove cache stale
+        return {
+          room: null,
+          errorCode: res.errorCode ?? 'ROOM_NOT_FOUND',
+          error: res.error,
+          dbNow: res.dbNow,
+          meta: res.meta,
+        };
+      }
+      return {
+        room: existing ?? null,
+        errorCode: res.errorCode,
+        error: res.error,
+        dbNow: res.dbNow,
+        meta: res.meta,
+      };
+    }
+
+    const rec = res.data;
     let matchRec: PersistedMatchRecord | null = null;
     if (
       rec.matchId ||
@@ -937,7 +1125,20 @@ export class OnlineMatchManager {
         : await this.store.loadMatchByChallengeId(rec.id, userClient);
     }
 
-    return this.hydrateRoomFromRecord(rec, matchRec);
+    const hydrated = this.hydrateRoomFromRecord(rec, matchRec);
+    if (res.dbNow) {
+      hydrated.dbNowIso = res.dbNow;
+    }
+    return { room: hydrated, dbNow: res.dbNow };
+  }
+
+  private async hydrateRoomByCode(
+    code: string,
+    userClient?: SupabaseClient | null,
+    forceRefresh = false
+  ): Promise<InternalRoom | null> {
+    const res = await this.hydrateRoomStateByCode(code, userClient, forceRefresh);
+    return res.room;
   }
 
   /**
@@ -1023,6 +1224,14 @@ export class OnlineMatchManager {
         room.status = 'cancelled';
         room.finishedAtMs = Date.now();
         this.clearRoomTimers(room);
+        logRoomLifecycle('room:cancelled', {
+          code: room.code,
+          status: room.status,
+          visibility: room.visibility,
+          createdAt: new Date(room.createdAtMs).toISOString(),
+          expiresAt: new Date(room.expiresAtMs).toISOString(),
+          reason: 'REPLACED_BY_INVITE_ACCEPT',
+        });
         await this.persistChallenge(room, 'update', userClient);
         if (room.visibility === 'public') changedPublic = true;
       }
@@ -1042,45 +1251,61 @@ export class OnlineMatchManager {
       this.store.getProfileAndHistory(user.id, user.displayName, user.supabaseClient),
       this.store.listActiveChallengesForUser(user.id, user.supabaseClient),
     ]);
+
+    const now = Date.now();
+    const dbActiveCodes = new Set<string>();
     for (const rec of dbActiveRooms) {
-      if (!this.roomsByCode.has(rec.code)) {
-        this.hydrateRoomFromRecord(rec, null);
-      }
+      dbActiveCodes.add(rec.code);
+      this.hydrateRoomFromRecord(rec, null);
     }
 
     const activeRooms: OnlineActiveRoomSummary[] = [];
     for (const room of this.roomsByCode.values()) {
       const isParticipant = room.host.userId === user.id || room.guest?.userId === user.id;
       if (!isParticipant) continue;
-      if (
+
+      const isActiveStatus =
         room.status === 'waiting' ||
         room.status === 'ready_check' ||
         room.status === 'live' ||
-        room.status === 'halftime'
-      ) {
-        activeRooms.push({
-          code: room.code,
-          visibility: room.visibility,
-          status: room.status,
-          speedPreset: room.speedPreset,
-          hostManagerName:
-            room.host.frozenSnapshot?.managerName ??
-            room.host.draftSnapshot?.managerName ??
-            room.host.managerName,
-          hostClubName:
-            room.host.frozenSnapshot?.club.nome ?? room.host.draftSnapshot?.club.nome ?? null,
-          guestManagerName: room.guest
-            ? room.guest.frozenSnapshot?.managerName ??
-              room.guest.draftSnapshot?.managerName ??
-              room.guest.managerName
-            : null,
-          guestClubName: room.guest
-            ? room.guest.frozenSnapshot?.club.nome ?? room.guest.draftSnapshot?.club.nome ?? null
-            : null,
-          expiresAt: new Date(room.expiresAtMs).toISOString(),
-          createdAt: new Date(room.createdAtMs).toISOString(),
-        });
+        room.status === 'halftime';
+      if (!isActiveStatus) continue;
+
+      // Exclui imediatamente salas expiradas do banner "Retomar sala ativa"
+      if ((room.status === 'waiting' || room.status === 'ready_check') && room.expiresAtMs <= now) {
+        room.status = 'expired';
+        room.finishedAtMs = now;
+        void this.persistChallenge(room, 'update', user.supabaseClient);
+        continue;
       }
+
+      // Se o banco está configurado e não retornou mais a sala em status ativo, não exibe sala fantasma no banner
+      if (this.store.hasDatabaseConfigured() && !dbActiveCodes.has(room.code)) {
+        continue;
+      }
+
+      activeRooms.push({
+        code: room.code,
+        visibility: room.visibility,
+        status: room.status,
+        speedPreset: room.speedPreset,
+        hostManagerName:
+          room.host.frozenSnapshot?.managerName ??
+          room.host.draftSnapshot?.managerName ??
+          room.host.managerName,
+        hostClubName:
+          room.host.frozenSnapshot?.club.nome ?? room.host.draftSnapshot?.club.nome ?? null,
+        guestManagerName: room.guest
+          ? room.guest.frozenSnapshot?.managerName ??
+            room.guest.draftSnapshot?.managerName ??
+            room.guest.managerName
+          : null,
+        guestClubName: room.guest
+          ? room.guest.frozenSnapshot?.club.nome ?? room.guest.draftSnapshot?.club.nome ?? null
+          : null,
+        expiresAt: new Date(room.expiresAtMs).toISOString(),
+        createdAt: new Date(room.createdAtMs).toISOString(),
+      });
     }
     activeRooms.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
@@ -1151,7 +1376,7 @@ export class OnlineMatchManager {
 
     this.roomsByCode.set(code, room);
     this.updateUserDirectoryFromSnapshot(user.id, user.displayName, initialSnapshot);
-    await Promise.all([
+    const [, persistRes] = await Promise.all([
       this.store.syncProfileIdentity(
         user.id,
         initialSnapshot?.managerName || user.displayName,
@@ -1167,6 +1392,34 @@ export class OnlineMatchManager {
       ),
       this.persistChallenge(room, 'upsert', user.supabaseClient),
     ]);
+
+    // Nunca retorna 201 OK para sala fantasma que não foi persistida no banco!
+    if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
+      this.roomsByCode.delete(code);
+      const errInfo = describeRoomError(
+        persistRes.errorCode ?? 'DB_ERROR',
+        persistRes.error && persistRes.error.includes('supabase/schema.sql')
+          ? persistRes.error
+          : 'Não foi possível salvar a sala no servidor online. Verifique sua conexão e tente novamente.'
+      );
+      logRoomLifecycle('room:create_failed', {
+        code,
+        visibility,
+        errorCode: errInfo.errorCode,
+        reason: persistRes.error,
+      });
+      return { ok: false, ...errInfo };
+    }
+
+    this.roomsByCode.set(code, room);
+    logRoomLifecycle('room:created', {
+      code: room.code,
+      status: room.status,
+      visibility: room.visibility,
+      createdAt: new Date(room.createdAtMs).toISOString(),
+      expiresAt: new Date(room.expiresAtMs).toISOString(),
+      serverNow: room.dbNowIso ?? new Date().toISOString(),
+    });
     if (visibility === 'public') {
       this.broadcastOpenRooms();
     }
@@ -1182,32 +1435,116 @@ export class OnlineMatchManager {
     this.sweepExpiredRooms();
     const forbidden = detectForbiddenMatchFields(body);
     if (forbidden) {
-      return { ok: false, statusCode: 400, error: forbidden };
+      return { ok: false, statusCode: 400, errorCode: 'VALIDATION_ERROR', error: forbidden };
     }
 
     const code = sanitizeRoomCode(rawCode);
     if (!code) {
-      return { ok: false, statusCode: 400, error: 'Código de desafio inválido.' };
+      return { ok: false, ...describeRoomError('INVALID_CODE') };
     }
 
-    const room = await this.hydrateRoomByCode(code, user.supabaseClient, true);
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    let initialSnapshot: OnlineTeamSnapshot | null = null;
+    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
+      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
+      if (!checked.ok) {
+        return { ok: false, statusCode: 400, errorCode: 'VALIDATION_ERROR', error: checked.error };
+      }
+      initialSnapshot = checked.data!;
+    }
+
+    // Caminho autoritativo atômico no PostgreSQL (resolve salas privadas + concorrência + relógio do banco)
+    if (this.store.hasDatabaseConfigured()) {
+      const joinRes = await this.store.joinChallengeAtomicInDb(
+        code,
+        user.id,
+        initialSnapshot,
+        user.supabaseClient
+      );
+
+      if (!joinRes.ok) {
+        const errInfo = describeRoomError(joinRes.errorCode ?? 'DB_ERROR', joinRes.error);
+        logRoomLifecycle('room:join_rejected', {
+          code,
+          errorCode: errInfo.errorCode,
+          reason: joinRes.error,
+          serverNow: joinRes.dbNow ?? new Date().toISOString(),
+        });
+        return { ok: false, ...errInfo };
+      }
+
+      if (joinRes.record) {
+        let matchRec: PersistedMatchRecord | null = null;
+        if (
+          joinRes.record.matchId ||
+          joinRes.record.status === 'live' ||
+          joinRes.record.status === 'halftime' ||
+          joinRes.record.status === 'finished' ||
+          joinRes.record.status === 'abandoned'
+        ) {
+          matchRec = joinRes.record.matchId
+            ? await this.store.loadMatchById(joinRes.record.matchId, user.supabaseClient)
+            : await this.store.loadMatchByChallengeId(joinRes.record.id, user.supabaseClient);
+        }
+
+        const room = this.hydrateRoomFromRecord(joinRes.record, matchRec);
+        if (joinRes.dbNow) room.dbNowIso = joinRes.dbNow;
+        const participant = this.getParticipantByUserId(room, user.id);
+        if (participant) {
+          participant.supabaseClient = user.supabaseClient ?? participant.supabaseClient;
+        }
+        this.queueEntries.delete(user.id);
+        this.updateUserDirectoryFromSnapshot(user.id, user.displayName, initialSnapshot);
+
+        if (!joinRes.alreadyParticipant) {
+          await this.store.syncProfileIdentity(
+            user.id,
+            initialSnapshot?.managerName || user.displayName,
+            initialSnapshot?.club.id ?? null,
+            initialSnapshot?.club.nome ?? null,
+            user.supabaseClient,
+            initialSnapshot
+              ? {
+                  clubSnapshot: initialSnapshot.club,
+                  overallXI: computeOverallXI(initialSnapshot),
+                }
+              : undefined
+          );
+          this.broadcastRoomState(room);
+          this.broadcastNotice(room, `${user.displayName} entrou na sala do amistoso!`, 'success');
+          if (room.visibility === 'public') {
+            this.broadcastOpenRooms();
+          }
+          logRoomLifecycle('room:guest_joined', {
+            code: room.code,
+            status: room.status,
+            visibility: room.visibility,
+            createdAt: new Date(room.createdAtMs).toISOString(),
+            expiresAt: new Date(room.expiresAtMs).toISOString(),
+            serverNow: room.dbNowIso ?? new Date().toISOString(),
+          });
+        }
+
+        return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
+      }
+    }
+
+    // Modo memória local (sem Supabase configurado)
+    const state = await this.hydrateRoomStateByCode(code, user.supabaseClient, true);
+    if (state.dbError) {
+      return { ok: false, ...describeRoomError(state.errorCode ?? 'DB_ERROR', state.error) };
+    }
+    const room = state.room;
     if (!room) {
-      return {
-        ok: false,
-        statusCode: 404,
-        error: 'Sala não encontrada ou já expirada. Peça um novo código ao seu amigo.',
-      };
+      return { ok: false, ...describeRoomError(state.errorCode ?? 'ROOM_NOT_FOUND') };
     }
 
-    if (room.status === 'expired' || room.status === 'cancelled') {
-      return {
-        ok: false,
-        statusCode: 410,
-        error:
-          room.status === 'expired'
-            ? 'Este desafio expirou. Crie uma nova sala para jogar.'
-            : 'Este desafio foi cancelado pelo anfitrião.',
-      };
+    if (room.status === 'expired' || ((room.status === 'waiting' || room.status === 'ready_check') && room.expiresAtMs <= Date.now())) {
+      room.status = 'expired';
+      return { ok: false, ...describeRoomError('ROOM_EXPIRED') };
+    }
+    if (room.status === 'cancelled') {
+      return { ok: false, ...describeRoomError('ROOM_CANCELLED') };
     }
 
     const existingParticipant = this.getParticipantByUserId(room, user.id);
@@ -1217,45 +1554,24 @@ export class OnlineMatchManager {
     }
 
     if (room.guest) {
-      return {
-        ok: false,
-        statusCode: 409,
-        error: 'Esta sala já está lotada com dois treinadores.',
-      };
+      return { ok: false, ...describeRoomError('ROOM_FULL') };
     }
 
     if (room.status !== 'waiting' && room.status !== 'ready_check') {
-      return {
-        ok: false,
-        statusCode: 409,
-        error: 'Esta partida já foi iniciada ou encerrada.',
-      };
+      return { ok: false, ...describeRoomError('ROOM_STARTED') };
     }
 
     if (this.countUserActiveRooms(user.id) >= MAX_ACTIVE_CHALLENGES_PER_USER) {
       return {
         ok: false,
         statusCode: 429,
+        errorCode: 'RATE_LIMITED',
         error: `Você já tem ${MAX_ACTIVE_CHALLENGES_PER_USER} salas ativas. Encerre uma antes de aceitar outro desafio.`,
       };
     }
 
     if (this.isBlockedBetween(room.host.userId, user.id)) {
-      return {
-        ok: false,
-        statusCode: 403,
-        error: 'Esta sala não está disponível para sua conta.',
-      };
-    }
-
-    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    let initialSnapshot: OnlineTeamSnapshot | null = null;
-    if (payload.teamSnapshot !== undefined && payload.teamSnapshot !== null) {
-      const checked = validateAndFreezeTeamSnapshot(payload.teamSnapshot, user.displayName);
-      if (!checked.ok) {
-        return { ok: false, statusCode: 400, error: checked.error };
-      }
-      initialSnapshot = checked.data!;
+      return { ok: false, ...describeRoomError('FORBIDDEN', 'Esta sala não está disponível para sua conta.') };
     }
 
     this.queueEntries.delete(user.id);
@@ -1265,22 +1581,6 @@ export class OnlineMatchManager {
     room.status = 'ready_check';
 
     this.updateUserDirectoryFromSnapshot(user.id, user.displayName, initialSnapshot);
-    await Promise.all([
-      this.store.syncProfileIdentity(
-        user.id,
-        initialSnapshot?.managerName || user.displayName,
-        initialSnapshot?.club.id ?? null,
-        initialSnapshot?.club.nome ?? null,
-        user.supabaseClient,
-        initialSnapshot
-          ? {
-              clubSnapshot: initialSnapshot.club,
-              overallXI: computeOverallXI(initialSnapshot),
-            }
-          : undefined
-      ),
-      this.persistChallenge(room, 'update', user.supabaseClient),
-    ]);
     this.broadcastRoomState(room);
     this.broadcastNotice(room, `${guest.managerName} entrou na sala do amistoso!`, 'success');
     if (room.visibility === 'public') {
@@ -1297,17 +1597,33 @@ export class OnlineMatchManager {
     this.sweepExpiredRooms();
     const code = sanitizeRoomCode(rawCode);
     if (!code) {
-      return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
+      return { ok: false, ...describeRoomError('INVALID_CODE') };
     }
-    const room = await this.hydrateRoomByCode(code, user.supabaseClient, true);
+    const state = await this.hydrateRoomStateByCode(code, user.supabaseClient, true);
+    if (state.dbError) {
+      // Erro transitório de banco/conexão -> 503 (cliente mostra "reconectando", NÃO expulsa o mandante!)
+      return {
+        ok: false,
+        ...describeRoomError(state.errorCode ?? 'DB_ERROR', state.error),
+      };
+    }
+    const room = state.room;
     if (!room) {
-      return { ok: false, statusCode: 404, error: 'Sala não encontrada ou expirada.' };
+      const codeToReturn: OnlineRoomErrorCode = state.errorCode ?? 'ROOM_NOT_FOUND';
+      return { ok: false, ...describeRoomError(codeToReturn, state.error) };
     }
     const participant = this.getParticipantByUserId(room, user.id);
     if (!participant) {
+      if (room.status === 'expired') return { ok: false, ...describeRoomError('ROOM_EXPIRED') };
+      if (room.status === 'cancelled') return { ok: false, ...describeRoomError('ROOM_CANCELLED') };
+      if (room.guest) return { ok: false, ...describeRoomError('ROOM_FULL') };
+      if (room.status !== 'waiting' && room.status !== 'ready_check') {
+        return { ok: false, ...describeRoomError('ROOM_STARTED') };
+      }
       return {
         ok: false,
         statusCode: 403,
+        errorCode: 'FORBIDDEN',
         error: 'Você não participa desta sala. Entre pelo convite para participar.',
       };
     }
@@ -1376,7 +1692,7 @@ export class OnlineMatchManager {
     participant.ready = false;
     participant.frozenSnapshot = null;
 
-    await Promise.all([
+    const [, persistRes] = await Promise.all([
       this.store.syncProfileIdentity(
         user.id,
         validated.data.managerName,
@@ -1390,6 +1706,15 @@ export class OnlineMatchManager {
       ),
       this.persistChallenge(room, 'update', user.supabaseClient),
     ]);
+    if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
+      return {
+        ok: false,
+        ...describeRoomError(
+          persistRes.errorCode ?? 'DB_ERROR',
+          'Não foi possível salvar sua tática no servidor. Tente novamente.'
+        ),
+      };
+    }
     this.broadcastRoomState(room);
 
     return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
@@ -1522,7 +1847,28 @@ export class OnlineMatchManager {
     ) {
       await this.startAuthoritativeMatch(room, user.supabaseClient);
     } else {
-      await this.persistChallenge(room, 'update', user.supabaseClient);
+      const persistRes = await this.persistChallenge(room, 'update', user.supabaseClient);
+      if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
+        participant.ready = false;
+        participant.frozenSnapshot = null;
+        return {
+          ok: false,
+          ...describeRoomError(
+            persistRes.errorCode ?? 'DB_ERROR',
+            'Não foi possível confirmar Pronto no servidor agora. Tente novamente.'
+          ),
+        };
+      }
+      logRoomLifecycle('room:participant_ready', {
+        code: room.code,
+        status: room.status,
+        visibility: room.visibility,
+        createdAt: new Date(room.createdAtMs).toISOString(),
+        expiresAt: new Date(room.expiresAtMs).toISOString(),
+        serverNow: room.dbNowIso ?? new Date().toISOString(),
+        hostReady: room.host.ready,
+        guestReady: room.guest?.ready ?? false,
+      });
       this.broadcastRoomState(room);
       this.broadcastNotice(
         room,
@@ -1773,7 +2119,7 @@ export class OnlineMatchManager {
       playedAt: m.finishedAt,
     };
 
-    void this.persistChallenge(room);
+    void this.persistChallenge(room, 'update');
     void this.persistMatchSnapshot(room);
     void this.store.recordMatchResultOnce(
       historyEntry,
@@ -2148,29 +2494,85 @@ export class OnlineMatchManager {
     rawCode: unknown
   ): Promise<ActionResult<{ closed: boolean }>> {
     const code = sanitizeRoomCode(rawCode);
-    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
-    const room = await this.hydrateRoomByCode(code, user.supabaseClient, false);
+    if (!code) return { ok: false, ...describeRoomError('INVALID_CODE') };
+    const state = await this.hydrateRoomStateByCode(code, user.supabaseClient, false);
+    if (state.dbError) {
+      return {
+        ok: false,
+        ...describeRoomError(
+          state.errorCode ?? 'DB_ERROR',
+          state.error ?? 'Erro temporário ao acessar a sala no banco.'
+        ),
+      };
+    }
+    const room = state.room;
     if (!room) return { ok: true, statusCode: 200, data: { closed: true } };
 
     const participant = this.getParticipantByUserId(room, user.id);
     if (!participant) {
-      return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
+      return { ok: false, ...describeRoomError('FORBIDDEN', 'Você não participa desta sala.') };
     }
 
     if (room.status === 'waiting' || room.status === 'ready_check') {
       if (participant.side === 'home') {
+        const prevStatus = room.status;
+        const prevFinished = room.finishedAtMs;
         room.status = 'cancelled';
         room.finishedAtMs = Date.now();
         this.clearRoomTimers(room);
-        await this.persistChallenge(room, 'update', user.supabaseClient);
+        const persistRes = await this.persistChallenge(room, 'update', user.supabaseClient);
+        if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
+          room.status = prevStatus;
+          room.finishedAtMs = prevFinished;
+          return {
+            ok: false,
+            ...describeRoomError(
+              persistRes.errorCode ?? 'DB_ERROR',
+              'Não foi possível cancelar a sala agora. Tente novamente.'
+            ),
+          };
+        }
+        logRoomLifecycle('room:cancelled', {
+          code: room.code,
+          status: room.status,
+          visibility: room.visibility,
+          createdAt: new Date(room.createdAtMs).toISOString(),
+          expiresAt: new Date(room.expiresAtMs).toISOString(),
+          reason: 'HOST_CANCELLED',
+        });
         this.broadcastRoomState(room);
         this.broadcastNotice(room, 'O anfitrião cancelou a sala do desafio.', 'warning');
       } else {
+        const prevGuest = room.guest;
+        const prevStatus = room.status;
+        const prevHostReady = room.host.ready;
+        const prevHostFrozen = room.host.frozenSnapshot;
         room.guest = null;
         room.status = 'waiting';
         room.host.ready = false;
         room.host.frozenSnapshot = null;
-        await this.persistChallenge(room, 'update', user.supabaseClient);
+        const persistRes = await this.persistChallenge(room, 'update', user.supabaseClient);
+        if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
+          room.guest = prevGuest;
+          room.status = prevStatus;
+          room.host.ready = prevHostReady;
+          room.host.frozenSnapshot = prevHostFrozen;
+          return {
+            ok: false,
+            ...describeRoomError(
+              persistRes.errorCode ?? 'DB_ERROR',
+              'Não foi possível sair da sala agora. Tente novamente.'
+            ),
+          };
+        }
+        logRoomLifecycle('room:guest_left', {
+          code: room.code,
+          status: room.status,
+          visibility: room.visibility,
+          createdAt: new Date(room.createdAtMs).toISOString(),
+          expiresAt: new Date(room.expiresAtMs).toISOString(),
+          reason: 'GUEST_LEFT',
+        });
         this.broadcastRoomState(room);
         this.broadcastNotice(room, `${participant.managerName} saiu da sala de espera.`, 'info');
       }
@@ -2194,13 +2596,29 @@ export class OnlineMatchManager {
   ): Promise<ActionResult<OnlineRoomView>> {
     this.sweepExpiredRooms();
     const code = sanitizeRoomCode(rawCode);
-    if (!code) return { ok: false, statusCode: 400, error: 'Código de sala inválido.' };
-    const room = await this.hydrateRoomByCode(code, user.supabaseClient, false);
-    if (!room) return { ok: false, statusCode: 404, error: 'Sala não encontrada ou expirada.' };
+    if (!code) return { ok: false, ...describeRoomError('INVALID_CODE') };
+    const state = await this.hydrateRoomStateByCode(code, user.supabaseClient, false);
+    if (state.dbError) {
+      return {
+        ok: false,
+        ...describeRoomError(
+          state.errorCode ?? 'DB_ERROR',
+          state.error ?? 'Erro temporário ao acessar a sala no banco.'
+        ),
+      };
+    }
+    const room = state.room;
+    if (!room) {
+      const codeToReturn =
+        state.errorCode && state.errorCode !== 'DB_ERROR'
+          ? state.errorCode
+          : 'ROOM_NOT_FOUND';
+      return { ok: false, ...describeRoomError(codeToReturn, state.error) };
+    }
 
     const participant = this.getParticipantByUserId(room, user.id);
     if (!participant) {
-      return { ok: false, statusCode: 403, error: 'Você não é participante desta sala.' };
+      return { ok: false, ...describeRoomError('FORBIDDEN', 'Você não é participante desta sala.') };
     }
 
     await this.advanceMatchIfStale(room, user.supabaseClient);
@@ -3035,7 +3453,19 @@ export class OnlineMatchManager {
   private sweepExpiredInvites(): void {
     const now = Date.now();
     for (const inv of this.invitesById.values()) {
-      if (inv.status === 'pending' && inv.expiresAtMs <= now) {
+      if (inv.status !== 'pending') continue;
+      // Se o convite já aponta para uma sala válida ainda dentro do prazo, não expira antes da sala!
+      if (inv.roomCode) {
+        const linkedRoom = this.roomsByCode.get(inv.roomCode);
+        if (
+          linkedRoom &&
+          (linkedRoom.status === 'waiting' || linkedRoom.status === 'ready_check') &&
+          linkedRoom.expiresAtMs > now
+        ) {
+          continue;
+        }
+      }
+      if (inv.expiresAtMs <= now) {
         inv.status = 'expired';
         inv.respondedAtMs = now;
         const pub = this.toPublicInvite(inv);
@@ -3236,7 +3666,17 @@ export class OnlineMatchManager {
     this.lastInviteByPair.set(pairKey, now);
 
     const pub = this.toPublicInvite(invite);
-    await this.store.insertDirectInvite(pub, user.supabaseClient);
+    const insRes = await this.store.insertDirectInvite(pub, user.supabaseClient);
+    if (this.store.hasDatabaseConfigured() && !insRes.ok) {
+      this.invitesById.delete(invite.id);
+      return {
+        ok: false,
+        ...describeRoomError(
+          'DB_ERROR',
+          'Não foi possível salvar o convite online agora. Tente novamente.'
+        ),
+      };
+    }
     this.sendToUserGlobal(targetUserId, { type: 'invite:received', invite: pub });
 
     return { ok: true, statusCode: 201, data: pub };
@@ -3253,10 +3693,13 @@ export class OnlineMatchManager {
 
     const inv = await this.hydrateInviteById(inviteId, user.supabaseClient);
     if (!inv) {
-      return { ok: false, statusCode: 404, error: 'Convite não encontrado ou já expirou.' };
+      return { ok: false, ...describeRoomError('INVITE_NOT_FOUND') };
     }
     if (inv.toUserId !== user.id) {
-      return { ok: false, statusCode: 403, error: 'Apenas o técnico desafiado pode aceitar este convite.' };
+      return {
+        ok: false,
+        ...describeRoomError('FORBIDDEN', 'Apenas o técnico desafiado pode aceitar este convite.'),
+      };
     }
 
     // Idempotência: se o usuário tocou duas vezes em Aceitar e a sala já existe, entra nela direto
@@ -3278,6 +3721,28 @@ export class OnlineMatchManager {
       }
     }
 
+    if (inv.status === 'expired') {
+      return { ok: false, ...describeRoomError('INVITE_EXPIRED') };
+    }
+    if (inv.status === 'pending' && inv.expiresAtMs <= Date.now()) {
+      const linkedRoom = inv.roomCode
+        ? await this.hydrateRoomByCode(inv.roomCode, user.supabaseClient, true)
+        : null;
+      const roomStillActive =
+        linkedRoom &&
+        linkedRoom.status !== 'expired' &&
+        linkedRoom.status !== 'cancelled' &&
+        linkedRoom.expiresAtMs > Date.now();
+      if (!roomStillActive) {
+        inv.status = 'expired';
+        await this.store.updateDirectInviteStatus(
+          inv.id,
+          { status: 'expired', respondedAt: new Date().toISOString() },
+          user.supabaseClient
+        );
+        return { ok: false, ...describeRoomError('INVITE_EXPIRED') };
+      }
+    }
     if (inv.status !== 'pending') {
       return { ok: false, statusCode: 409, error: 'Este convite não está mais disponível.' };
     }
@@ -3356,7 +3821,17 @@ export class OnlineMatchManager {
       };
 
       this.roomsByCode.set(code, targetRoom);
-      await this.persistChallenge(targetRoom, 'upsert', user.supabaseClient);
+      const persistRes = await this.persistChallenge(targetRoom, 'upsert', user.supabaseClient);
+      if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
+        this.roomsByCode.delete(code);
+        return {
+          ok: false,
+          ...describeRoomError(
+            persistRes.errorCode ?? 'DB_ERROR',
+            'Não foi possível criar a sala do convite no servidor. Tente novamente.'
+          ),
+        };
+      }
     }
 
     inv.status = 'accepted';
@@ -3403,13 +3878,19 @@ export class OnlineMatchManager {
     this.sweepExpiredInvites();
     const inv = await this.hydrateInviteById(inviteId, user.supabaseClient);
     if (!inv) {
-      return { ok: false, statusCode: 404, error: 'Convite não encontrado ou já expirou.' };
+      return { ok: false, ...describeRoomError('INVITE_NOT_FOUND') };
     }
     if (inv.toUserId !== user.id) {
-      return { ok: false, statusCode: 403, error: 'Apenas o técnico desafiado pode recusar este convite.' };
+      return {
+        ok: false,
+        ...describeRoomError('FORBIDDEN', 'Apenas o técnico desafiado pode recusar este convite.'),
+      };
     }
     if (inv.status === 'declined') {
       return { ok: true, statusCode: 200, data: this.toPublicInvite(inv) };
+    }
+    if (inv.status === 'expired') {
+      return { ok: false, ...describeRoomError('INVITE_EXPIRED') };
     }
     if (inv.status !== 'pending') {
       return { ok: false, statusCode: 409, error: 'Este convite já foi encerrado.' };

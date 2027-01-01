@@ -37,6 +37,7 @@ const PRESSING_STYLES: PressingStyle[] = ['Leve', 'Normal', 'Pressão Alta'];
 interface OnlineLobbyPanelProps {
   room: OnlineRoomView;
   serverOffsetMs: number;
+  connectionStatus?: 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
   selectedSnapshot: OnlineTeamSnapshot | null;
   availableCareers: CloudCareerSummary[];
   selectedCareerId: string;
@@ -123,6 +124,7 @@ function getStatusBadge(p: OnlineParticipantView | null): { label: string; cls: 
 export function OnlineLobbyPanel({
   room,
   serverOffsetMs,
+  connectionStatus,
   selectedSnapshot,
   availableCareers,
   selectedCareerId,
@@ -239,16 +241,29 @@ export function OnlineLobbyPanel({
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs text-slate-400">
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs text-slate-400 flex-wrap">
           <div className="flex items-center gap-1.5 font-mono tabular-nums">
             <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             <span>Expira em {formatCountdown(remainingMs)}</span>
           </div>
-          {!room.guest && (
+          {connectionStatus === 'reconnecting' ? (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-300">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              Reconectando... (sala preservada)
+            </span>
+          ) : !room.guest ? (
             <span className="text-[11px] text-slate-400 text-right">
               {isPublic ? 'Visível em Salas abertas' : 'Acesso por convite ou código'}
             </span>
-          )}
+          ) : (!room.host.connected || !room.guest.connected) ? (
+            <span className="text-[11px] text-amber-300/90 text-right">
+              {!room.host.connected && room.yourSide === 'away'
+                ? 'Mandante reconectando... sala ativa'
+                : !room.guest.connected && room.yourSide === 'home'
+                ? 'Visitante reconectando... sala ativa'
+                : 'Sincronizando conexão...'}
+            </span>
+          ) : null}
         </div>
       </section>
 
