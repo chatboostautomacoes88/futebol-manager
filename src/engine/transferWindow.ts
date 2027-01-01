@@ -1,4 +1,4 @@
-import {
+import type {
   CareerSave,
   Club,
   FinancialTransaction,
@@ -9,27 +9,27 @@ import {
   PlayerPosition,
   SquadRolePromise,
   TransferObligation,
-} from '../types';
-import { formatCurrencyBRL } from './formatters';
+} from '../types/index.ts';
+import { formatCurrencyBRL } from './formatters.ts';
 import {
   computeClubMonthlyPayroll,
   processMonthlyFinancesTick,
   syncClubFinancialHealth,
-} from './financeEngine';
-import { processSponsorshipTick } from './sponsorshipEngine';
+} from './financeEngine.ts';
+import { processSponsorshipTick } from './sponsorshipEngine.ts';
 import {
   FREE_AGENT_CLUB_ID,
   MAX_BENCH_SIZE,
   selectBestBench,
   selectBestStartingXI,
-} from './squadGenerator';
-import { upsertNewsItems } from './newsFeed';
-import { getPlayerReleaseClauseBRL } from './transferNegotiation';
+} from './squadGenerator.ts';
+import { upsertNewsItems } from './newsFeed.ts';
+import { getPlayerReleaseClauseBRL } from './transferNegotiation.ts';
 import {
   calculateBaseMonthlySalary,
   clampSalaryToPositionCap,
   estimateClubMonthlyRevenue,
-} from './salaryEngine';
+} from './salaryEngine.ts';
 
 /** Limite máximo de atletas no elenco de clubes da IA para evitar acúmulo irreal */
 export const MAX_AI_SQUAD_SIZE = 30;

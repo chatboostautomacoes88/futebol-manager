@@ -1,4 +1,4 @@
-import { Club, Competition, Player, PlayerInjurySeverity } from '../types';
+import type { Club, Competition, Player, PlayerInjurySeverity } from '../types/index.ts';
 
 export interface ActiveSuspensionInfo {
   competitionId: string;

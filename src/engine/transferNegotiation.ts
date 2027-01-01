@@ -1,4 +1,4 @@
-import {
+import type {
   CareerSave,
   Club,
   GameDifficulty,
@@ -6,17 +6,17 @@ import {
   Player,
   SquadRolePromise,
   TransferPaymentMode,
-} from '../types';
-import { EUR_TO_BRL_RATE, formatCurrencyBRL, formatCurrencyEUR } from './formatters';
-import { FREE_AGENT_CLUB_ID } from './squadGenerator';
+} from '../types/index.ts';
+import { EUR_TO_BRL_RATE, formatCurrencyBRL, formatCurrencyEUR } from './formatters.ts';
+import { FREE_AGENT_CLUB_ID } from './squadGenerator.ts';
 import {
   calculateBaseMonthlySalary,
   clampSalaryToPositionCap,
   estimateClubMonthlyRevenue,
   getPositionSalaryCapBRL,
-} from './salaryEngine';
+} from './salaryEngine.ts';
 
-import { computeClubMonthlyPayroll } from './financeEngine';
+import { computeClubMonthlyPayroll } from './financeEngine.ts';
 
 export const MAX_SWAP_PLAYERS = 2;
 

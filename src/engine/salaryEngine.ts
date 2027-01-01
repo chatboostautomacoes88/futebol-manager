@@ -1,4 +1,4 @@
-import { ActiveSponsorContract, Club, Division, PlayerPosition } from '../types';
+import type { ActiveSponsorContract, Club, Division, PlayerPosition } from '../types/index.ts';
 
 /**
  * Tetos máximos absolutos de salário mensal (R$) por posição (OVR 90+ no auge em clube gigante).

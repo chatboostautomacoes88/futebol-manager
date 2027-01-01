@@ -1,4 +1,4 @@
-import { Club, Player } from '../types';
+import type { Club, Player } from '../types/index.ts';
 
 export interface ClubStrengthSummary {
   /** Média aritmética do overall dos titulares escalados (arredondada para 1 casa) */

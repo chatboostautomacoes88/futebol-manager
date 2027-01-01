@@ -1,10 +1,10 @@
 import type http from 'node:http';
-import express, { NextFunction, Request, Response } from 'express';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { WebSocketServer, WebSocket } from 'ws';
-import { OnlineClientWsMessage, OnlineServerWsMessage } from '../../types/online.ts';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { OnlineClientWsMessage, OnlineServerWsMessage } from '../../types/online.ts';
 import {
-  OnlineAuthUser,
+  type OnlineAuthUser,
   OnlineMatchManager,
   sharedOnlineMatchManager,
 } from './onlineMatchManager.ts';

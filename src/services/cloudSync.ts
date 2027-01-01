@@ -172,10 +172,10 @@ function buildHttpFallbackError(res: Response, defaultMessage: string): string {
     return `Rota de salvamento indisponível no servidor (HTTP ${res.status}). Verifique o deploy da API na Vercel.`;
   }
   if (res.status === 504 || res.status === 502 || res.status === 503) {
-    return `Tempo limite esgotado ao conectar com o banco de dados (HTTP ${res.status}). Tente novamente.`;
+    return `Tempo limite esgotado ao conectar com o servidor (HTTP ${res.status}). Tente novamente.`;
   }
   if (res.status >= 500) {
-    return `${defaultMessage} (HTTP ${res.status})`;
+    return `Erro interno temporário no servidor (HTTP ${res.status}). Tente novamente em instantes.`;
   }
   return defaultMessage;
 }

@@ -1,4 +1,4 @@
-import {
+import type {
   ClubTactics,
   Division,
   FormationId,
@@ -11,11 +11,11 @@ import {
 } from '../../types/game.ts';
 import {
   ONLINE_REACTIONS,
-  OnlineClubSnapshot,
-  OnlineKitColors,
-  OnlineReactionId,
-  OnlineSpeedPreset,
-  OnlineTeamSnapshot,
+  type OnlineClubSnapshot,
+  type OnlineKitColors,
+  type OnlineReactionId,
+  type OnlineSpeedPreset,
+  type OnlineTeamSnapshot,
 } from '../../types/online.ts';
 
 const VALID_FORMATIONS = new Set<FormationId>([

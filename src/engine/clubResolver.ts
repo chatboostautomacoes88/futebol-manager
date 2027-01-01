@@ -1,6 +1,6 @@
-import { CareerSave, Club, Player } from '../types';
-import { EXTERNAL_CLUB_MAP } from '../data/externalClubs';
-import { MAX_BENCH_SIZE, generateSquadForClub, selectBestBench, selectBestStartingXI } from './squadGenerator';
+import type { CareerSave, Club, Player } from '../types/index.ts';
+import { EXTERNAL_CLUB_MAP } from '../data/externalClubs.ts';
+import { MAX_BENCH_SIZE, generateSquadForClub, selectBestBench, selectBestStartingXI } from './squadGenerator.ts';
 
 interface CachedExternalEntry {
   club: Club;

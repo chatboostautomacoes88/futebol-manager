@@ -1,4 +1,4 @@
-import {
+import type {
   BoardConfidenceLogEntry,
   BoardMeetingRecord,
   BoardObjective,
@@ -17,18 +17,18 @@ import {
   GameDifficulty,
   NewsItem,
   Player,
-} from '../types';
-import { formatCurrencyBRL } from './formatters';
-import { upsertNewsItems } from './newsFeed';
+} from '../types/index.ts';
+import { formatCurrencyBRL } from './formatters.ts';
+import { upsertNewsItems } from './newsFeed.ts';
 import {
   createInitialFinancialState,
   getClubCreditProfile,
   syncCareerFinancialHealth,
   syncClubFinancialHealth,
-} from './financeEngine';
-import { MAX_BENCH_SIZE, selectBestBench, selectBestStartingXI } from './squadGenerator';
-import { generateInitialSponsorOffers } from './sponsorshipEngine';
-import { generateAnnualYouthIntake } from './developmentEngine';
+} from './financeEngine.ts';
+import { MAX_BENCH_SIZE, selectBestBench, selectBestStartingXI } from './squadGenerator.ts';
+import { generateInitialSponsorOffers } from './sponsorshipEngine.ts';
+import { generateAnnualYouthIntake } from './developmentEngine.ts';
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));

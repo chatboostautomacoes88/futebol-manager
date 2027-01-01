@@ -1,4 +1,4 @@
-import {
+import type {
   ActiveSponsorContract,
   BankLoanContract,
   BankLoanLineId,
@@ -17,18 +17,18 @@ import {
   TransferBanReason,
   TransferBanState,
   TransferObligation,
-} from '../types';
-import { formatCurrencyBRL } from './formatters';
-import { upsertNewsItems } from './newsFeed';
+} from '../types/index.ts';
+import { formatCurrencyBRL } from './formatters.ts';
+import { upsertNewsItems } from './newsFeed.ts';
 import {
-  ClubMonthlyRevenueEstimate,
+  type ClubMonthlyRevenueEstimate,
   PAYROLL_CRITICAL_REVENUE_RATIO,
   PAYROLL_WARNING_REVENUE_RATIO,
   clampSalaryToPositionCap,
   computeClubMonthlyTvRevenueBRL,
   estimateClubMonthlyRevenue,
   getPositionSalaryCapBRL,
-} from './salaryEngine';
+} from './salaryEngine.ts';
 
 const MONTH_NAMES_PT = [
   'Jan',

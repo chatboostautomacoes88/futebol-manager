@@ -1,4 +1,4 @@
-import {
+import type {
   CareerSave,
   Club,
   Competition,
@@ -6,7 +6,7 @@ import {
   NewsItem,
   Player,
   StandingRow,
-} from '../types';
+} from '../types/index.ts';
 
 /**
  * Deriva uma chave canônica de evento para deduplicação, inclusive para notícias

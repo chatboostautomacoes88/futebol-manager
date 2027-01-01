@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import express, { Request, Response, NextFunction } from 'express';
-import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

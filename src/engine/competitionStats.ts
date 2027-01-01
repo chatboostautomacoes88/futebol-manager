@@ -1,4 +1,4 @@
-import { CareerSave, Player, PlayerCompetitionStats, PlayerSeasonStats } from '../types';
+import type { CareerSave, Player, PlayerCompetitionStats, PlayerSeasonStats } from '../types/index.ts';
 
 export interface MatchStatDelta {
   gols: number;

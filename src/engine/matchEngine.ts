@@ -1,4 +1,4 @@
-import {
+import type {
   CareerSave,
   Club,
   ClubTactics,
@@ -14,31 +14,31 @@ import {
   PlayerPosition,
   PressingStyle,
   StandingRow,
-} from '../types';
-import { OnlineTeamSnapshot } from '../types/online';
+} from '../types/index.ts';
+import type { OnlineTeamSnapshot } from '../types/online.ts';
 import {
   FORMATION_SLOTS,
   MAX_BENCH_SIZE,
   autoReplaceUnavailableStarters,
   selectBestBench,
   selectBestStartingXI,
-} from './squadGenerator';
-import { resolveClubWithSquad } from './clubResolver';
+} from './squadGenerator.ts';
+import { resolveClubWithSquad } from './clubResolver.ts';
 import {
   advanceAllTournaments,
   getAggregateBeforeSecondLeg,
   simulatePenaltyShootout,
-} from './tournamentEngine';
-import { processMarketInterestTick } from './transferWindow';
+} from './tournamentEngine.ts';
+import { processMarketInterestTick } from './transferWindow.ts';
 import {
   calculateMatchdayFinance,
   computeAwayMatchTravelCost,
   inferCompetitionCategoryFromId,
-} from './financeEngine';
+} from './financeEngine.ts';
 import {
   applyMatchToPlayerStats,
   buildEffectiveCompetitionStatsIndex,
-} from './competitionStats';
+} from './competitionStats.ts';
 import {
   applyCompetitionSuspension,
   computeRealisticMorale,
@@ -46,11 +46,11 @@ import {
   generateInjuryDetails,
   isPlayerSuspendedForCompetition,
   serveCompetitionSuspension,
-} from './playerCondition';
-import { formatDateBR } from './formatters';
-import { buildPostMatchVariedNews, upsertNewsItems } from './newsFeed';
-import { processBoardMonthlyFinanceTick, processBoardPostMatchTick } from './boardEngine';
-import { processWeeklyDevelopmentTick } from './developmentEngine';
+} from './playerCondition.ts';
+import { formatDateBR } from './formatters.ts';
+import { buildPostMatchVariedNews, upsertNewsItems } from './newsFeed.ts';
+import { processBoardMonthlyFinanceTick, processBoardPostMatchTick } from './boardEngine.ts';
+import { processWeeklyDevelopmentTick } from './developmentEngine.ts';
 
 export const MAX_SUBSTITUTIONS = 5;
 export const MAX_SUB_WINDOWS = 3;

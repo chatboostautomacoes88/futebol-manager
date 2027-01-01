@@ -1,4 +1,4 @@
-import {
+import type {
   CareerSave,
   Club,
   FinancialTransaction,
@@ -12,8 +12,8 @@ import {
   WeeklyTrainingEvolutionEntry,
   WeeklyTrainingReport,
   YouthProspect,
-} from '../types';
-import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames';
+} from '../types/index.ts';
+import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames.ts';
 import {
   MAX_BENCH_SIZE,
   calculateMarketValue,
@@ -21,10 +21,10 @@ import {
   calculateOverall,
   selectBestBench,
   selectBestStartingXI,
-} from './squadGenerator';
-import { upsertNewsItems } from './newsFeed';
-import { formatCurrencyBRL } from './formatters';
-import { getTransferWindowStatus, MIN_USER_SQUAD_SIZE } from './transferWindow';
+} from './squadGenerator.ts';
+import { upsertNewsItems } from './newsFeed.ts';
+import { formatCurrencyBRL } from './formatters.ts';
+import { getTransferWindowStatus, MIN_USER_SQUAD_SIZE } from './transferWindow.ts';
 
 export interface TrainingFocusProfile {
   id: TrainingFocus;

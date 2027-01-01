@@ -1,6 +1,6 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { MatchEvent } from '../../types/game.ts';
-import {
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { MatchEvent } from '../../types/game.ts';
+import type {
   OnlineChallengeStatus,
   OnlineMatchHistoryEntry,
   OnlineProfileStats,

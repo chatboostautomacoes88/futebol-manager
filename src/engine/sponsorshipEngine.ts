@@ -1,4 +1,4 @@
-import {
+import type {
   ActiveSponsorContract,
   CareerSave,
   Club,
@@ -7,10 +7,10 @@ import {
   NewsItem,
   SponsorOffer,
   SponsorshipSector,
-} from '../types';
-import { formatCurrencyBRL } from './formatters';
-import { getMonthKey, getNextMonthKey } from './financeEngine';
-import { upsertNewsItems } from './newsFeed';
+} from '../types/index.ts';
+import { formatCurrencyBRL } from './formatters.ts';
+import { getMonthKey, getNextMonthKey } from './financeEngine.ts';
+import { upsertNewsItems } from './newsFeed.ts';
 
 export const MIN_SPONSOR_ANNUAL_BRL = 4_000_000;
 export const MAX_SPONSOR_ANNUAL_BRL = 150_000_000;

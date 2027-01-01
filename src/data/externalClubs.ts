@@ -1,4 +1,4 @@
-import { Club, CrestPattern } from '../types';
+import type { Club, CrestPattern } from '../types/index.ts';
 
 interface ExternalClubSeed {
   id: string;

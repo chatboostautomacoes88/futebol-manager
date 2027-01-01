@@ -1,2 +1,2 @@
-export * from './game';
-export * from './online';
+export * from './game.ts';
+export * from './online.ts';

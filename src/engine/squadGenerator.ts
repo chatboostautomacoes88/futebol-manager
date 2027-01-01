@@ -1,4 +1,4 @@
-import {
+import type {
   Club,
   ClubTactics,
   ExternalPlayerInput,
@@ -7,17 +7,17 @@ import {
   Player,
   PlayerAttributes,
   PlayerPosition,
-} from '../types';
-import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames';
-import { sanitizeImageUrl } from './formatters';
-import { isPlayerSuspendedForCompetition } from './playerCondition';
+} from '../types/index.ts';
+import { FIRST_NAMES, LAST_NAMES } from '../data/brazilianNames.ts';
+import { sanitizeImageUrl } from './formatters.ts';
+import { isPlayerSuspendedForCompetition } from './playerCondition.ts';
 import {
-  BaseSalaryOptions,
+  type BaseSalaryOptions,
   calculateBaseMonthlySalary,
   calculateCoherentMarketValue,
   clampSalaryToPositionCap,
   estimateClubMonthlyRevenue,
-} from './salaryEngine';
+} from './salaryEngine.ts';
 
 export const FREE_AGENT_CLUB_ID = 'FREE_AGENT';
 export const MAX_BENCH_SIZE = 12;

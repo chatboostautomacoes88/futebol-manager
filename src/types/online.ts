@@ -1,4 +1,4 @@
-import {
+import type {
   Club,
   ClubTactics,
   Division,
@@ -10,7 +10,7 @@ import {
   PassingStyle,
   Player,
   PressingStyle,
-} from './game';
+} from './game.ts';
 
 export type OnlineModeKind = 'friendly' | 'matchmaking' | 'league';
 

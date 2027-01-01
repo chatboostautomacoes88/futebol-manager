@@ -1,6 +1,6 @@
-import { Club, Player, PlayerPosition } from '../types';
-import { computeClubMonthlyPayroll } from './financeEngine';
-import { computeClubStrength } from './teamStrength';
+import type { Club, Player, PlayerPosition } from '../types/index.ts';
+import { computeClubMonthlyPayroll } from './financeEngine.ts';
+import { computeClubStrength } from './teamStrength.ts';
 
 export const EUR_TO_BRL_RATE = 6.0;
 

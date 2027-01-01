@@ -1,4 +1,4 @@
-import {
+import type {
   CareerSave,
   Club,
   Competition,
@@ -6,11 +6,11 @@ import {
   Fixture,
   NewsItem,
   StandingRow,
-} from '../types';
-import { WORLD_CLUBS } from '../data/externalClubs';
-import { buildAllClubsMap } from './clubResolver';
-import { TOURNAMENT_PRIZES_BRL } from './financeEngine';
-import { upsertNewsItems } from './newsFeed';
+} from '../types/index.ts';
+import { WORLD_CLUBS } from '../data/externalClubs.ts';
+import { buildAllClubsMap } from './clubResolver.ts';
+import { TOURNAMENT_PRIZES_BRL } from './financeEngine.ts';
+import { upsertNewsItems } from './newsFeed.ts';
 
 export function addDaysISO(baseIso: string, days: number): string {
   const [y, m, d] = baseIso.split('-').map(Number);
