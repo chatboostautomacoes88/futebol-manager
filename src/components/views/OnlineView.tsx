@@ -261,9 +261,14 @@ export function OnlineView({
     'connecting' | 'connected' | 'reconnecting' | 'disconnected'
   >('disconnected');
   const [pollReconnecting, setPollReconnecting] = useState(false);
+  const [pollHealthy, setPollHealthy] = useState(false);
   const notFoundStreakRef = useRef(0);
   const [lastReaction, setLastReaction] = useState<OnlineReactionBroadcast | null>(null);
   const reactionClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const getAccessTokenRef = useRef(getAccessToken);
+  getAccessTokenRef.current = getAccessToken;
+  const onShowToastRef = useRef(onShowToast);
+  onShowToastRef.current = onShowToast;
 
   // Carreira selecionada exclusivamente para o amistoso (nunca altera a carreira principal)
   const [selectedCareerId, setSelectedCareerId] = useState<string>(career.id);
@@ -418,6 +423,7 @@ export function OnlineView({
     syncChallengeUrlParam(activeRoomCode);
     notFoundStreakRef.current = 0;
     setPollReconnecting(false);
+    setPollHealthy(false);
 
     if (socketRef.current) {
       socketRef.current.close();
@@ -430,7 +436,7 @@ export function OnlineView({
     }
 
     const sock = new OnlineRoomSocket(activeRoomCode, {
-      getAccessToken,
+      getAccessToken: () => getAccessTokenRef.current(),
       onRoomState: (nextRoom, offsetMs) => {
         setRoom(nextRoom);
         setServerOffsetMs(offsetMs);
@@ -441,10 +447,10 @@ export function OnlineView({
         reactionClearRef.current = setTimeout(() => setLastReaction(null), 3200);
       },
       onNotice: (message, tone) => {
-        onShowToast(message, tone);
+        onShowToastRef.current(message, tone);
       },
       onRejected: (_action, error) => {
-        onShowToast(error, 'warning');
+        onShowToastRef.current(error, 'warning');
       },
       onConnectionChange: (status) => {
         setConnectionStatus(status);
@@ -460,7 +466,7 @@ export function OnlineView({
         socketRef.current = null;
       }
     };
-  }, [activeRoomCode, cloudUserId, getAccessToken, onShowToast]);
+  }, [activeRoomCode, cloudUserId]);
 
   // Fallback HTTP para sincronizar a sala e a partida ao vivo quando o WebSocket não conectar (ex.: Vercel Serverless)
   const activeRoomStatus = room?.status ?? null;
@@ -492,6 +498,7 @@ export function OnlineView({
         if (res.ok && res.data?.room && res.data.room.code === activeRoomCode) {
           notFoundStreakRef.current = 0;
           setPollReconnecting(false);
+          setPollHealthy(true);
           setRoom(res.data.room);
           setServerOffsetMs(res.data.room.serverTimeMs - Date.now());
           return;
@@ -501,11 +508,12 @@ export function OnlineView({
         if (errCode === 'ROOM_EXPIRED' || errCode === 'ROOM_CANCELLED') {
           notFoundStreakRef.current = 0;
           setPollReconnecting(false);
+          setPollHealthy(false);
           const nextStatus = errCode === 'ROOM_EXPIRED' ? 'expired' : 'cancelled';
           setRoom((prev) =>
             prev && prev.code === activeRoomCode ? { ...prev, status: nextStatus } : prev
           );
-          onShowToast(
+          onShowToastRef.current(
             res.error ??
               (nextStatus === 'expired'
                 ? 'Esta sala expirou após o prazo de 30 minutos.'
@@ -528,17 +536,19 @@ export function OnlineView({
           status === 403
         ) {
           notFoundStreakRef.current = 0;
+          setPollHealthy(false);
           setPollReconnecting(true);
           return;
         }
 
         if (errCode === 'ROOM_NOT_FOUND' || status === 404) {
           notFoundStreakRef.current += 1;
+          setPollHealthy(false);
           setPollReconnecting(true);
           if (notFoundStreakRef.current >= 2) {
             notFoundStreakRef.current = 0;
             setPollReconnecting(false);
-            onShowToast(res.error ?? 'Sala não encontrada (código inexistente).', 'warning');
+            onShowToastRef.current(res.error ?? 'Sala não encontrada (código inexistente).', 'warning');
             setRoom(null);
             void loadOverview();
             void presence.refreshOpenRoomsAndInvites();
@@ -546,18 +556,23 @@ export function OnlineView({
           return;
         }
 
+        setPollHealthy(false);
         setPollReconnecting(true);
       } finally {
         inFlight = false;
       }
     };
 
+    const kickTimer = setTimeout(() => {
+      void pollRoom();
+    }, 1000);
     const timer = setInterval(() => {
       void pollRoom();
     }, intervalMs);
 
     return () => {
       cancelled = true;
+      clearTimeout(kickTimer);
       clearInterval(timer);
     };
   }, [
@@ -1102,7 +1117,13 @@ export function OnlineView({
         <OnlineLobbyPanel
           room={room}
           serverOffsetMs={serverOffsetMs}
-          connectionStatus={pollReconnecting ? 'reconnecting' : connectionStatus}
+          connectionStatus={
+            pollReconnecting
+              ? 'reconnecting'
+              : connectionStatus === 'connected' || pollHealthy
+                ? 'connected'
+                : connectionStatus
+          }
           selectedSnapshot={draftSnapshot}
           availableCareers={availableCareers}
           selectedCareerId={selectedCareerId}

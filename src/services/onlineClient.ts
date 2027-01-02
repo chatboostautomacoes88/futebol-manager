@@ -659,6 +659,25 @@ export class OnlineRoomSocket {
         this.startPing();
       } else if (msg.type === 'auth:error') {
         this.callbacks.onRejected('auth', msg.error);
+        const permanentCodes = new Set([
+          'FORBIDDEN',
+          'ROOM_NOT_FOUND',
+          'ROOM_EXPIRED',
+          'ROOM_CANCELLED',
+          'INVALID_CODE',
+        ]);
+        if (msg.code && permanentCodes.has(msg.code)) {
+          this.closedManually = true;
+          if (this.pingTimer) {
+            clearInterval(this.pingTimer);
+            this.pingTimer = null;
+          }
+          try {
+            ws.close(1000, 'Auth rejected');
+          } catch {
+            // ignore
+          }
+        }
         this.callbacks.onConnectionChange('disconnected');
       } else if (msg.type === 'pong') {
         const rtt = Math.max(0, Date.now() - msg.clientTimeMs);

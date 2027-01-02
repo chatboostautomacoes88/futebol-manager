@@ -920,11 +920,65 @@ export class OnlinePersistenceStore {
       if (!rpcErr && rpcData && typeof rpcData === 'object') {
         const resObj = rpcData as Record<string, unknown>;
         if (resObj.ok && resObj.challenge && typeof resObj.challenge === 'object') {
+          let record = mapChallengeRow(resObj.challenge as Record<string, unknown>);
+          const dbNow = typeof resObj.db_now === 'string' ? resObj.db_now : undefined;
+
+          // A RPC online_create_challenge sempre cria com guest_user_id = NULL e status = 'waiting'.
+          // Em salas de 2 jogadores (aceite de convite direto, revanche, fila), gravamos o visitante
+          // e o status imediatamente via UPDATE autorizado pelo RLS do mandante (host_user_id = auth.uid()).
+          const needsTwoPlayerUpdate =
+            Boolean(challenge.guestUserId) ||
+            Boolean(challenge.guestSnapshot) ||
+            challenge.status !== 'waiting' ||
+            Boolean(challenge.guestReady) ||
+            Boolean(challenge.matchId);
+
+          if (needsTwoPlayerUpdate) {
+            const attachPayload: Record<string, unknown> = {
+              guest_user_id: challenge.guestUserId,
+              guest_snapshot: challenge.guestSnapshot,
+              status: challenge.status,
+              guest_ready: challenge.guestReady,
+              match_id: challenge.matchId,
+            };
+            const { data: updated, error: updErr } = await db
+              .from('online_challenges')
+              .update(attachPayload)
+              .eq('id', record.id)
+              .select('*')
+              .single();
+
+            if (updErr || !updated || typeof updated !== 'object') {
+              logDbDiagnostic('createChallengeInDb:attachGuestFailed', {
+                code: challenge.code,
+                pgCode: updErr?.code,
+                message: updErr?.message ?? 'Falha ao vincular visitante na sala recém-criada.',
+                hint: updErr?.hint,
+              });
+              // Evita deixar sala órfã visível como waiting caso o vínculo do oponente falhe
+              try {
+                await db
+                  .from('online_challenges')
+                  .update({ status: 'cancelled' })
+                  .eq('id', record.id);
+              } catch {
+                // ignore cleanup error
+              }
+              return {
+                ok: false,
+                dbConfigured: true,
+                errorCode: 'DB_ERROR',
+                error: updErr?.message || 'Não foi possível vincular o adversário à sala no banco.',
+              };
+            }
+            record = mapChallengeRow(updated as Record<string, unknown>);
+          }
+
           return {
             ok: true,
             dbConfigured: true,
-            record: mapChallengeRow(resObj.challenge as Record<string, unknown>),
-            dbNow: typeof resObj.db_now === 'string' ? resObj.db_now : undefined,
+            record,
+            dbNow,
           };
         }
         const errorCode = normalizeErrorCode(resObj.error_code) ?? 'DB_ERROR';
