@@ -14,7 +14,7 @@ returns trigger
 language plpgsql
 as $$
 begin
-  new.updated_at = timezone('utc', now());
+  new.updated_at = now();
   return new;
 end;
 $$;
@@ -1049,12 +1049,12 @@ revoke all on function public.online_join_challenge_by_code(text, jsonb) from pu
 revoke all on function public.online_expire_stale_challenges() from public, anon;
 revoke all on function public.online_list_public_waiting_challenges() from public, anon;
 
-grant execute on function public.online_get_db_now() to authenticated;
-grant execute on function public.online_create_challenge(uuid, text, text, text, jsonb, boolean, uuid) to authenticated;
-grant execute on function public.online_get_challenge_state(text) to authenticated;
-grant execute on function public.online_join_challenge_by_code(text, jsonb) to authenticated;
-grant execute on function public.online_expire_stale_challenges() to authenticated;
-grant execute on function public.online_list_public_waiting_challenges() to authenticated;
+grant execute on function public.online_get_db_now() to authenticated, service_role;
+grant execute on function public.online_create_challenge(uuid, text, text, text, jsonb, boolean, uuid) to authenticated, service_role;
+grant execute on function public.online_get_challenge_state(text) to authenticated, service_role;
+grant execute on function public.online_join_challenge_by_code(text, jsonb) to authenticated, service_role;
+grant execute on function public.online_expire_stale_challenges() to authenticated, service_role;
+grant execute on function public.online_list_public_waiting_challenges() to authenticated, service_role;
 
 -- Força recarga do cache de schema do PostgREST
 notify pgrst, 'reload schema';

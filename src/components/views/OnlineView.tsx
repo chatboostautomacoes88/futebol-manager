@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Ban,
   Bot,
   Check,
   Clock,
+  Copy,
+  Download,
   Globe,
   History,
   Inbox,
@@ -228,6 +231,8 @@ export function OnlineView({
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [aiFriendlyMode, setAiFriendlyMode] = useState(false);
+  const [schemaMissingError, setSchemaMissingError] = useState<string | null>(null);
+  const [copyingSchema, setCopyingSchema] = useState(false);
 
   // Painéis auxiliares (Caixa de Convites e Privacidade)
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'invites' | 'privacy'>('none');
@@ -601,22 +606,32 @@ export function OnlineView({
               ? 'warning'
               : 'error'
           );
+          if (existing.error?.includes('supabase/schema.sql')) {
+            setSchemaMissingError(existing.error);
+          }
           return;
         }
 
         if (!existing.ok && existing.status !== 403) {
           onShowToast(existing.error ?? 'Não foi possível abrir esta sala agora.', 'error');
+          if (existing.error?.includes('supabase/schema.sql')) {
+            setSchemaMissingError(existing.error);
+          }
           return;
         }
 
         const snap = draftSnapshot ?? buildTeamSnapshotFromCareer(career);
         const joined = await apiJoinOnlineChallenge(token, code, snap);
         if (joined.ok && joined.data?.room) {
+          setSchemaMissingError(null);
           setRoom(joined.data.room);
           setServerOffsetMs(joined.data.room.serverTimeMs - Date.now());
           setJoinCodeInput('');
           onShowToast(`Você entrou na sala ${joined.data.room.code}!`, 'success');
         } else {
+          if (joined.error?.includes('supabase/schema.sql')) {
+            setSchemaMissingError(joined.error);
+          }
           onShowToast(joined.error ?? 'Não foi possível entrar na sala.', 'error');
         }
       } finally {
@@ -664,6 +679,7 @@ export function OnlineView({
       const snap = draftSnapshot ?? buildTeamSnapshotFromCareer(career);
       const res = await apiCreateOnlineChallenge(token, speedPreset, snap, vis);
       if (res.ok && res.data?.room) {
+        setSchemaMissingError(null);
         setRoom(res.data.room);
         setServerOffsetMs(res.data.room.serverTimeMs - Date.now());
         onShowToast(
@@ -673,10 +689,33 @@ export function OnlineView({
           'success'
         );
       } else {
+        if (res.error?.includes('supabase/schema.sql')) {
+          setSchemaMissingError(res.error);
+        }
         onShowToast(res.error ?? 'Não foi possível criar a sala.', 'error');
       }
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleCopySchemaSql = async () => {
+    setCopyingSchema(true);
+    try {
+      const resp = await fetch('/api/supabase/schema.sql');
+      if (!resp.ok) {
+        throw new Error('Não foi possível carregar o schema.sql.');
+      }
+      const sql = await resp.text();
+      await navigator.clipboard.writeText(sql);
+      onShowToast(
+        'SQL copiado! Cole no SQL Editor do Supabase e clique em Run.',
+        'success'
+      );
+    } catch {
+      onShowToast('Use o botão "Baixar schema.sql" para abrir o script.', 'warning');
+    } finally {
+      setCopyingSchema(false);
     }
   };
 
@@ -696,6 +735,9 @@ export function OnlineView({
         );
         void presence.refreshOpenRoomsAndInvites();
       } else {
+        if (res.error?.includes('supabase/schema.sql')) {
+          setSchemaMissingError(res.error);
+        }
         onShowToast(res.error ?? 'Não foi possível enviar o convite.', 'warning');
       }
     } finally {
@@ -1092,6 +1134,57 @@ export function OnlineView({
 
   return (
     <div className="mx-auto max-w-2xl space-y-4 pb-16 sm:pb-10">
+      {schemaMissingError && (
+        <section className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-amber-200">
+                  Configuração pendente no Supabase
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-amber-100/85">
+                  As tabelas do modo Online ainda não existem no seu banco Supabase. Abra o{' '}
+                  <strong>SQL Editor</strong> no painel do Supabase, cole o script completo e
+                  clique em <strong>Run</strong> (ele cria tabelas, regras e recarrega o cache).
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSchemaMissingError(null)}
+              aria-label="Fechar aviso"
+              className="rounded-lg p-1 text-amber-200/70 hover:bg-amber-500/15 hover:text-amber-100 cursor-pointer shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopySchemaSql}
+              disabled={copyingSchema}
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+            >
+              {copyingSchema ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              Copiar SQL
+            </button>
+            <a
+              href="/api/supabase/schema.sql"
+              download="brazuka-manager-supabase-schema.sql"
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-slate-950/60 px-3 py-1.5 text-xs font-bold text-amber-100 transition hover:bg-slate-950"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Baixar schema.sql
+            </a>
+          </div>
+        </section>
+      )}
+
       {/* Cabeçalho Compacto do Técnico + Atalhos de Convites e Privacidade */}
       <section className="rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 to-slate-950 p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2.5">

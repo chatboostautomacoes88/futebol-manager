@@ -906,7 +906,8 @@ export class OnlinePersistenceStore {
     }
 
     try {
-      const { data: rpcData, error: rpcErr } = await db.rpc('online_create_challenge', {
+      const rpcClient = userClient ?? db;
+      const { data: rpcData, error: rpcErr } = await rpcClient.rpc('online_create_challenge', {
         p_id: challenge.id,
         p_code: challenge.code,
         p_visibility: challenge.visibility ?? 'private',
@@ -1172,10 +1173,20 @@ export class OnlinePersistenceStore {
     if (!db) {
       return { ok: false, dbConfigured: false, rpcAvailable: false };
     }
+    if (this.isTableTemporarilyUnavailable('online_challenges')) {
+      return {
+        ok: false,
+        dbConfigured: true,
+        rpcAvailable: false,
+        errorCode: 'DB_ERROR',
+        error: MISSING_ONLINE_SCHEMA_MESSAGE,
+      };
+    }
     const cleanCode = code.toUpperCase();
 
     try {
-      const { data: rpcData, error: rpcErr } = await db.rpc('online_join_challenge_by_code', {
+      const rpcClient = userClient ?? db;
+      const { data: rpcData, error: rpcErr } = await rpcClient.rpc('online_join_challenge_by_code', {
         p_code: cleanCode,
         p_guest_snapshot: guestSnapshot,
       });
@@ -1244,6 +1255,16 @@ export class OnlinePersistenceStore {
         .maybeSingle();
 
       if (updErr) {
+        if (isMissingTableError(updErr)) {
+          this.markTableMissing('online_challenges', 'joinChallengeAtomicInDb', updErr.code);
+          return {
+            ok: false,
+            dbConfigured: true,
+            rpcAvailable: false,
+            errorCode: 'DB_ERROR',
+            error: MISSING_ONLINE_SCHEMA_MESSAGE,
+          };
+        }
         logDbDiagnostic('joinChallengeAtomicInDb:fallbackUpdateError', {
           code: cleanCode,
           pgCode: updErr.code,
@@ -1355,7 +1376,8 @@ export class OnlinePersistenceStore {
     const cleanCode = code.toUpperCase();
 
     try {
-      const { data: rpcData, error: rpcErr } = await db.rpc('online_get_challenge_state', {
+      const rpcClient = userClient ?? db;
+      const { data: rpcData, error: rpcErr } = await rpcClient.rpc('online_get_challenge_state', {
         p_code: cleanCode,
       });
 
