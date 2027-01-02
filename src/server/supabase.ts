@@ -1342,11 +1342,7 @@ export function createSupabaseRouter(): express.Router {
     }
   });
 
-  router.put(
-    '/global-db',
-    requireSupabaseAuth,
-    requireSupabaseAdmin,
-    async (req: AuthenticatedRequest, res) => {
+  const handleSaveGlobalDb = async (req: AuthenticatedRequest, res: Response) => {
       const rawPack = req.body?.pack;
       if (!rawPack || typeof rawPack !== 'object') {
         res.status(400).json({ ok: false, error: 'Pacote de base oficial inválido.' });
@@ -1374,6 +1370,15 @@ export function createSupabaseRouter(): express.Router {
         );
 
         if (mainErr) {
+          console.error('[supabase-save-global-db]', {
+            stage: 'global_game_database',
+            code: mainErr.code ?? null,
+            message: mainErr.message ?? null,
+            details: mainErr.details ?? null,
+            hint: mainErr.hint ?? null,
+            clubsCount: clubRows.length,
+            trophiesCount: trophyRows.length,
+          });
           const rlsHint =
             (mainErr.code === '42501' || (mainErr.message || '').toLowerCase().includes('row-level security')) &&
             req.dbProfileRole !== 'admin'
@@ -1403,6 +1408,14 @@ export function createSupabaseRouter(): express.Router {
               { onConflict: 'club_id' }
             );
           if (clubUpsertErr) {
+            console.error('[supabase-save-global-db]', {
+              stage: 'global_club_overrides',
+              code: clubUpsertErr.code ?? null,
+              message: clubUpsertErr.message ?? null,
+              details: clubUpsertErr.details ?? null,
+              hint: clubUpsertErr.hint ?? null,
+              clubsCount: clubRows.length,
+            });
             res.status(clubUpsertErr.code === '42501' ? 403 : 500).json({
               ok: false,
               code: clubUpsertErr.code,
@@ -1434,6 +1447,14 @@ export function createSupabaseRouter(): express.Router {
               { onConflict: 'competition_key' }
             );
           if (trophyUpsertErr) {
+            console.error('[supabase-save-global-db]', {
+              stage: 'global_competition_trophies',
+              code: trophyUpsertErr.code ?? null,
+              message: trophyUpsertErr.message ?? null,
+              details: trophyUpsertErr.details ?? null,
+              hint: trophyUpsertErr.hint ?? null,
+              trophiesCount: trophyRows.length,
+            });
             res.status(trophyUpsertErr.code === '42501' ? 403 : 500).json({
               ok: false,
               code: trophyUpsertErr.code,
@@ -1465,11 +1486,17 @@ export function createSupabaseRouter(): express.Router {
           clubsCount: clubRows.length,
           trophiesCount: trophyRows.length,
         });
-      } catch {
+      } catch (err) {
+        console.error('[supabase-save-global-db]', {
+          stage: 'unexpected',
+          message: err instanceof Error ? err.message : String(err),
+        });
         res.status(500).json({ ok: false, error: 'Erro interno ao publicar Base Oficial.' });
       }
-    }
-  );
+  };
+  router.put('/global-db', requireSupabaseAuth, requireSupabaseAdmin, handleSaveGlobalDb);
+  router.post('/global-db', requireSupabaseAuth, requireSupabaseAdmin, handleSaveGlobalDb);
+  router.post('/global-db/save', requireSupabaseAuth, requireSupabaseAdmin, handleSaveGlobalDb);
 
   router.delete(
     '/global-db',
@@ -1630,7 +1657,7 @@ export function createSupabaseRouter(): express.Router {
     }
   });
 
-  router.put('/careers/:careerId', requireSupabaseAuth, async (req: AuthenticatedRequest, res) => {
+  const handleSaveCareer = async (req: AuthenticatedRequest, res: Response) => {
     const careerId = String(req.params.careerId || '').trim();
     if (!CAREER_ID_REGEX.test(careerId)) {
       res.status(400).json({ ok: false, error: 'Identificador de carreira inválido.' });
@@ -1659,6 +1686,16 @@ export function createSupabaseRouter(): express.Router {
         : '';
 
     if (!managerName || !clubId || !userClub || !Number.isInteger(seasonYear) || !currentDateStr) {
+      console.warn('[supabase-save-career]', {
+        stage: 'validation_failed',
+        careerId,
+        hasManagerName: Boolean(managerName),
+        hasClubId: Boolean(clubId),
+        hasUserClub: Boolean(userClub),
+        clubsCount: clubs.length,
+        seasonYear: Number.isInteger(seasonYear) ? seasonYear : null,
+        hasDate: Boolean(currentDateStr),
+      });
       res.status(400).json({ ok: false, error: 'Estrutura de save da carreira inválida.' });
       return;
     }
@@ -1668,11 +1705,29 @@ export function createSupabaseRouter(): express.Router {
     const budgetBRL = Number.isFinite(Number(userClub.orcamentoAtual))
       ? Math.round(Number(userClub.orcamentoAtual))
       : 0;
+    const rawSchemaVersion = Number(saveData.schemaVersion);
+    const schemaVersion =
+      Number.isInteger(rawSchemaVersion) && rawSchemaVersion > 0 ? rawSchemaVersion : 2;
 
     try {
       const user = req.supabaseUser!;
       const client = req.supabaseClient!;
-      const storedSaveData = packCareerForDatabase(saveData);
+      let storedSaveData: unknown;
+      try {
+        storedSaveData = packCareerForDatabase(saveData);
+      } catch (packErr) {
+        console.error('[supabase-save-career]', {
+          stage: 'pack_failed',
+          careerId,
+          message: packErr instanceof Error ? packErr.message : String(packErr),
+        });
+        res.status(400).json({
+          ok: false,
+          code: 'SAVE_SERIALIZE_ERROR',
+          error: 'Os dados da carreira contêm informações inválidas e não puderam ser compactados para envio.',
+        });
+        return;
+      }
       const rowPayload = {
         user_id: user.id,
         client_career_id: careerId,
@@ -1683,7 +1738,7 @@ export function createSupabaseRouter(): express.Router {
         season_year: seasonYear,
         current_date_str: currentDateStr,
         budget_brl: budgetBRL,
-        schema_version: Number(saveData.schemaVersion) || 2,
+        schema_version: schemaVersion,
         save_data: storedSaveData,
       };
 
@@ -1736,6 +1791,16 @@ export function createSupabaseRouter(): express.Router {
 
       if (error) {
         const isTimeout = isTimeoutError(error);
+        console.error('[supabase-save-career]', {
+          stage: 'db_error',
+          careerId,
+          userId: user.id,
+          code: error.code ?? null,
+          message: error.message ?? null,
+          details: error.details ?? null,
+          hint: error.hint ?? null,
+          isTimeout,
+        });
         res.status(isTimeout ? 504 : error.code === '42501' ? 403 : 500).json({
           ok: false,
           code: error.code,
@@ -1754,6 +1819,11 @@ export function createSupabaseRouter(): express.Router {
         updatedAt: data?.updated_at ?? new Date().toISOString(),
       });
     } catch (err) {
+      console.error('[supabase-save-career]', {
+        stage: 'unexpected',
+        careerId,
+        message: err instanceof Error ? err.message : String(err),
+      });
       if (isTimeoutError(err)) {
         res.status(504).json({
           ok: false,
@@ -1763,12 +1833,12 @@ export function createSupabaseRouter(): express.Router {
       }
       res.status(500).json({ ok: false, error: 'Erro interno ao salvar carreira na nuvem.' });
     }
-  });
+  };
+  router.put('/careers/:careerId', requireSupabaseAuth, handleSaveCareer);
+  router.post('/careers/:careerId', requireSupabaseAuth, handleSaveCareer);
+  router.post('/careers/:careerId/save', requireSupabaseAuth, handleSaveCareer);
 
-  router.delete(
-    '/careers/:careerId',
-    requireSupabaseAuth,
-    async (req: AuthenticatedRequest, res) => {
+  const handleDeleteCareer = async (req: AuthenticatedRequest, res: Response) => {
       const careerId = String(req.params.careerId || '').trim();
       if (!CAREER_ID_REGEX.test(careerId)) {
         res.status(400).json({ ok: false, error: 'Identificador de carreira inválido.' });
@@ -1813,8 +1883,9 @@ export function createSupabaseRouter(): express.Router {
       } catch {
         res.status(500).json({ ok: false, error: 'Erro interno ao excluir carreira.' });
       }
-    }
-  );
+  };
+  router.delete('/careers/:careerId', requireSupabaseAuth, handleDeleteCareer);
+  router.post('/careers/:careerId/delete', requireSupabaseAuth, handleDeleteCareer);
 
   return router;
 }

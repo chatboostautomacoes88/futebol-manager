@@ -17,6 +17,7 @@ import {
 } from './types';
 import { createNewCareer } from './engine/scheduleGenerator';
 import { ensureCareerSupercups, migrateUnstartedLeagueSchedules } from './engine/fixtureGenerator';
+import { ALL_EXTERNAL_CLUBS } from './data/externalClubs';
 import {
   MAX_BENCH_SIZE,
   autoReplaceUnavailableStarters,
@@ -236,6 +237,8 @@ export default function App() {
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [mobileDockVisible, setMobileDockVisible] = useState(true);
   const [saveStatus, setSaveStatus] = useState<SaveSyncStatus>('saved');
+  const [lastSaveError, setLastSaveError] = useState<string | null>(null);
+  const autoSaveErrorShownRef = useRef<string | null>(null);
   const [seenAlertSignatures, setSeenAlertSignatures] = useState<
     Partial<Record<'market' | 'squad' | 'board', string>>
   >({});
@@ -535,7 +538,6 @@ export default function App() {
     if (!career || !cloud.user) return;
     if (skipNextAutoSaveRef.current) {
       skipNextAutoSaveRef.current = false;
-      setSaveStatus('saved');
       return;
     }
     if (autoSaveTimerRef.current) {
@@ -547,7 +549,21 @@ export default function App() {
     autoSaveTimerRef.current = window.setTimeout(() => {
       void cloud.saveCareerToCloud(snapshot, { silent: true }).then((res) => {
         if (!cancelled) {
-          setSaveStatus(res.ok ? 'saved' : 'error');
+          if (res.ok) {
+            setSaveStatus('saved');
+            setLastSaveError(null);
+            autoSaveErrorShownRef.current = null;
+          } else {
+            const errMsg = res.error ?? 'Erro ao salvar carreira no banco de dados.';
+            const detail = res.code ? `${errMsg} [${res.code}]` : errMsg;
+            setSaveStatus('error');
+            setLastSaveError(detail);
+            console.error('[cloud-save]', { status: res.status ?? null, code: res.code ?? null, error: errMsg });
+            if (autoSaveErrorShownRef.current !== detail) {
+              autoSaveErrorShownRef.current = detail;
+              showToast(`Erro ao salvar: ${detail}`);
+            }
+          }
         }
       });
     }, 1500);
@@ -813,12 +829,23 @@ export default function App() {
     void cloud
       .saveCareerToCloud(updated)
       .then((cloudRes) => {
-        setSaveStatus(cloudRes.ok ? 'saved' : 'error');
-        showToast(
-          cloudRes.ok
-            ? 'Carreira salva no banco de dados com sucesso.'
-            : (cloudRes.error ?? 'Erro ao salvar carreira no banco de dados.')
-        );
+        if (cloudRes.ok) {
+          setSaveStatus('saved');
+          setLastSaveError(null);
+          autoSaveErrorShownRef.current = null;
+          showToast('Carreira salva no banco de dados com sucesso.');
+        } else {
+          const errMsg = cloudRes.error ?? 'Erro ao salvar carreira no banco de dados.';
+          const detail = cloudRes.code ? `${errMsg} [${cloudRes.code}]` : errMsg;
+          setSaveStatus('error');
+          setLastSaveError(detail);
+          console.error('[cloud-save-manual]', {
+            status: cloudRes.status ?? null,
+            code: cloudRes.code ?? null,
+            error: errMsg,
+          });
+          showToast(`Erro ao salvar: ${detail}`);
+        }
       })
       .finally(() => setLoadingOverlay(null));
   };
@@ -2955,9 +2982,17 @@ export default function App() {
       return { ok: false, message: 'Apenas o administrador pode importar ou alterar elencos oficiais.' };
     }
     if (!career) return { ok: false, message: 'Nenhuma carreira ativa.' };
-    const detectedClub = detectClubFromSquadJson(rawJson, career.clubes);
-    const targetClub = detectedClub ?? career.clubes.find((c) => c.id === clubId);
+    const clubPoolMap = new Map<string, Club>();
+    for (const c of ALL_EXTERNAL_CLUBS) clubPoolMap.set(c.id, c);
+    for (const c of career.clubesAuxiliares ?? []) clubPoolMap.set(c.id, c);
+    for (const c of career.clubes) clubPoolMap.set(c.id, c);
+    const allClubs = Array.from(clubPoolMap.values());
+
+    const detectedClub = detectClubFromSquadJson(rawJson, allClubs);
+    const targetClub = detectedClub ?? allClubs.find((c) => c.id === clubId);
     if (!targetClub) return { ok: false, message: 'Clube não encontrado.' };
+
+    const isPlayableClub = career.clubes.some((c) => c.id === targetClub.id);
 
     try {
       const { players: importedSquad, warnings, clubPatch } = parseExternalSquadJson(
@@ -2970,26 +3005,33 @@ export default function App() {
       const bestBench = selectBestBench(importedSquad, bestXI, MAX_BENCH_SIZE);
       const captain = importedSquad.find((p) => p.id === bestXI[0]) ?? importedSquad[0];
 
+      const updatedClub: Club = {
+        ...targetClub,
+        ...(clubPatch ?? {}),
+        tatica: {
+          ...targetClub.tatica,
+          titularesIds: bestXI,
+          reservasIds: bestBench,
+          capitaoId: captain?.id,
+        },
+      };
+
       const customIds = Array.from(new Set([...career.elencosCustomizadosIds, targetClub.id]));
+      const nextAuxClubs = isPlayableClub
+        ? career.clubesAuxiliares
+        : [
+            ...(career.clubesAuxiliares ?? []).filter((c) => c.id !== targetClub.id),
+            updatedClub,
+          ];
 
       setCareer({
         ...career,
         atualizadoEm: new Date().toISOString(),
         jogadores: [...otherPlayers, ...importedSquad],
-        clubes: career.clubes.map((c) =>
-          c.id === targetClub.id
-            ? {
-                ...c,
-                ...(clubPatch ?? {}),
-                tatica: {
-                  ...c.tatica,
-                  titularesIds: bestXI,
-                  reservasIds: bestBench,
-                  capitaoId: captain?.id,
-                },
-              }
-            : c
-        ),
+        clubes: isPlayableClub
+          ? career.clubes.map((c) => (c.id === targetClub.id ? updatedClub : c))
+          : career.clubes,
+        clubesAuxiliares: nextAuxClubs,
         elencosCustomizadosIds: customIds,
       });
 
@@ -3012,12 +3054,25 @@ export default function App() {
   const handleRegenerateClubSquad = (clubId: string) => {
     if (!cloud.isAdmin) return;
     if (!career) return;
-    const targetClub = career.clubes.find((c) => c.id === clubId);
-    if (!targetClub) return;
+    const playableClub = career.clubes.find((c) => c.id === clubId);
+    if (!playableClub) {
+      const auxClub =
+        career.clubesAuxiliares?.find((c) => c.id === clubId) ??
+        ALL_EXTERNAL_CLUBS.find((c) => c.id === clubId);
+      if (!auxClub) return;
+      setCareer({
+        ...career,
+        atualizadoEm: new Date().toISOString(),
+        jogadores: career.jogadores.filter((p) => p.clubId !== auxClub.id),
+        elencosCustomizadosIds: career.elencosCustomizadosIds.filter((id) => id !== auxClub.id),
+      });
+      showToast(`Elenco padrão de ${auxClub.nome} restaurado.`);
+      return;
+    }
 
-    const regenerated = generateSquadForClub(targetClub, career.temporada.ano, Date.now() % 10000);
-    const otherPlayers = career.jogadores.filter((p) => p.clubId !== targetClub.id);
-    const bestXI = selectBestStartingXI(regenerated, targetClub.tatica.formacao);
+    const regenerated = generateSquadForClub(playableClub, career.temporada.ano, Date.now() % 10000);
+    const otherPlayers = career.jogadores.filter((p) => p.clubId !== playableClub.id);
+    const bestXI = selectBestStartingXI(regenerated, playableClub.tatica.formacao);
     const bestBench = selectBestBench(regenerated, bestXI, MAX_BENCH_SIZE);
 
     setCareer({
@@ -3025,7 +3080,7 @@ export default function App() {
       atualizadoEm: new Date().toISOString(),
       jogadores: [...otherPlayers, ...regenerated],
       clubes: career.clubes.map((c) =>
-        c.id === targetClub.id
+        c.id === playableClub.id
           ? {
               ...c,
               tatica: {
@@ -3037,9 +3092,9 @@ export default function App() {
             }
           : c
       ),
-      elencosCustomizadosIds: career.elencosCustomizadosIds.filter((id) => id !== targetClub.id),
+      elencosCustomizadosIds: career.elencosCustomizadosIds.filter((id) => id !== playableClub.id),
     });
-    showToast(`Elenco padrão de ${targetClub.nome} regenerado.`);
+    showToast(`Elenco padrão de ${playableClub.nome} regenerado.`);
   };
 
   const persistCustomDbPack = useCallback(
@@ -3323,6 +3378,7 @@ export default function App() {
           currentRound={currentRound}
           seasonComplete={seasonComplete}
           saveStatus={saveStatus}
+          saveError={lastSaveError}
           onQuickSave={handleManualSave}
           onOpenMatchday={() => navigateToSection('matchday')}
           onAdvanceDate={handleAdvanceDate}

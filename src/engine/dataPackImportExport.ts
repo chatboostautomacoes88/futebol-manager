@@ -1,11 +1,16 @@
 import { PlayerPosition } from '../types';
-import { FREE_AGENT_CLUB_ID } from './squadGenerator';
+import {
+  FREE_AGENT_CLUB_ID,
+  detectClubFromSquadJson,
+  parseExternalSquadJson,
+} from './squadGenerator';
 import { calculateBaseMonthlySalary } from './salaryEngine';
 import { validateImageUrl } from './formatters';
 import {
   DuplicateShirtWarning,
   EditablePlayerRecord,
   SeasonDataPack,
+  editableClubToRuntimeClub,
   estimateMarketValueBRL,
   findDuplicateShirtNumbers,
   sanitizeSeasonDataPack,
@@ -861,7 +866,118 @@ export function previewSeasonPackJsonImport(
     };
   }
 
-  const candidate = sanitizeSeasonDataPack(parsed);
+  let candidate = sanitizeSeasonDataPack(parsed);
+  if (!candidate && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>;
+    const looksLikeSingleClub =
+      !Array.isArray(obj.clubs) &&
+      (Array.isArray(obj.players) || Array.isArray(obj.jogadores));
+
+    if (looksLikeSingleClub) {
+      const runtimeClubs = currentPack.clubs.map((c) => editableClubToRuntimeClub(c));
+      const matchedRuntime = detectClubFromSquadJson(jsonText, runtimeClubs);
+      if (!matchedRuntime) {
+        const label = String(obj.name ?? obj.id ?? obj.shortName ?? 'clube');
+        return {
+          candidatePack: null,
+          clubsCreated: 0,
+          clubsUpdated: 0,
+          clubsRemoved: 0,
+          playersCreated: 0,
+          playersUpdated: 0,
+          playersRemoved: 0,
+          competitionsUpdated: 0,
+          warnings: [],
+          errors: [
+            {
+              line: 1,
+              field: 'id',
+              message: `Clube "${label}" não encontrado neste pacote de temporada. Verifique o "id" ou "shortName".`,
+            },
+          ],
+        };
+      }
+
+      try {
+        const parsedSquad = parseExternalSquadJson(
+          jsonText,
+          matchedRuntime,
+          currentPack.seasonYear
+        );
+        warnings.push(...parsedSquad.warnings);
+
+        const nextPlayersForClub: EditablePlayerRecord[] = parsedSquad.players.map((p) => ({
+          id: p.id,
+          nome: p.nome,
+          posicao: p.posicao,
+          posicaoDetalhada: p.posicaoDetalhada,
+          numeroCamisa: p.numeroCamisa,
+          idade: p.idade,
+          dataNascimento: p.dataNascimento,
+          nacionalidade: p.nacionalidade,
+          pePreferido: p.pePreferido,
+          overall: p.overall,
+          potencial: p.potencial,
+          clubId: matchedRuntime.id,
+          salarioMensal: p.salarioMensal,
+          contratoAteAno: p.contratoAteAno,
+          valorMercado: p.valorMercado,
+          ehBaseOuCoringa: p.ehBaseOuCoringa,
+          atributos: p.atributos,
+        }));
+
+        candidate = {
+          ...currentPack,
+          clubs: currentPack.clubs.map((c) =>
+            c.id === matchedRuntime.id
+              ? {
+                  ...c,
+                  ...(parsedSquad.clubPatch?.nomeCompleto
+                    ? { nomeCompleto: parsedSquad.clubPatch.nomeCompleto }
+                    : {}),
+                  ...(parsedSquad.clubPatch?.estadio
+                    ? { estadio: parsedSquad.clubPatch.estadio }
+                    : {}),
+                  ...(parsedSquad.clubPatch?.capacidade
+                    ? { capacidade: parsedSquad.clubPatch.capacidade }
+                    : {}),
+                  ...(parsedSquad.clubPatch?.reputacao
+                    ? { reputacao: parsedSquad.clubPatch.reputacao }
+                    : {}),
+                  ...(parsedSquad.clubPatch?.logoUrl
+                    ? { escudoUrl: parsedSquad.clubPatch.logoUrl }
+                    : {}),
+                }
+              : c
+          ),
+          players: [
+            ...currentPack.players.filter((p) => p.clubId !== matchedRuntime.id),
+            ...nextPlayersForClub,
+          ],
+        };
+      } catch (err) {
+        return {
+          candidatePack: null,
+          clubsCreated: 0,
+          clubsUpdated: 0,
+          clubsRemoved: 0,
+          playersCreated: 0,
+          playersUpdated: 0,
+          playersRemoved: 0,
+          competitionsUpdated: 0,
+          warnings: [],
+          errors: [
+            {
+              line: 1,
+              field: 'players',
+              message: err instanceof Error ? err.message : 'Erro ao validar elenco do clube.',
+            },
+          ],
+        };
+      }
+    }
+  }
+
   if (!candidate) {
     return {
       candidatePack: null,
@@ -877,7 +993,7 @@ export function previewSeasonPackJsonImport(
         {
           line: 1,
           field: 'estrutura',
-          message: 'O JSON não corresponde a um Pacote de Temporada válido (faltam id, name, clubs ou players).',
+          message: 'O JSON não corresponde a um Pacote de Temporada válido (faltam id, name, clubs ou players) nem a um clube único com "players".',
         },
       ],
     };

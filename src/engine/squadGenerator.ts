@@ -878,8 +878,16 @@ function synthesizeAttributesFromOverall(
   };
 }
 
+function normalizeClubMatchKey(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
 /**
- * Detecta antecipadamente o clube referenciado no JSON (por `id`, `shortName`, `clubId` ou `clubSigla`).
+ * Detecta antecipadamente o clube referenciado no JSON (por `id`, sufixo de slug como `real-madrid` -> `wld-uefa-real-madrid`, `shortName`, `clubId`, `clubSigla` ou `name`).
  */
 export function detectClubFromSquadJson(rawJson: string, clubs: Club[]): Club | null {
   try {
@@ -888,14 +896,33 @@ export function detectClubFromSquadJson(rawJson: string, clubs: Club[]): Club | 
 
     const idHint = (parsed.id ?? parsed.clubId ?? '').trim().toLowerCase();
     const siglaHint = (parsed.shortName ?? parsed.clubSigla ?? '').trim().toUpperCase();
+    const nameHint = (parsed.name ?? '').trim();
 
     if (idHint) {
       const byId = clubs.find((c) => c.id.toLowerCase() === idHint);
       if (byId) return byId;
+
+      const bySuffix = clubs.filter((c) => c.id.toLowerCase().endsWith(`-${idHint}`));
+      if (bySuffix.length === 1) return bySuffix[0];
     }
     if (siglaHint) {
       const bySigla = clubs.find((c) => c.sigla.toUpperCase() === siglaHint);
       if (bySigla) return bySigla;
+    }
+    if (nameHint) {
+      const normHint = normalizeClubMatchKey(nameHint);
+      const exactName = clubs.find(
+        (c) =>
+          normalizeClubMatchKey(c.nome) === normHint ||
+          normalizeClubMatchKey(c.nomeCompleto) === normHint
+      );
+      if (exactName) return exactName;
+
+      const partialMatches = clubs.filter((c) => {
+        const nShort = normalizeClubMatchKey(c.nome);
+        return (nShort.length >= 4 && normHint.includes(nShort)) || (normHint.length >= 4 && nShort.includes(normHint));
+      });
+      if (partialMatches.length === 1) return partialMatches[0];
     }
     return null;
   } catch {

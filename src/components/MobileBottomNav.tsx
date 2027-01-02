@@ -666,9 +666,27 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                       <div className="text-[11px] text-slate-400 truncate mt-0.5">
                         {cloudUser.email}
                       </div>
-                      <div className="inline-flex items-center gap-1 text-[10px] text-emerald-400 mt-1">
-                        <Check className="w-3 h-3" aria-hidden="true" />
-                        {saveStatus === 'saving' ? 'Sincronizando na nuvem...' : 'Sincronizado na nuvem'}
+                      <div
+                        className={`inline-flex items-center gap-1 text-[10px] mt-1 ${
+                          saveStatus === 'error'
+                            ? 'text-rose-400'
+                            : saveStatus === 'saving'
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        {saveStatus === 'saving' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                        ) : saveStatus === 'error' ? (
+                          <span className="inline-block w-1.5 h-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+                        ) : (
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        {saveStatus === 'saving'
+                          ? 'Sincronizando na nuvem...'
+                          : saveStatus === 'error'
+                            ? 'Erro ao sincronizar'
+                            : 'Sincronizado na nuvem'}
                       </div>
                     </div>
                     <button

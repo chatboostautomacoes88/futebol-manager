@@ -16,6 +16,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { CareerSave, Club } from '../../types';
+import { ALL_EXTERNAL_CLUBS, EXTERNAL_CLUB_MAP } from '../../data/externalClubs';
+import { resolveClubWithSquad } from '../../engine/clubResolver';
 import { detectClubFromSquadJson, exportClubSquadToJson } from '../../engine/squadGenerator';
 import { downloadJsonFile, exportCareerToJson } from '../../engine/storage';
 import { formatCurrencyBRL, formatDateBR, formatDateTimeBR } from '../../engine/formatters';
@@ -91,26 +93,40 @@ export function SaveLoadView({
     }
   }, [initialTargetClubId]);
 
-  const sortedClubs = useMemo(
-    () =>
-      [...career.clubes].sort(
-        (a, b) => a.divisao.localeCompare(b.divisao) || a.nome.localeCompare(b.nome, 'pt-BR')
-      ),
+  const allClubs = useMemo(() => {
+    const map = new Map<string, Club>();
+    for (const c of ALL_EXTERNAL_CLUBS) map.set(c.id, c);
+    for (const c of career.clubesAuxiliares ?? []) map.set(c.id, c);
+    for (const c of career.clubes) map.set(c.id, c);
+    return Array.from(map.values());
+  }, [career.clubes, career.clubesAuxiliares]);
+
+  const playableClubIds = useMemo(
+    () => new Set(career.clubes.map((c) => c.id)),
     [career.clubes]
   );
 
-  const targetClub: Club = useMemo(
-    () => career.clubes.find((c) => c.id === selectedClubId) ?? userClub,
-    [career.clubes, selectedClubId, userClub]
+  const sortedClubs = useMemo(
+    () =>
+      [...allClubs].sort(
+        (a, b) => a.divisao.localeCompare(b.divisao) || a.nome.localeCompare(b.nome, 'pt-BR')
+      ),
+    [allClubs]
   );
 
-  const targetClubPlayers = useMemo(
-    () =>
-      career.jogadores
-        .filter((p) => p.clubId === targetClub.id)
-        .sort((a, b) => b.overall - a.overall || a.nome.localeCompare(b.nome, 'pt-BR')),
-    [career.jogadores, targetClub.id]
+  const targetClub: Club = useMemo(
+    () => allClubs.find((c) => c.id === selectedClubId) ?? userClub,
+    [allClubs, selectedClubId, userClub]
   );
+
+  const targetClubPlayers = useMemo(() => {
+    const direct = career.jogadores.filter((p) => p.clubId === targetClub.id);
+    const list =
+      direct.length > 0
+        ? direct
+        : (resolveClubWithSquad(targetClub.id, career)?.players ?? []);
+    return [...list].sort((a, b) => b.overall - a.overall || a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [career, targetClub.id]);
 
   const [clubLogoDraft, setClubLogoDraft] = useState<string>(targetClub.escudoUrl ?? targetClub.logoUrl ?? '');
   const [savingClubLogo, setSavingClubLogo] = useState(false);
@@ -192,7 +208,7 @@ export function SaveLoadView({
 
   const handleSquadTextChange = (text: string) => {
     setSquadJsonText(text);
-    const detected = detectClubFromSquadJson(text, career.clubes);
+    const detected = detectClubFromSquadJson(text, allClubs);
     if (detected && detected.id !== selectedClubId) {
       setSelectedClubId(detected.id);
     }
@@ -204,7 +220,7 @@ export function SaveLoadView({
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
-      const detected = detectClubFromSquadJson(content, career.clubes);
+      const detected = detectClubFromSquadJson(content, allClubs);
       const effectiveClubId = detected?.id ?? targetClub.id;
       if (detected) setSelectedClubId(detected.id);
       setSquadJsonText(content);
@@ -224,7 +240,7 @@ export function SaveLoadView({
       setFeedback({ type: 'error', text: 'Cole um JSON de elenco ou carregue um arquivo primeiro.' });
       return;
     }
-    const detected = detectClubFromSquadJson(squadJsonText, career.clubes);
+    const detected = detectClubFromSquadJson(squadJsonText, allClubs);
     const effectiveClubId = detected?.id ?? targetClub.id;
     if (detected) setSelectedClubId(detected.id);
     const res = onImportClubSquadJson(effectiveClubId, squadJsonText);
@@ -641,7 +657,7 @@ export function SaveLoadView({
               Importar / Substituir Elenco via JSON
             </h2>
             <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-              Substitua o elenco gerado de qualquer um dos 40 clubes por jogadores reais ou personalizados. Campos como overall, valor de mercado e salário são calculados automaticamente se omitidos.
+              Substitua o elenco gerado de qualquer clube (Série A, Série B, Estaduais, CONMEBOL ou Mundial) por jogadores reais ou personalizados. Campos como overall, contrato, valor de mercado e salário são calculados automaticamente se omitidos.
             </p>
           </div>
           <span className="font-mono text-xs text-slate-400 tabular-nums shrink-0">
@@ -665,7 +681,7 @@ export function SaveLoadView({
               >
                 <optgroup label="Brasileirão Série A">
                   {sortedClubs
-                    .filter((c) => c.divisao === 'A')
+                    .filter((c) => playableClubIds.has(c.id) && c.divisao === 'A')
                     .map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.nome} ({c.sigla} - {c.estado})
@@ -675,7 +691,37 @@ export function SaveLoadView({
                 </optgroup>
                 <optgroup label="Brasileirão Série B">
                   {sortedClubs
-                    .filter((c) => c.divisao === 'B')
+                    .filter((c) => playableClubIds.has(c.id) && c.divisao === 'B')
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome} ({c.sigla} - {c.estado})
+                        {career.elencosCustomizadosIds.includes(c.id) ? ' ★ Custom' : ''}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="Mundial de Clubes">
+                  {sortedClubs
+                    .filter((c) => !playableClubIds.has(c.id) && (c.id.startsWith('wld-') || EXTERNAL_CLUB_MAP.get(c.id)?.id.startsWith('wld-')))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome} ({c.sigla} - {c.estado})
+                        {career.elencosCustomizadosIds.includes(c.id) ? ' ★ Custom' : ''}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="CONMEBOL (Libertadores / Sul-Americana)">
+                  {sortedClubs
+                    .filter((c) => !playableClubIds.has(c.id) && c.id.startsWith('con-'))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome} ({c.sigla} - {c.estado})
+                        {career.elencosCustomizadosIds.includes(c.id) ? ' ★ Custom' : ''}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="Estaduais / Copa do Brasil">
+                  {sortedClubs
+                    .filter((c) => !playableClubIds.has(c.id) && !c.id.startsWith('wld-') && !c.id.startsWith('con-'))
                     .map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.nome} ({c.sigla} - {c.estado})

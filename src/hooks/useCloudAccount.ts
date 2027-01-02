@@ -44,7 +44,7 @@ export interface CloudAccountState {
   saveCareerToCloud: (
     career: CareerSave,
     options?: { silent?: boolean }
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; status?: number; code?: string }>;
   loadCareerFromCloud: (careerId: string) => Promise<{ ok: boolean; career?: CareerSave; error?: string }>;
   deleteCareerFromCloud: (careerId: string) => Promise<{ ok: boolean; error?: string }>;
   loadGlobalDbFromCloud: () => Promise<{
@@ -104,10 +104,15 @@ export function useCloudAccount(): CloudAccountState {
         setUser(refreshed.data.user);
         return refreshed.data.session.accessToken;
       }
-      sessionRef.current = null;
-      setUser(null);
-      setCloudCareers([]);
-      return null;
+      // Só encerra a sessão se o servidor confirmar token inválido/expirado (401).
+      // Falhas transitórias de rede/5xx não devem deslogar o usuário no meio de um salvamento.
+      if (refreshed.status === 401) {
+        sessionRef.current = null;
+        setUser(null);
+        setCloudCareers([]);
+        return null;
+      }
+      return current.accessToken || null;
     }
 
     return current.accessToken;
@@ -193,20 +198,24 @@ export function useCloudAccount(): CloudAccountState {
   const pendingSaveRef = useRef<{
     career: CareerSave;
     silent: boolean;
-    resolvers: Array<(res: { ok: boolean; error?: string }) => void>;
+    resolvers: Array<(res: { ok: boolean; error?: string; status?: number; code?: string }) => void>;
   } | null>(null);
 
   const executeSingleCloudSave = useCallback(
     async (
       career: CareerSave,
       options?: { silent?: boolean }
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; error?: string; status?: number; code?: string }> => {
       let token = await getValidAccessToken();
       if (!token) {
         token = await forceRefreshAccessToken();
       }
       if (!token) {
-        return { ok: false, error: 'Entre na sua conta para salvar sua evolução na nuvem.' };
+        return {
+          ok: false,
+          status: 401,
+          error: 'Entre na sua conta para salvar sua evolução na nuvem.',
+        };
       }
       if (options?.silent) {
         setSyncing(true);
@@ -222,7 +231,12 @@ export function useCloudAccount(): CloudAccountState {
           }
         }
         if (!res.ok) {
-          return { ok: false, error: res.error };
+          return {
+            ok: false,
+            status: res.status,
+            code: res.code,
+            error: res.error,
+          };
         }
 
         const syncedAt = res.data?.updatedAt ?? new Date().toISOString();
@@ -265,13 +279,13 @@ export function useCloudAccount(): CloudAccountState {
     async (
       career: CareerSave,
       options?: { silent?: boolean }
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; error?: string; status?: number; code?: string }> => {
       const silent = Boolean(options?.silent);
 
       // Se já houver um salvamento em andamento, enfileira o snapshot mais recente
       // para evitar concorrência / lock na mesma linha do banco de dados
       if (saveInFlightRef.current) {
-        return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+        return new Promise<{ ok: boolean; error?: string; status?: number; code?: string }>((resolve) => {
           if (pendingSaveRef.current) {
             pendingSaveRef.current.career = career;
             pendingSaveRef.current.silent = pendingSaveRef.current.silent && silent;

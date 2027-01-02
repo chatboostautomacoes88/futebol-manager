@@ -150,32 +150,70 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+async function parseResponseSafe(res: Response): Promise<{
+  body: Record<string, unknown>;
+  contentType: string;
+  textSnippet: string;
+}> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  let rawText = '';
   try {
-    return (await res.json()) as Record<string, unknown>;
+    rawText = await res.text();
   } catch {
-    return {};
+    return { body: {}, contentType, textSnippet: '' };
   }
+  if (!rawText) {
+    return { body: {}, contentType, textSnippet: '' };
+  }
+  try {
+    const parsed = JSON.parse(rawText);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { body: parsed as Record<string, unknown>, contentType, textSnippet: '' };
+    }
+  } catch {
+    // non-JSON response (e.g. proxy/WAF HTML or plain text)
+  }
+  const stripped = contentType.includes('html')
+    ? ''
+    : rawText.replace(/\s+/g, ' ').trim().slice(0, 100);
+  return { body: {}, contentType, textSnippet: stripped };
 }
 
-function buildHttpFallbackError(res: Response, defaultMessage: string): string {
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  const { body } = await parseResponseSafe(res);
+  return body;
+}
+
+function buildHttpFallbackError(
+  res: Response,
+  defaultMessage: string,
+  meta?: { method?: string; contentType?: string; textSnippet?: string }
+): string {
+  const suffixParts: string[] = [`HTTP ${res.status}`];
+  if (meta?.method) suffixParts.push(meta.method);
+  if (meta?.contentType) {
+    suffixParts.push(meta.contentType.split(';')[0].trim());
+  }
+  const tag = suffixParts.join(' · ');
+
   if (res.status === 413) {
-    return 'O arquivo da carreira excedeu o limite de envio do servidor (HTTP 413). Tente novamente após atualizar a página.';
+    return `O arquivo da carreira excedeu o limite de envio do servidor (${tag}). Tente novamente após atualizar a página.`;
   }
   if (res.status === 401) {
-    return 'Sua sessão expirou. Faça login novamente para salvar na nuvem.';
+    return `Sua sessão expirou. Faça login novamente para salvar na nuvem (${tag}).`;
   }
   if (res.status === 403) {
-    return 'Permissão negada no servidor ao salvar os dados (HTTP 403).';
+    const extra = meta?.textSnippet ? ` Detalhe: ${meta.textSnippet}` : '';
+    return `Bloqueio de permissão ou firewall no servidor ao salvar os dados (${tag}).${extra}`;
   }
   if (res.status === 404 || res.status === 405) {
-    return `Rota de salvamento indisponível no servidor (HTTP ${res.status}). Verifique o deploy da API na Vercel.`;
+    return `Rota de salvamento indisponível no servidor (${tag}). Verifique o deploy da API na Vercel.`;
   }
   if (res.status === 504 || res.status === 502 || res.status === 503) {
-    return `Tempo limite esgotado ao conectar com o servidor (HTTP ${res.status}). Tente novamente.`;
+    return `Tempo limite esgotado ao conectar com o servidor (${tag}). Tente novamente.`;
   }
   if (res.status >= 500) {
-    return `Erro interno temporário no servidor (HTTP ${res.status}). Tente novamente em instantes.`;
+    return `Erro interno temporário no servidor (${tag}). Tente novamente em instantes.`;
   }
   return defaultMessage;
 }
@@ -370,36 +408,80 @@ export async function apiSaveGlobalDb(
   pack: CustomDatabasePack
 ): Promise<CloudApiResult<{ clubsCount: number; trophiesCount: number; updatedAt: string }>> {
   try {
-    const reqPayload = await buildCompressedJsonRequest({ pack });
-    const res = await fetch('/api/supabase/global-db', {
-      method: 'PUT',
-      credentials: 'include',
-      headers: {
-        ...reqPayload.headers,
-        Authorization: `Bearer ${accessToken}`,
+    const compressedPayload = await buildCompressedJsonRequest({ pack });
+    const plainBody = JSON.stringify({ pack });
+    const strategies: Array<{ url: string; method: 'POST' | 'PUT'; body: string; headers: Record<string, string> }> = [
+      {
+        url: '/api/supabase/global-db/save',
+        method: 'POST',
+        body: compressedPayload.body,
+        headers: compressedPayload.headers,
       },
-      body: reqPayload.body,
-    });
-    const body = await parseJsonSafe(res);
-    if (!res.ok || !body.ok) {
-      return {
+      ...(compressedPayload.body !== plainBody
+        ? [
+            {
+              url: '/api/supabase/global-db/save',
+              method: 'POST' as const,
+              body: plainBody,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ]
+        : []),
+      {
+        url: '/api/supabase/global-db',
+        method: 'PUT',
+        body: compressedPayload.body,
+        headers: compressedPayload.headers,
+      },
+    ];
+
+    let lastFailure: CloudApiResult<{ clubsCount: number; trophiesCount: number; updatedAt: string }> = {
+      ok: false,
+      error: 'Erro ao publicar Base Oficial.',
+    };
+
+    for (const strategy of strategies) {
+      const res = await fetch(strategy.url, {
+        method: strategy.method,
+        credentials: 'include',
+        headers: {
+          ...strategy.headers,
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: strategy.body,
+      });
+      const { body, contentType, textSnippet } = await parseResponseSafe(res);
+      if (res.ok && body.ok) {
+        return {
+          ok: true,
+          data: {
+            clubsCount: Number(body.clubsCount) || 0,
+            trophiesCount: Number(body.trophiesCount) || 0,
+            updatedAt: String(body.updatedAt ?? new Date().toISOString()),
+          },
+        };
+      }
+      const hasJsonError = typeof body.error === 'string';
+      lastFailure = {
         ok: false,
         status: res.status,
         code: typeof body.code === 'string' ? body.code : undefined,
-        error:
-          typeof body.error === 'string'
-            ? body.error
-            : buildHttpFallbackError(res, 'Erro ao publicar Base Oficial.'),
+        error: hasJsonError
+          ? (body.error as string)
+          : buildHttpFallbackError(res, 'Erro ao publicar Base Oficial.', {
+              method: strategy.method,
+              contentType,
+              textSnippet,
+            }),
       };
+      // Só tenta próxima estratégia se o bloqueio veio de fora da API (sem body.error) ou rota ausente (404/405)
+      if (!hasJsonError && (res.status === 403 || res.status === 404 || res.status === 405)) {
+        continue;
+      }
+      return lastFailure;
     }
-    return {
-      ok: true,
-      data: {
-        clubsCount: Number(body.clubsCount) || 0,
-        trophiesCount: Number(body.trophiesCount) || 0,
-        updatedAt: String(body.updatedAt ?? new Date().toISOString()),
-      },
-    };
+
+    return lastFailure;
   } catch {
     return { ok: false, error: 'Erro de conexão ao publicar Base Oficial.' };
   }
@@ -500,64 +582,125 @@ export async function apiSaveCloudCareer(
   career: CareerSave
 ): Promise<CloudApiResult<{ updatedAt: string }>> {
   const compacted = compactCareerForCloud(career);
-  const reqPayload = await buildCompressedJsonRequest({ career: compacted });
-  const endpoint = `/api/supabase/careers/${encodeURIComponent(career.id)}`;
+  const compressedPayload = await buildCompressedJsonRequest({ career: compacted });
+  const plainBody = JSON.stringify({ career: compacted });
+  const encodedId = encodeURIComponent(career.id);
+  const postEndpoint = `/api/supabase/careers/${encodedId}/save`;
+  const putEndpoint = `/api/supabase/careers/${encodedId}`;
 
-  const maxAttempts = 2;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const signal =
-        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(25_000)
-          : undefined;
+  const strategies: Array<{
+    url: string;
+    method: 'POST' | 'PUT';
+    body: string;
+    headers: Record<string, string>;
+    kind: 'post-gz' | 'post-plain' | 'put-gz';
+  }> = [
+    {
+      url: postEndpoint,
+      method: 'POST',
+      body: compressedPayload.body,
+      headers: compressedPayload.headers,
+      kind: 'post-gz',
+    },
+    ...(compressedPayload.body !== plainBody
+      ? [
+          {
+            url: postEndpoint,
+            method: 'POST' as const,
+            body: plainBody,
+            headers: { 'Content-Type': 'application/json' },
+            kind: 'post-plain' as const,
+          },
+        ]
+      : []),
+    {
+      url: putEndpoint,
+      method: 'PUT',
+      body: compressedPayload.body,
+      headers: compressedPayload.headers,
+      kind: 'put-gz',
+    },
+  ];
 
-      const res = await fetch(endpoint, {
-        method: 'PUT',
-        credentials: 'include',
-        signal,
-        headers: {
-          ...reqPayload.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: reqPayload.body,
-      });
-      const body = await parseJsonSafe(res);
-      if (!res.ok || !body.ok) {
+  let lastFailure: CloudApiResult<{ updatedAt: string }> = {
+    ok: false,
+    error: 'Não foi possível salvar na nuvem. Tente novamente.',
+  };
+
+  for (const strategy of strategies) {
+    const maxAttempts = strategy.kind === 'post-gz' ? 2 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const signal =
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(25_000)
+            : undefined;
+
+        const res = await fetch(strategy.url, {
+          method: strategy.method,
+          credentials: 'include',
+          signal,
+          headers: {
+            ...strategy.headers,
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: strategy.body,
+        });
+        const { body, contentType, textSnippet } = await parseResponseSafe(res);
+        if (res.ok && body.ok) {
+          return {
+            ok: true,
+            data: { updatedAt: String(body.updatedAt ?? new Date().toISOString()) },
+          };
+        }
+
         const isTransientGateway = res.status === 502 || res.status === 503 || res.status === 504;
         if (isTransientGateway && attempt < maxAttempts) {
           await waitMs(700);
           continue;
         }
-        return {
+
+        const hasJsonError = typeof body.error === 'string';
+        lastFailure = {
           ok: false,
           status: res.status,
           code: typeof body.code === 'string' ? body.code : undefined,
-          error:
-            typeof body.error === 'string'
-              ? body.error
-              : buildHttpFallbackError(res, 'Não foi possível salvar na nuvem.'),
+          error: hasJsonError
+            ? (body.error as string)
+            : buildHttpFallbackError(res, 'Não foi possível salvar na nuvem.', {
+                method: strategy.method,
+                contentType,
+                textSnippet,
+              }),
+        };
+
+        // Se o bloqueio 403 veio de proxy/WAF externo (sem JSON body.error) ou a rota POST ainda não existe
+        // em um deploy antigo (404/405), tenta automaticamente a próxima estratégia (JSON puro / PUT).
+        if (!hasJsonError && (res.status === 403 || res.status === 404 || res.status === 405)) {
+          console.warn('[cloud-save-fallback]', {
+            from: `${strategy.method} ${strategy.url}`,
+            kind: strategy.kind,
+            status: res.status,
+            contentType,
+          });
+          break;
+        }
+
+        return lastFailure;
+      } catch {
+        if (attempt < maxAttempts) {
+          await waitMs(700);
+          continue;
+        }
+        return {
+          ok: false,
+          error: 'Tempo limite ou erro de conexão ao salvar na nuvem. Verifique sua internet e tente novamente.',
         };
       }
-      return {
-        ok: true,
-        data: { updatedAt: String(body.updatedAt ?? new Date().toISOString()) },
-      };
-    } catch {
-      if (attempt < maxAttempts) {
-        await waitMs(700);
-        continue;
-      }
-      return {
-        ok: false,
-        error: 'Tempo limite ou erro de conexão ao salvar na nuvem. Verifique sua internet e tente novamente.',
-      };
     }
   }
 
-  return {
-    ok: false,
-    error: 'Não foi possível salvar na nuvem. Tente novamente.',
-  };
+  return lastFailure;
 }
 
 export async function apiDeleteCloudCareer(
@@ -565,12 +708,20 @@ export async function apiDeleteCloudCareer(
   careerId: string
 ): Promise<CloudApiResult<void>> {
   try {
-    const res = await fetch(`/api/supabase/careers/${encodeURIComponent(careerId)}`, {
-      method: 'DELETE',
+    const encodedId = encodeURIComponent(careerId);
+    let res = await fetch(`/api/supabase/careers/${encodedId}/delete`, {
+      method: 'POST',
       credentials: 'include',
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    const body = await parseJsonSafe(res);
+    if (res.status === 404 || res.status === 405) {
+      res = await fetch(`/api/supabase/careers/${encodedId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+    }
+    const { body, contentType, textSnippet } = await parseResponseSafe(res);
     if (!res.ok || !body.ok) {
       return {
         ok: false,
@@ -578,7 +729,11 @@ export async function apiDeleteCloudCareer(
         error:
           typeof body.error === 'string'
             ? body.error
-            : buildHttpFallbackError(res, 'Erro ao excluir carreira na nuvem.'),
+            : buildHttpFallbackError(res, 'Erro ao excluir carreira na nuvem.', {
+                method: res.status === 403 ? 'POST/DELETE' : undefined,
+                contentType,
+                textSnippet,
+              }),
       };
     }
     return { ok: true };

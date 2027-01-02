@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Check,
   Loader2,
   Play,
@@ -21,6 +22,7 @@ interface TopBarProps {
   currentRound: number;
   seasonComplete: boolean;
   saveStatus: SaveSyncStatus;
+  saveError?: string | null;
   onQuickSave: () => void;
   onOpenMatchday: () => void;
   onAdvanceDate: () => void;
@@ -56,6 +58,7 @@ export function TopBar({
   currentRound,
   seasonComplete,
   saveStatus,
+  saveError,
   onQuickSave,
   onOpenMatchday,
   onAdvanceDate,
@@ -89,31 +92,38 @@ export function TopBar({
             {formatCompactDateBR(currentDate)}
           </span>
           <span className="h-3 w-px bg-slate-800" aria-hidden="true" />
-          <span
-            role="status"
-            aria-live="polite"
-            className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
-              saveStatus === 'saving'
-                ? 'text-amber-300'
-                : saveStatus === 'error'
-                  ? 'text-rose-400'
-                  : 'text-emerald-400'
-            }`}
-          >
-            {saveStatus === 'saving' ? (
-              <>
-                <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
-                <span>Salvando...</span>
-              </>
-            ) : saveStatus === 'error' ? (
+          {saveStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={onQuickSave}
+              title={saveError ?? 'Toque para tentar salvar novamente'}
+              aria-label={`Erro ao salvar${saveError ? `: ${saveError}` : ''}. Toque para tentar novamente.`}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-400 hover:text-rose-300 underline decoration-rose-400/60 underline-offset-2 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 rounded"
+            >
+              <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>Erro ao salvar</span>
-            ) : (
-              <>
-                <span>Salvo</span>
-                <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
-              </>
-            )}
-          </span>
+            </button>
+          ) : (
+            <span
+              role="status"
+              aria-live="polite"
+              className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                saveStatus === 'saving' ? 'text-amber-300' : 'text-emerald-400'
+              }`}
+            >
+              {saveStatus === 'saving' ? (
+                <>
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Salvando...</span>
+                </>
+              ) : (
+                <>
+                  <span>Salvo</span>
+                  <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                </>
+              )}
+            </span>
+          )}
         </div>
       </div>
 
@@ -158,6 +168,17 @@ export function TopBar({
 
         {/* Zone 3: Audio Toggle & Primary Action */}
         <div className="flex items-center gap-2 shrink-0">
+          {saveStatus === 'error' && (
+            <button
+              type="button"
+              onClick={onQuickSave}
+              title={saveError ?? 'Clique para tentar salvar novamente'}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 font-semibold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Erro ao salvar</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleMute}
