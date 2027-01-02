@@ -187,7 +187,7 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
 function buildHttpFallbackError(
   res: Response,
   defaultMessage: string,
-  meta?: { method?: string; contentType?: string; textSnippet?: string }
+  meta?: { method?: string; contentType?: string; textSnippet?: string; action?: string }
 ): string {
   const suffixParts: string[] = [`HTTP ${res.status}`];
   if (meta?.method) suffixParts.push(meta.method);
@@ -195,19 +195,20 @@ function buildHttpFallbackError(
     suffixParts.push(meta.contentType.split(';')[0].trim());
   }
   const tag = suffixParts.join(' · ');
+  const action = meta?.action || 'salvar os dados';
 
   if (res.status === 413) {
     return `O arquivo da carreira excedeu o limite de envio do servidor (${tag}). Tente novamente após atualizar a página.`;
   }
   if (res.status === 401) {
-    return `Sua sessão expirou. Faça login novamente para salvar na nuvem (${tag}).`;
+    return `Sua sessão expirou. Faça login novamente (${tag}).`;
   }
   if (res.status === 403) {
     const extra = meta?.textSnippet ? ` Detalhe: ${meta.textSnippet}` : '';
-    return `Bloqueio de permissão ou firewall no servidor ao salvar os dados (${tag}).${extra}`;
+    return `Acesso bloqueado pelo servidor/firewall antes da API ao ${action} (${tag}). Atualize a página e tente novamente.${extra}`;
   }
   if (res.status === 404 || res.status === 405) {
-    return `Rota de salvamento indisponível no servidor (${tag}). Verifique o deploy da API na Vercel.`;
+    return `Rota indisponível no servidor ao ${action} (${tag}). Verifique o deploy da API na Vercel.`;
   }
   if (res.status === 504 || res.status === 502 || res.status === 503) {
     return `Tempo limite esgotado ao conectar com o servidor (${tag}). Tente novamente.`;
@@ -230,7 +231,7 @@ export async function apiSignUp(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, displayName }),
     });
-    const body = await parseJsonSafe(res);
+    const { body, contentType, textSnippet } = await parseResponseSafe(res);
     if (!res.ok || !body.ok) {
       return {
         ok: false,
@@ -239,7 +240,12 @@ export async function apiSignUp(
         error:
           typeof body.error === 'string'
             ? body.error
-            : buildHttpFallbackError(res, 'Não foi possível criar a conta.'),
+            : buildHttpFallbackError(res, 'Não foi possível criar a conta.', {
+                method: 'POST',
+                contentType,
+                textSnippet,
+                action: 'criar a conta',
+              }),
       };
     }
     if (body.requiresEmailConfirmation) {
@@ -275,7 +281,7 @@ export async function apiSignIn(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    const body = await parseJsonSafe(res);
+    const { body, contentType, textSnippet } = await parseResponseSafe(res);
     if (!res.ok || !body.ok) {
       return {
         ok: false,
@@ -284,7 +290,12 @@ export async function apiSignIn(
         error:
           typeof body.error === 'string'
             ? body.error
-            : buildHttpFallbackError(res, 'E-mail ou senha inválidos.'),
+            : buildHttpFallbackError(res, 'E-mail ou senha inválidos.', {
+                method: 'POST',
+                contentType,
+                textSnippet,
+                action: 'fazer login',
+              }),
       };
     }
     return {
@@ -309,7 +320,7 @@ export async function apiRefreshSession(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(refreshToken ? { refreshToken } : {}),
     });
-    const body = await parseJsonSafe(res);
+    const { body, contentType, textSnippet } = await parseResponseSafe(res);
     if (!res.ok || !body.ok) {
       return {
         ok: false,
@@ -317,7 +328,12 @@ export async function apiRefreshSession(
         error:
           typeof body.error === 'string'
             ? body.error
-            : buildHttpFallbackError(res, 'Sessão expirada.'),
+            : buildHttpFallbackError(res, 'Sessão expirada.', {
+                method: 'POST',
+                contentType,
+                textSnippet,
+                action: 'renovar a sessão',
+              }),
       };
     }
     return {
