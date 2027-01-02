@@ -1709,8 +1709,21 @@ export class OnlinePersistenceStore {
         },
         { onConflict: 'id' }
       );
-      return !error;
-    } catch {
+      if (error) {
+        logDbDiagnostic('upsertMatch:error', {
+          code: match.challengeId,
+          pgCode: error.code,
+          message: error.message,
+          hint: error.hint,
+        });
+        return false;
+      }
+      return true;
+    } catch (err) {
+      logDbDiagnostic('upsertMatch:exception', {
+        code: match.challengeId,
+        message: err instanceof Error ? err.message : String(err),
+      });
       return false;
     }
   }

@@ -333,7 +333,7 @@ export function OnlineLiveMatchPanel({
       )}
 
       {/* Aviso de Oponente Desconectado + IA no Controle */}
-      {oppParticipant && (!oppParticipant.connected || oppParticipant.aiTakeover) && (
+      {oppParticipant && oppParticipant.aiTakeover && (
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2.5 text-xs text-amber-100">
           <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
           <div className="min-w-0 flex-1">

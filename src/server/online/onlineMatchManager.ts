@@ -65,6 +65,7 @@ const MAX_ACTIVE_CHALLENGES_PER_USER = 3;
 const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 minutos
 const FINISHED_ROOM_RETENTION_MS = 2 * 60 * 60 * 1000; // 2 horas
 const REACTION_COOLDOWN_MS = 1400;
+const HTTP_CONNECTED_WINDOW_MS = 20_000;
 
 export interface OnlineAuthUser {
   id: string;
@@ -94,6 +95,7 @@ interface InternalParticipant {
   abandonDeadlineAtMs: number | null;
   abandonTimer: ReturnType<typeof setTimeout> | null;
   lastReactionAtMs: number;
+  lastSeenAtMs: number;
   sockets: Set<WebSocket>;
   supabaseClient?: SupabaseClient | null;
 }
@@ -418,6 +420,7 @@ export class OnlineMatchManager {
       abandonDeadlineAtMs: null,
       abandonTimer: null,
       lastReactionAtMs: 0,
+      lastSeenAtMs: Date.now(),
       sockets: new Set<WebSocket>(),
       supabaseClient: user.supabaseClient ?? null,
     };
@@ -511,14 +514,32 @@ export class OnlineMatchManager {
     }
   }
 
+  private isParticipantConnected(p: InternalParticipant, now = Date.now()): boolean {
+    if (p.sockets.size > 0) return true;
+    return p.lastSeenAtMs > 0 && now - p.lastSeenAtMs <= HTTP_CONNECTED_WINDOW_MS;
+  }
+
+  private touchParticipantSeen(p: InternalParticipant): void {
+    p.lastSeenAtMs = Date.now();
+    p.connected = true;
+    if (p.abandonTimer) {
+      clearTimeout(p.abandonTimer);
+      p.abandonTimer = null;
+    }
+    p.aiTakeover = false;
+    p.disconnectedAtMs = null;
+    p.abandonDeadlineAtMs = null;
+  }
+
   private buildParticipantView(
     p: InternalParticipant,
     roomStatus: OnlineChallengeStatus
   ): OnlineParticipantView {
     const snap = p.frozenSnapshot ?? p.draftSnapshot;
+    const isConnected = this.isParticipantConnected(p);
     let status: OnlineParticipantPresence = 'waiting';
     if (roomStatus === 'live' || roomStatus === 'halftime') {
-      status = p.connected ? 'playing' : 'disconnected';
+      status = isConnected ? 'playing' : 'disconnected';
     } else if (p.ready && p.frozenSnapshot) {
       status = 'ready';
     } else if (snap) {
@@ -534,8 +555,8 @@ export class OnlineMatchManager {
       overallXI: snap ? computeOverallXI(snap) : null,
       ready: p.ready,
       halftimeReady: p.halftimeReady,
-      connected: p.connected,
-      aiTakeover: p.aiTakeover,
+      connected: isConnected,
+      aiTakeover: isConnected ? false : p.aiTakeover,
       disconnectedAt: p.disconnectedAtMs ? new Date(p.disconnectedAtMs).toISOString() : null,
       abandonDeadlineAt: p.abandonDeadlineAtMs
         ? new Date(p.abandonDeadlineAtMs).toISOString()
@@ -739,12 +760,12 @@ export class OnlineMatchManager {
   private async persistMatchSnapshot(
     room: InternalRoom,
     preferredClient?: SupabaseClient | null
-  ): Promise<void> {
-    if (!room.match || !room.guest) return;
+  ): Promise<boolean> {
+    if (!room.match || !room.guest) return false;
     const m = room.match;
     const client =
       preferredClient ?? room.host.supabaseClient ?? room.guest.supabaseClient ?? null;
-    await this.store.upsertMatch(
+    const saved = await this.store.upsertMatch(
       {
         id: m.matchId,
         challengeId: room.roomId,
@@ -773,6 +794,8 @@ export class OnlineMatchManager {
           halftimeEndsAtMs: m.halftimeEndsAtMs,
           hostHalftimeReady: room.host.halftimeReady,
           guestHalftimeReady: room.guest.halftimeReady,
+          hostLastSeenAtMs: room.host.lastSeenAtMs,
+          guestLastSeenAtMs: room.guest.lastSeenAtMs,
           homeClubSnapshot: m.homeClubSnapshot,
           awayClubSnapshot: m.awayClubSnapshot,
           awayKitOverride: m.awayKitOverride,
@@ -786,16 +809,19 @@ export class OnlineMatchManager {
       client
     );
 
-    const newEvents = m.liveState.eventos.slice(m.persistedEventCount);
-    if (newEvents.length > 0) {
-      const startSeq = m.persistedEventCount;
-      m.persistedEventCount = m.liveState.eventos.length;
-      await this.store.appendMatchEvents(
-        m.matchId,
-        newEvents.map((ev, idx) => ({ seq: startSeq + idx, event: ev })),
-        client
-      );
+    if (saved) {
+      const newEvents = m.liveState.eventos.slice(m.persistedEventCount);
+      if (newEvents.length > 0) {
+        const startSeq = m.persistedEventCount;
+        m.persistedEventCount = m.liveState.eventos.length;
+        await this.store.appendMatchEvents(
+          m.matchId,
+          newEvents.map((ev, idx) => ({ seq: startSeq + idx, event: ev })),
+          client
+        );
+      }
     }
+    return saved;
   }
 
   private hydrateProfileRecordIntoDirectory(rec: PersistedOnlineProfileRecord): InternalUserDirectoryRecord {
@@ -983,6 +1009,16 @@ export class OnlineMatchManager {
             if (typeof st.hostHalftimeReady === 'boolean') host.halftimeReady = st.hostHalftimeReady;
             if (guest && typeof st.guestHalftimeReady === 'boolean') {
               guest.halftimeReady = st.guestHalftimeReady;
+            }
+            if (typeof st.hostLastSeenAtMs === 'number' && Number.isFinite(st.hostLastSeenAtMs)) {
+              host.lastSeenAtMs = Math.max(host.lastSeenAtMs, st.hostLastSeenAtMs);
+            }
+            if (guest && typeof st.guestLastSeenAtMs === 'number' && Number.isFinite(st.guestLastSeenAtMs)) {
+              guest.lastSeenAtMs = Math.max(guest.lastSeenAtMs, st.guestLastSeenAtMs);
+            }
+            host.connected = this.isParticipantConnected(host);
+            if (guest) {
+              guest.connected = this.isParticipantConnected(guest);
             }
             const winnerSide: OnlineSide | 'draw' | null =
               matchRec.status === 'finished' || matchRec.status === 'abandoned'
@@ -1628,6 +1664,7 @@ export class OnlineMatchManager {
       };
     }
     participant.supabaseClient = user.supabaseClient ?? participant.supabaseClient;
+    this.touchParticipantSeen(participant);
     await this.advanceMatchIfStale(room, user.supabaseClient);
     return { ok: true, statusCode: 200, data: this.buildRoomView(room, user.id) };
   }
@@ -1688,6 +1725,7 @@ export class OnlineMatchManager {
 
     participant.draftSnapshot = validated.data;
     participant.managerName = validated.data.managerName;
+    this.touchParticipantSeen(participant);
     // Ao alterar time/escalação, desmarca pronto para o adversário ver a atualização
     participant.ready = false;
     participant.frozenSnapshot = null;
@@ -1781,6 +1819,7 @@ export class OnlineMatchManager {
       return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
     }
     participant.supabaseClient = user.supabaseClient ?? participant.supabaseClient;
+    this.touchParticipantSeen(participant);
     if (room.status !== 'waiting' && room.status !== 'ready_check') {
       return { ok: false, statusCode: 409, error: 'A partida já foi iniciada.' };
     }
@@ -1845,7 +1884,18 @@ export class OnlineMatchManager {
       room.guest.ready &&
       room.guest.frozenSnapshot
     ) {
-      await this.startAuthoritativeMatch(room, user.supabaseClient);
+      const started = await this.startAuthoritativeMatch(room, user.supabaseClient);
+      if (!started) {
+        participant.ready = false;
+        participant.frozenSnapshot = null;
+        return {
+          ok: false,
+          ...describeRoomError(
+            'DB_ERROR',
+            'Não foi possível iniciar a partida no servidor. Tente novamente.'
+          ),
+        };
+      }
     } else {
       const persistRes = await this.persistChallenge(room, 'update', user.supabaseClient);
       if (this.store.hasDatabaseConfigured() && !persistRes.ok) {
@@ -1883,9 +1933,9 @@ export class OnlineMatchManager {
   private async startAuthoritativeMatch(
     room: InternalRoom,
     preferredClient?: SupabaseClient | null
-  ): Promise<void> {
-    if (!room.guest || !room.host.frozenSnapshot || !room.guest.frozenSnapshot) return;
-    if (room.match) return;
+  ): Promise<boolean> {
+    if (!room.guest || !room.host.frozenSnapshot || !room.guest.frozenSnapshot) return false;
+    if (room.match) return true;
 
     const matchId = crypto.randomUUID();
     const seed = `${matchId}:${crypto.randomBytes(8).toString('hex')}`;
@@ -1900,14 +1950,16 @@ export class OnlineMatchManager {
       room.guest.frozenSnapshot.club
     );
 
+    const nowMs = Date.now();
+    const isServerless = this.isServerlessRuntime();
     room.host.halftimeReady = false;
     room.guest.halftimeReady = false;
-    // Em serverless (HTTP polling sem WebSocket), não ativa IA automaticamente só porque WS não conectou
-    const isServerless = this.isServerlessRuntime();
-    room.host.aiTakeover = isServerless ? false : !room.host.connected;
-    room.guest.aiTakeover = isServerless ? false : !room.guest.connected;
+    // Garante que nenhum técnico começa com IA assumindo no minuto 0 (mesmo usando HTTP polling sem WebSocket)
+    this.touchParticipantSeen(room.host);
+    this.touchParticipantSeen(room.guest);
+    room.host.lastSeenAtMs = nowMs;
+    room.guest.lastSeenAtMs = nowMs;
 
-    const nowMs = Date.now();
     room.match = {
       matchId,
       seed,
@@ -1931,10 +1983,22 @@ export class OnlineMatchManager {
     };
     room.status = 'live';
 
-    await Promise.all([
-      this.persistChallenge(room, 'update', preferredClient),
-      this.persistMatchSnapshot(room, preferredClient),
-    ]);
+    // Persiste online_matches ANTES de marcar online_challenges como 'live'
+    // para evitar que o polling leia status='live' com match=null.
+    const matchSaved = await this.persistMatchSnapshot(room, preferredClient);
+    if (this.store.hasDatabaseConfigured() && !matchSaved) {
+      room.match = null;
+      room.status = 'ready_check';
+      return false;
+    }
+
+    const challengeRes = await this.persistChallenge(room, 'update', preferredClient);
+    if (this.store.hasDatabaseConfigured() && !challengeRes.ok) {
+      room.match = null;
+      room.status = 'ready_check';
+      return false;
+    }
+
     this.broadcastRoomState(room);
     this.broadcastNotice(
       room,
@@ -1945,6 +2009,7 @@ export class OnlineMatchManager {
     if (!isServerless) {
       this.startMatchTicker(room);
     }
+    return true;
   }
 
   private startMatchTicker(room: InternalRoom): void {
@@ -2147,6 +2212,7 @@ export class OnlineMatchManager {
     if (!participant) {
       return { ok: false, statusCode: 403, error: 'Apenas participantes podem alterar a tática.' };
     }
+    this.touchParticipantSeen(participant);
 
     await this.advanceMatchIfStale(room, user.supabaseClient);
 
@@ -2200,6 +2266,7 @@ export class OnlineMatchManager {
     if (!participant) {
       return { ok: false, statusCode: 403, error: 'Apenas participantes podem substituir.' };
     }
+    this.touchParticipantSeen(participant);
 
     await this.advanceMatchIfStale(room, user.supabaseClient);
 
@@ -2271,6 +2338,7 @@ export class OnlineMatchManager {
     if (!participant) {
       return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
     }
+    this.touchParticipantSeen(participant);
 
     await this.advanceMatchIfStale(room, user.supabaseClient);
 
@@ -2314,6 +2382,7 @@ export class OnlineMatchManager {
     if (!participant) {
       return { ok: false, statusCode: 403, error: 'Você não participa desta sala.' };
     }
+    this.touchParticipantSeen(participant);
 
     const reactionId = validateReactionId(rawReactionId);
     if (!reactionId) {
@@ -2629,17 +2698,8 @@ export class OnlineMatchManager {
       (room.status === 'live' || room.status === 'halftime');
 
     participant.sockets.add(ws);
-    participant.connected = true;
     participant.supabaseClient = user.supabaseClient ?? participant.supabaseClient;
-
-    // Reconexão dentro do prazo: devolve o comando imediatamente e cancela timer de abandono!
-    if (participant.abandonTimer) {
-      clearTimeout(participant.abandonTimer);
-      participant.abandonTimer = null;
-    }
-    participant.disconnectedAtMs = null;
-    participant.abandonDeadlineAtMs = null;
-    participant.aiTakeover = false;
+    this.touchParticipantSeen(participant);
 
     this.broadcastRoomState(room);
 
@@ -2679,7 +2739,15 @@ export class OnlineMatchManager {
       return;
     }
 
-    participant.connected = false;
+    const stillActiveViaHttp = this.isParticipantConnected(participant);
+    participant.connected = stillActiveViaHttp;
+
+    // Em serverless ou enquanto o participante segue ativo via HTTP polling,
+    // queda transitória de WebSocket não ativa IA nem inicia contagem de abandono.
+    if (this.isServerlessRuntime() || stillActiveViaHttp) {
+      this.broadcastRoomState(room);
+      return;
+    }
 
     // Se a partida estiver rolando (ou no intervalo), IA assume imediatamente e inicia prazo de reconexão!
     if (room.match && (room.status === 'live' || room.status === 'halftime')) {

@@ -48,12 +48,19 @@ function isTimeoutError(err: unknown): boolean {
 }
 
 const fetchWithSupabaseTimeout: typeof fetch = (input, init) => {
-  const timeoutSignal = AbortSignal.timeout(SUPABASE_FETCH_TIMEOUT_MS);
-  const signal =
-    init?.signal && typeof AbortSignal.any === 'function'
-      ? AbortSignal.any([init.signal, timeoutSignal])
-      : timeoutSignal;
-  return fetch(input, { ...init, signal });
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    const timeoutSignal = AbortSignal.timeout(SUPABASE_FETCH_TIMEOUT_MS);
+    const signal =
+      init?.signal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([init.signal, timeoutSignal])
+        : timeoutSignal;
+    return fetch(input, { ...init, signal });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SUPABASE_FETCH_TIMEOUT_MS);
+  return fetch(input, { ...init, signal: init?.signal ?? controller.signal }).finally(() =>
+    clearTimeout(timer)
+  );
 };
 
 function getSupabaseEnv(): { url: string; anonKey: string } | null {
@@ -181,36 +188,46 @@ function isHttpsRequest(req: Request): boolean {
 }
 
 function setRefreshCookie(req: Request, res: Response, refreshToken: string): void {
-  const secure = isHttpsRequest(req);
-  const expires = new Date(Date.now() + REFRESH_COOKIE_MAX_AGE_SEC * 1000).toUTCString();
-  const attrs = [
-    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}`,
-    'Path=/api/supabase',
-    `Max-Age=${REFRESH_COOKIE_MAX_AGE_SEC}`,
-    `Expires=${expires}`,
-    'HttpOnly',
-    secure ? 'SameSite=None' : 'SameSite=Lax',
-  ];
-  if (secure) {
-    attrs.push('Secure', 'Partitioned');
+  try {
+    if (res.headersSent) return;
+    const secure = isHttpsRequest(req);
+    const expires = new Date(Date.now() + REFRESH_COOKIE_MAX_AGE_SEC * 1000).toUTCString();
+    const attrs = [
+      `${REFRESH_COOKIE_NAME}=${encodeURIComponent(refreshToken)}`,
+      'Path=/api/supabase',
+      `Max-Age=${REFRESH_COOKIE_MAX_AGE_SEC}`,
+      `Expires=${expires}`,
+      'HttpOnly',
+      secure ? 'SameSite=None' : 'SameSite=Lax',
+    ];
+    if (secure) {
+      attrs.push('Secure', 'Partitioned');
+    }
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  } catch (err) {
+    console.warn('[supabase-auth] Falha ao gravar cookie de sessão:', err instanceof Error ? err.message : err);
   }
-  res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
 function clearRefreshCookie(req: Request, res: Response): void {
-  const secure = isHttpsRequest(req);
-  const attrs = [
-    `${REFRESH_COOKIE_NAME}=`,
-    'Path=/api/supabase',
-    'Max-Age=0',
-    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-    'HttpOnly',
-    secure ? 'SameSite=None' : 'SameSite=Lax',
-  ];
-  if (secure) {
-    attrs.push('Secure', 'Partitioned');
+  try {
+    if (res.headersSent) return;
+    const secure = isHttpsRequest(req);
+    const attrs = [
+      `${REFRESH_COOKIE_NAME}=`,
+      'Path=/api/supabase',
+      'Max-Age=0',
+      'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+      'HttpOnly',
+      secure ? 'SameSite=None' : 'SameSite=Lax',
+    ];
+    if (secure) {
+      attrs.push('Secure', 'Partitioned');
+    }
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  } catch {
+    // ignore cookie clear error
   }
-  res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
 function shouldClearRefreshCookieOnError(err: unknown): boolean {
@@ -903,6 +920,7 @@ export function createSupabaseRouter(): express.Router {
   // AUTH: Login (Sign In)
   // --------------------------------------------------------------------------
   router.post('/auth/login', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const client = createAnonSupabaseClient();
     if (!client) {
       res.status(503).json({
@@ -926,6 +944,32 @@ export function createSupabaseRouter(): express.Router {
       const { data, error } = await client.auth.signInWithPassword({ email, password });
 
       if (error || !data.session || !data.user) {
+        const authStatus = typeof (error as { status?: number } | null)?.status === 'number'
+          ? (error as { status?: number }).status!
+          : 0;
+        console.error('[supabase-auth-login]', JSON.stringify({
+          status: authStatus || null,
+          code: (error as { code?: string } | null)?.code ?? null,
+          message: error?.message ?? 'missing session or user',
+          at: new Date().toISOString(),
+        }));
+        if (authStatus >= 500) {
+          res.status(502).json({
+            ok: false,
+            code: 'AUTH_UPSTREAM_ERROR',
+            error: `O serviço de autenticação do Supabase retornou erro (HTTP ${authStatus}). Tente novamente em instantes.`,
+          });
+          return;
+        }
+        const msgLower = String(error?.message || '').toLowerCase();
+        if (msgLower.includes('fetch failed') || msgLower.includes('network') || msgLower.includes('timeout')) {
+          res.status(504).json({
+            ok: false,
+            code: 'AUTH_NETWORK_ERROR',
+            error: 'Não foi possível alcançar o servidor de login do Supabase. Tente novamente.',
+          });
+          return;
+        }
         res.status(401).json({
           ok: false,
           error: formatSupabaseErrorMessage(error, 'E-mail ou senha inválidos.'),
@@ -953,7 +997,15 @@ export function createSupabaseRouter(): express.Router {
         },
         user: buildPublicUserPayload(data.user, resolved),
       });
-    } catch {
+    } catch (err) {
+      console.error('[supabase-auth-login:exception]', err instanceof Error ? err.message : String(err));
+      if (isTimeoutError(err)) {
+        res.status(504).json({
+          ok: false,
+          error: 'Tempo limite esgotado ao autenticar no Supabase. Tente novamente.',
+        });
+        return;
+      }
       res.status(500).json({ ok: false, error: 'Erro interno ao autenticar no Supabase.' });
     }
   });

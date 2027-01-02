@@ -1077,7 +1077,13 @@ export function OnlineView({
           <OnlineLiveMatchPanel
             room={room}
             serverOffsetMs={serverOffsetMs}
-            connectionStatus={connectionStatus}
+            connectionStatus={
+              pollReconnecting
+                ? 'reconnecting'
+                : connectionStatus === 'connected' || pollHealthy
+                  ? 'connected'
+                  : connectionStatus
+            }
             lastReaction={lastReaction}
             onSendTactics={handleSendTactics}
             onSendSub={handleSendSub}
